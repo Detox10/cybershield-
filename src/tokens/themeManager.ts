@@ -16,9 +16,9 @@ export interface ThemeConfig {
 }
 
 export const DEFAULT_THEME: ThemeConfig = {
-  mode: "dark",
-  accent: "amber",
-  gradient: "cyber-aurora",
+  mode: "light",
+  accent: "indigo",
+  gradient: "deep-space",
 };
 
 export const ACCENT_PALETTES: Record<
@@ -48,10 +48,10 @@ export const ACCENT_PALETTES: Record<
   },
   indigo: {
     name: "Royal Indigo",
-    hex: "#6366F1",
-    lightBg: "rgba(99, 102, 241, 0.12)",
-    border: "#6366F1",
-    glow: "rgba(99, 102, 241, 0.35)",
+    hex: "#5B5CE6",
+    lightBg: "rgba(91, 92, 230, 0.10)",
+    border: "#5B5CE6",
+    glow: "rgba(91, 92, 230, 0.25)",
   },
   crimson: {
     name: "Crimson Sentinel",
@@ -135,39 +135,39 @@ export class ThemeManager {
 
     // Inject semantic surface tokens so all components respond to theme
     if (effectiveMode === "light") {
-      root.style.setProperty("--cs-bg-base", "#F1F5F9");
-      root.style.setProperty("--cs-bg-sidebar", "#E8EDF5");
+      root.style.setProperty("--cs-bg-base", "#F5F7FB");
+      root.style.setProperty("--cs-bg-sidebar", "#FFFFFF");
       root.style.setProperty("--cs-bg-card", "#FFFFFF");
       root.style.setProperty("--cs-bg-surface", "#F8FAFC");
-      root.style.setProperty("--cs-bg-input", "#F1F5F9");
-      root.style.setProperty("--cs-bg-hover", "#E2E8F0");
-      root.style.setProperty("--cs-bg-chip", "#EFF3F8");
+      root.style.setProperty("--cs-bg-input", "#FFFFFF");
+      root.style.setProperty("--cs-bg-hover", "#EEF2FF");
+      root.style.setProperty("--cs-bg-chip", "#F1F5F9");
       root.style.setProperty("--cs-text-primary", "#0F172A");
-      root.style.setProperty("--cs-text-secondary", "#334155");
+      root.style.setProperty("--cs-text-secondary", "#475569");
       root.style.setProperty("--cs-text-muted", "#64748B");
-      root.style.setProperty("--cs-border", "rgba(15,23,42,0.10)");
-      root.style.setProperty("--cs-border-strong", "rgba(15,23,42,0.16)");
+      root.style.setProperty("--cs-border", "#E5E9F2");
+      root.style.setProperty("--cs-border-strong", "#CBD5E1");
       root.style.setProperty("--cs-terminal-bg", "#1E293B");
       root.style.setProperty("--cs-terminal-surface", "#0F172A");
-      root.style.setProperty("--background", "#F1F5F9");
+      root.style.setProperty("--background", "#F5F7FB");
       root.style.setProperty("--foreground", "#0F172A");
     } else {
-      root.style.setProperty("--cs-bg-base", "#0B0C10");
-      root.style.setProperty("--cs-bg-sidebar", "#0E1014");
-      root.style.setProperty("--cs-bg-card", "#111317");
-      root.style.setProperty("--cs-bg-surface", "#151820");
-      root.style.setProperty("--cs-bg-input", "#0E1015");
-      root.style.setProperty("--cs-bg-hover", "#1A1F2C");
-      root.style.setProperty("--cs-bg-chip", "#161922");
-      root.style.setProperty("--cs-text-primary", "#F1F5F9");
-      root.style.setProperty("--cs-text-secondary", "#CBD5E1");
+      root.style.setProperty("--cs-bg-base", "#0B101B");
+      root.style.setProperty("--cs-bg-sidebar", "#111827");
+      root.style.setProperty("--cs-bg-card", "#151C2C");
+      root.style.setProperty("--cs-bg-surface", "#1E293B");
+      root.style.setProperty("--cs-bg-input", "#0F172A");
+      root.style.setProperty("--cs-bg-hover", "#1E293B");
+      root.style.setProperty("--cs-bg-chip", "#1E293B");
+      root.style.setProperty("--cs-text-primary", "#F8FAFC");
+      root.style.setProperty("--cs-text-secondary", "#94A3B8");
       root.style.setProperty("--cs-text-muted", "#64748B");
-      root.style.setProperty("--cs-border", "rgba(255,255,255,0.08)");
-      root.style.setProperty("--cs-border-strong", "rgba(255,255,255,0.12)");
+      root.style.setProperty("--cs-border", "#243044");
+      root.style.setProperty("--cs-border-strong", "#334155");
       root.style.setProperty("--cs-terminal-bg", "#0C0E12");
       root.style.setProperty("--cs-terminal-surface", "#12151D");
-      root.style.setProperty("--background", "#0B0C10");
-      root.style.setProperty("--foreground", "#F1F5F9");
+      root.style.setProperty("--background", "#0B101B");
+      root.style.setProperty("--foreground", "#F8FAFC");
     }
 
     // Apply accent CSS variables

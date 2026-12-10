@@ -18,6 +18,7 @@ import {
   Info,
   Clock,
   ShieldAlert,
+  Zap,
 } from "lucide-react";
 import {
   ThemeManager,

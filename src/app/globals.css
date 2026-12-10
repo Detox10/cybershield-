@@ -5,49 +5,55 @@
 @import "../styles/nothing-motion.css";
 
 :root {
-  --background: #FAFBFC;
+  --background: #F5F7FB;
   --foreground: #0F172A;
-  --glass-bg: rgba(255, 255, 255, 0.85);
-  --glass-border: rgba(226, 232, 240, 0.85);
-  --card-border: rgba(226, 232, 240, 0.9);
-  --shadow-layer-1: 0 1px 3px rgba(0, 0, 0, 0.04);
-  --shadow-layer-2: 0 4px 14px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.02);
-  --shadow-layer-3: 0 10px 25px -3px rgba(0, 0, 0, 0.07), 0 4px 6px -2px rgba(0, 0, 0, 0.02);
-  --shadow-layer-4: 0 20px 35px -5px rgba(0, 0, 0, 0.10), 0 8px 10px -4px rgba(0, 0, 0, 0.03);
-  --glow-light: rgba(255, 122, 0, 0.18);
-  --cs-accent: #FF7A00;
-  --cs-accent-glow: rgba(255, 122, 0, 0.35);
-  --cs-accent-bg: rgba(255, 122, 0, 0.12);
-  --cs-gradient: linear-gradient(135deg, #FF7A00 0%, #06B6D4 50%, #8B5CF6 100%);
-  --cs-bg-base: #FAFBFC;
+  --glass-bg: #FFFFFF;
+  --glass-border: #E5E9F2;
+  --card-border: #E5E9F2;
+  --shadow-layer-1: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-layer-2: 0 4px 12px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-layer-3: 0 10px 24px -4px rgba(15, 23, 42, 0.08), 0 4px 6px -2px rgba(15, 23, 42, 0.02);
+  --shadow-layer-4: 0 20px 35px -5px rgba(15, 23, 42, 0.10), 0 8px 10px -4px rgba(15, 23, 42, 0.03);
+  --glow-light: rgba(91, 92, 230, 0.12);
+  --cs-accent: #5B5CE6;
+  --cs-accent-glow: rgba(91, 92, 230, 0.25);
+  --cs-accent-bg: rgba(91, 92, 230, 0.10);
+  --cs-gradient: linear-gradient(135deg, #5B5CE6 0%, #6366F1 50%, #10B981 100%);
+  --cs-bg-base: #F5F7FB;
+  --cs-bg-sidebar: #FFFFFF;
   --cs-bg-card: #FFFFFF;
-  --cs-bg-surface: #F1F5F9;
+  --cs-bg-surface: #F8FAFC;
   --cs-bg-input: #FFFFFF;
+  --cs-bg-hover: #EEF2FF;
+  --cs-bg-chip: #F1F5F9;
   --cs-text-primary: #0F172A;
   --cs-text-secondary: #475569;
-  --cs-text-muted: #94A3B8;
-  --cs-border: #E2E8F0;
+  --cs-text-muted: #64748B;
+  --cs-border: #E5E9F2;
   --cs-border-strong: #CBD5E1;
 }
 
 .light {
-  --background: #F8FAFC;
+  --background: #F5F7FB;
   --foreground: #0F172A;
-  --glass-bg: rgba(255, 255, 255, 0.92);
-  --glass-border: rgba(226, 232, 240, 0.9);
-  --card-border: rgba(203, 213, 225, 0.8);
-  --shadow-layer-1: 0 1px 3px rgba(0, 0, 0, 0.04);
-  --shadow-layer-2: 0 4px 14px rgba(0, 0, 0, 0.06);
-  --shadow-layer-3: 0 10px 25px -3px rgba(0, 0, 0, 0.08);
-  --shadow-layer-4: 0 20px 35px -5px rgba(0, 0, 0, 0.12);
-  --cs-bg-base: #F8FAFC;
+  --glass-bg: #FFFFFF;
+  --glass-border: #E5E9F2;
+  --card-border: #E5E9F2;
+  --shadow-layer-1: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-layer-2: 0 4px 12px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-layer-3: 0 10px 24px -4px rgba(15, 23, 42, 0.08);
+  --shadow-layer-4: 0 20px 35px -5px rgba(15, 23, 42, 0.10);
+  --cs-bg-base: #F5F7FB;
+  --cs-bg-sidebar: #FFFFFF;
   --cs-bg-card: #FFFFFF;
-  --cs-bg-surface: #F1F5F9;
+  --cs-bg-surface: #F8FAFC;
   --cs-bg-input: #FFFFFF;
+  --cs-bg-hover: #EEF2FF;
+  --cs-bg-chip: #F1F5F9;
   --cs-text-primary: #0F172A;
   --cs-text-secondary: #475569;
-  --cs-text-muted: #94A3B8;
-  --cs-border: #E2E8F0;
+  --cs-text-muted: #64748B;
+  --cs-border: #E5E9F2;
   --cs-border-strong: #CBD5E1;
 }
 
@@ -78,23 +84,28 @@
 
 /* text-slate-600/700/800/900 → already dark, keep */
 
-/* Sidebar & panel dark backgrounds → light equivalents */
+/* Primary dark cards → crisp white elevated cards in light mode */
+.light [class*="bg-\[#121418\]"],
+.light [class*="bg-\[#111317\]"],
+.light [class*="bg-\[#0B0C10\]"],
+.light [class*="bg-\[#0E1014\]"],
+.light [class*="bg-\[#141821\]"] {
+  background-color: #FFFFFF !important;
+  border-color: #E5E9F2 !important;
+}
+
+/* Secondary dark surfaces → subtle slate surface in light mode */
 .light [class*="bg-\[#1C2028\]"],
 .light [class*="bg-\[#12151D\]"],
 .light [class*="bg-\[#202532\]"],
 .light [class*="bg-\[#202534\]"],
-.light [class*="bg-\[#0B0C10\]"],
-.light [class*="bg-\[#121418\]"],
-.light [class*="bg-\[#111317\]"],
-.light [class*="bg-\[#0E1014\]"],
-.light [class*="bg-\[#141821\]"],
 .light [class*="bg-\[#1E232E\]"],
 .light [class*="bg-\[#222736\]"],
 .light [class*="bg-\[#0E1015\]"],
 .light [class*="bg-\[#080A0F\]"],
 .light [class*="bg-\[#0C0F16\]"],
 .light [class*="bg-\[#111622\]"] {
-  background-color: #E2E8F0 !important;
+  background-color: #F1F5F9 !important;
 }
 
 /* Elevated nested panels */
@@ -162,25 +173,35 @@
 }
 
 .dark {
-  --background: #0B0C10;
-  --foreground: #F1F5F9;
-  --glass-bg: rgba(20, 24, 33, 0.75);
-  --glass-border: rgba(255, 255, 255, 0.10);
-  --card-border: rgba(255, 255, 255, 0.08);
-  --shadow-layer-1: 0 1px 3px rgba(0, 0, 0, 0.3);
-  --shadow-layer-2: 0 4px 14px rgba(0, 0, 0, 0.35);
-  --shadow-layer-3: 0 10px 25px -3px rgba(0, 0, 0, 0.45);
-  --shadow-layer-4: 0 20px 35px -5px rgba(0, 0, 0, 0.55);
-  --glow-light: rgba(255, 122, 0, 0.25);
-  --cs-bg-base: #0B0C10;
-  --cs-bg-card: #141821;
-  --cs-bg-surface: #1E232E;
-  --cs-bg-input: #141821;
-  --cs-text-primary: #F1F5F9;
+  --background: #0B101B;
+  --foreground: #F8FAFC;
+  --glass-bg: #151C2C;
+  --glass-border: #243044;
+  --card-border: #243044;
+  --shadow-layer-1: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-layer-2: 0 4px 12px rgba(0, 0, 0, 0.30);
+  --shadow-layer-3: 0 10px 24px -4px rgba(0, 0, 0, 0.35);
+  --shadow-layer-4: 0 20px 35px -5px rgba(0, 0, 0, 0.45);
+  --glow-light: rgba(91, 92, 230, 0.18);
+  --cs-bg-base: #0B101B;
+  --cs-bg-sidebar: #111827;
+  --cs-bg-card: #151C2C;
+  --cs-bg-surface: #1E293B;
+  --cs-bg-input: #0F172A;
+  --cs-bg-hover: #1E293B;
+  --cs-bg-chip: #1E293B;
+  --cs-text-primary: #F8FAFC;
   --cs-text-secondary: #94A3B8;
   --cs-text-muted: #64748B;
-  --cs-border: #2D3748;
-  --cs-border-strong: #475569;
+  --cs-border: #243044;
+  --cs-border-strong: #334155;
+}
+
+/* CyberShield 2.0 Operational Elevated Card */
+.cs2-card {
+  background-color: var(--cs-bg-card);
+  border: 1px solid var(--cs-border);
+  box-shadow: var(--shadow-layer-1);
 }
 
 body {
