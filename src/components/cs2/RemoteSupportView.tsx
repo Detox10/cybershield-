@@ -96,7 +96,21 @@ async function callSupportTransport(
   }
 
   const origin = normalizeServerUrl(base);
-  const res = await fetch(`${origin}/api/support/${action}`, {
+  const endpoint = `/api/support/${action}`;
+  const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+
+  if (cy && typeof cy.remoteSupportRequest === "function") {
+    const relayRes = await cy.remoteSupportRequest({
+      baseUrl: origin,
+      endpoint,
+      method: "POST",
+      body: payload,
+      token,
+    });
+    return relayRes?.data ?? relayRes;
+  }
+
+  const res = await fetch(`${origin}${endpoint}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

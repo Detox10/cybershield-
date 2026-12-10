@@ -6,6 +6,8 @@ protocol.registerSchemesAsPrivileged([
 
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
 const { getStats, getProcesses, getNetworkConnections } = require('./backend/telemetry');
 const { runDiagnostics } = require('./backend/diagnostics');
 const { initDb, getPrisma } = require('./backend/db');
@@ -500,6 +502,140 @@ function setupIpc() {
   ipcMain.handle('support:getHistory', async (event) => {
     validateSender(event);
     return remoteSupportManager.getAuditHistory();
+  });
+
+  ipcMain.handle('support:remoteRequest', async (event, payload) => {
+    validateSender(event);
+
+    const isPrivateOrLoopbackHost = (hostname) => {
+      if (!hostname || typeof hostname !== 'string') return false;
+      const lower = hostname.trim().toLowerCase();
+      if (lower === 'localhost') return true;
+      const m = lower.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+      if (!m) return false;
+      const octets = m.slice(1).map((n) => Number(n));
+      if (octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return false;
+      const [a, b] = octets;
+      if (a === 127) return true; // 127.0.0.0/8 loopback
+      if (a === 10) return true; // 10.0.0.0/8 private
+      if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 private
+      if (a === 192 && b === 168) return true; // 192.168.0.0/16 private
+      if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local
+      return false;
+    };
+
+    let targetUrl;
+    try {
+      targetUrl = new URL(String(payload?.baseUrl || '').trim());
+    } catch (_) {
+      return { ok: false, status: 400, data: { ok: false, error: 'Invalid baseUrl for LAN support relay' } };
+    }
+
+    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+      return { ok: false, status: 400, data: { ok: false, error: 'Only HTTP/HTTPS targets are allowed' } };
+    }
+
+    if (!isPrivateOrLoopbackHost(targetUrl.hostname)) {
+      return {
+        ok: false,
+        status: 403,
+        data: { ok: false, error: 'Access denied: remote support relay permits localhost or RFC 1918 LAN addresses only' }
+      };
+    }
+
+    const endpoint = String(payload?.endpoint || '').trim();
+    if (!endpoint.startsWith('/api/support/') || endpoint.includes('..') || endpoint.includes('\\')) {
+      return {
+        ok: false,
+        status: 400,
+        data: { ok: false, error: 'Invalid remote support endpoint path' }
+      };
+    }
+
+    const method = String(payload?.method || 'POST').toUpperCase();
+    if (method !== 'POST' && method !== 'GET') {
+      return { ok: false, status: 400, data: { ok: false, error: 'Unsupported HTTP method' } };
+    }
+
+    const token = typeof payload?.token === 'string' ? payload.token.trim() : '';
+    const jsonBody = method === 'POST' ? JSON.stringify(payload?.body || {}) : '';
+    if (Buffer.byteLength(jsonBody, 'utf8') > 64 * 1024) {
+      return { ok: false, status: 413, data: { ok: false, error: 'Request payload exceeds 64 KB limit' } };
+    }
+
+    const transport = targetUrl.protocol === 'https:' ? https : http;
+    const fullPath = `${endpoint}${targetUrl.search || ''}`;
+
+    return await new Promise((resolve) => {
+      const req = transport.request(
+        {
+          hostname: targetUrl.hostname,
+          port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
+          path: fullPath,
+          method,
+          headers: {
+            ...(method === 'POST'
+              ? {
+                  'Content-Type': 'application/json',
+                  'Content-Length': Buffer.byteLength(jsonBody, 'utf8')
+                }
+              : {}),
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          }
+        },
+        (res) => {
+          const MAX_RESP_BYTES = 64 * 1024;
+          let raw = '';
+          let byteCount = 0;
+          let exceeded = false;
+
+          res.on('data', (chunk) => {
+            if (exceeded) return;
+            byteCount += Buffer.byteLength(chunk);
+            if (byteCount > MAX_RESP_BYTES) {
+              exceeded = true;
+              req.destroy();
+              resolve({
+                ok: false,
+                status: 502,
+                data: { ok: false, error: 'Remote support response exceeded 64 KB limit' }
+              });
+              return;
+            }
+            raw += chunk.toString('utf8');
+          });
+
+          res.on('end', () => {
+            if (exceeded) return;
+            let parsed = null;
+            try {
+              parsed = raw ? JSON.parse(raw) : {};
+            } catch (_) {
+              parsed = { ok: false, error: 'Invalid JSON response from remote host' };
+            }
+            const status = res.statusCode || 500;
+            resolve({ ok: status >= 200 && status < 300, status, data: parsed });
+          });
+        }
+      );
+
+      req.setTimeout(10000, () => {
+        req.destroy(new Error('Remote support LAN request timed out after 10s'));
+      });
+
+      req.on('error', (err) => {
+        resolve({
+          ok: false,
+          status: 502,
+          data: { ok: false, error: String(err.message || err) }
+        });
+      });
+
+      if (method === 'POST' && jsonBody) {
+        req.write(jsonBody);
+      }
+      req.end();
+    });
   });
 
   // --- BOUNDED DISTRIBUTED COMPUTE POOL IPC HANDLERS ---

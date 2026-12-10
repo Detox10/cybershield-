@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('cybershield', {
   pollSupportSignals: (payload) => ipcRenderer.invoke('support:pollSignals', payload),
   stopSupportSession: (payload) => ipcRenderer.invoke('support:stopSession', payload),
   getSupportHistory: () => ipcRenderer.invoke('support:getHistory'),
+  remoteSupportRequest: (payload) => ipcRenderer.invoke('support:remoteRequest', payload),
   getComputeState: () => ipcRenderer.invoke('compute:getState'),
   setComputePolicy: (payload) => ipcRenderer.invoke('compute:setPolicy', payload),
   submitComputeJob: (payload) => ipcRenderer.invoke('compute:submitJob', payload),
