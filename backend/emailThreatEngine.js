@@ -149,6 +149,9 @@ class EmailThreatEngine {
       if (typeof emlInput === 'string' || Buffer.isBuffer(emlInput)) {
         parsed = await simpleParser(emlInput);
       } else if (emlInput && typeof emlInput === 'object') {
+        if (!(emlInput.headers instanceof Map)) {
+          return await this.analyzeStructuredEmail(emlInput);
+        }
         parsed = emlInput;
       } else {
         throw new Error('Invalid email input: Expected raw EML string, buffer, or parsed object');
@@ -257,6 +260,145 @@ class EmailThreatEngine {
       urls: urlAnalysis.urls,
       attachments: attachmentAnalysis.attachments,
       explanation: this.buildOverallExplanation(riskLevel, findings)
+    };
+  }
+
+  /**
+   * Analyze a structured webmail DOM payload (from browser extension)
+   * safely without requiring raw MIME headers.
+   */
+  static async analyzeStructuredEmail(payload = {}) {
+    if (!payload || typeof payload !== 'object') {
+      throw new Error('Invalid structured email payload');
+    }
+
+    const messageId = payload.messageId || payload.id || `msg-${crypto.randomUUID()}`;
+    const subject = String(payload.subject || '(No Subject)').trim();
+    const senderAddress = String(payload.fromAddress || payload.sender || '').trim();
+    const senderName = String(payload.fromName || payload.senderName || '').trim();
+    const replyToAddress = String(payload.replyTo || '').trim();
+    const recipientAddress = String(payload.recipient || '').trim();
+    const bodyText = String(payload.body || payload.text || '').trim();
+    const links = Array.isArray(payload.links) ? payload.links : [];
+    const rawAttachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+    const emailDate = payload.date ? new Date(payload.date).toISOString() : new Date().toISOString();
+
+    const headerMap = new Map();
+    if (payload.headers instanceof Map) {
+      payload.headers.forEach((v, k) => headerMap.set(String(k).toLowerCase(), v));
+    } else if (Array.isArray(payload.headers)) {
+      for (const h of payload.headers) {
+        if (h && h.key) headerMap.set(String(h.key).toLowerCase(), h.value);
+      }
+    } else if (payload.headers && typeof payload.headers === 'object') {
+      for (const [k, v] of Object.entries(payload.headers)) {
+        headerMap.set(String(k).toLowerCase(), v);
+      }
+    }
+
+    const findings = [];
+    const authAnalysis = this.analyzeAuthentication(headerMap, senderAddress, senderName, replyToAddress, messageId);
+    findings.push(...authAnalysis.findings);
+
+    // Brand display-name spoofing check for webmail DOM payloads
+    if (senderName && senderAddress) {
+      const senderDomain = senderAddress.split('@')[1]?.toLowerCase() || '';
+      const lowerName = senderName.toLowerCase();
+      for (const target of KNOWN_TARGET_DOMAINS) {
+        const brand = target.split('.')[0];
+        if (brand && lowerName.includes(brand) && senderDomain && !senderDomain.endsWith(target)) {
+          findings.push({
+            findingId: `fnd-${crypto.randomUUID()}`,
+            messageId,
+            timestamp: new Date().toISOString(),
+            severity: 'HIGH',
+            rule: 'SENDER_DISPLAY_NAME_BRAND_SPOOF',
+            evidence: `Display Name "${senderName}" impersonates '${target}' from external domain '${senderDomain}'`,
+            explanation: `The sender display name references '${brand}', but the actual sender domain '${senderDomain}' does not belong to '${target}'.`,
+            source: 'SENDER_ALIGNMENT',
+            recommendedAction: 'Do not trust the display name; verify the actual sender address.',
+            confidenceMethod: 'BRAND_DISPLAY_NAME_ALIGNMENT'
+          });
+          break;
+        }
+      }
+    }
+
+    const urlAnalysis = this.analyzeUrls(bodyText, '', messageId);
+    const seenUrls = new Set(urlAnalysis.urls.map(u => u.url));
+    findings.push(...urlAnalysis.findings);
+
+    for (const link of links) {
+      if (!link) continue;
+      const href = typeof link === 'string' ? link.trim() : String(link.href || '').trim();
+      const text = typeof link === 'string' ? '' : String(link.text || '').trim();
+      if ((href.startsWith('http://') || href.startsWith('https://')) && !seenUrls.has(href)) {
+        this.processUrl(href, text, messageId, urlAnalysis.urls, seenUrls, findings);
+      }
+    }
+
+    const attachmentAnalysis = this.analyzeAttachments(rawAttachments, messageId);
+    findings.push(...attachmentAnalysis.findings);
+
+    const contentAnalysis = this.analyzeContentHeuristics(subject, bodyText, senderAddress, messageId);
+    findings.push(...contentAnalysis.findings);
+
+    let riskScore = 0;
+    for (const f of findings) {
+      if (f.severity === 'CRITICAL') riskScore += 45;
+      else if (f.severity === 'HIGH') riskScore += 25;
+      else if (f.severity === 'MEDIUM') riskScore += 15;
+      else if (f.severity === 'LOW') riskScore += 5;
+    }
+    riskScore = Math.min(100, riskScore);
+
+    let riskLevel = 'CLEAN';
+    let verdict = 'NO_INDICATORS';
+    if (findings.some(f => f.severity === 'CRITICAL') || riskScore >= 50) {
+      riskLevel = 'HIGH_RISK';
+      verdict = 'HIGH_RISK';
+    } else if (findings.some(f => f.severity === 'HIGH' || f.severity === 'MEDIUM') || riskScore >= 20) {
+      riskLevel = 'SUSPICIOUS';
+      verdict = 'SUSPICIOUS';
+    }
+
+    const headersList = [];
+    headerMap.forEach((value, key) => {
+      headersList.push({
+        key,
+        value: typeof value === 'string' ? value : JSON.stringify(value)
+      });
+    });
+
+    const explanation = findings.length === 0
+      ? 'Webmail content, links, and attachment metadata passed desktop heuristic validation with no threat indicators.'
+      : this.buildOverallExplanation(riskLevel, findings);
+
+    return {
+      messageId,
+      subject,
+      sender: senderAddress,
+      senderName,
+      fromAddress: senderAddress,
+      fromName: senderName,
+      replyTo: replyToAddress,
+      recipient: recipientAddress,
+      date: emailDate,
+      observedSpf: authAnalysis.observedSpf,
+      observedDkim: authAnalysis.observedDkim,
+      observedDmarc: authAnalysis.observedDmarc,
+      authTrustLevel: authAnalysis.authTrustLevel,
+      riskScore,
+      score: riskScore,
+      riskLevel,
+      verdict,
+      findings,
+      evidence: findings.map(f => f.evidence || f.explanation).filter(Boolean),
+      headers: headersList.slice(0, 100),
+      urls: urlAnalysis.urls,
+      attachments: attachmentAnalysis.attachments,
+      explanation,
+      disclaimer: explanation
     };
   }
 
@@ -598,8 +740,9 @@ class EmailThreatEngine {
     const findings = [];
     const attachments = [];
 
-    for (const att of rawAttachments) {
-      const filename = att.filename || 'unknown_attachment';
+    for (const att of (Array.isArray(rawAttachments) ? rawAttachments : [])) {
+      if (!att) continue;
+      const filename = att.filename || att.name || 'unknown_attachment';
       const sizeBytes = att.size || (att.content ? att.content.length : 0);
       const mimeType = att.contentType || 'application/octet-stream';
       let riskLevel = 'SAFE';

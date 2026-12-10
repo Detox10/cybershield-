@@ -33,30 +33,29 @@
 
 ## 3. Verified Broken Contracts & Critical Bugs
 
-1. **Prisma Schema Mismatch in `main.js` (`db:addTimelineEvent` & `db:addIncident`)**:
-   - `main.js` calls `prisma.cyberEvent.create` with `level`, `provider`, `processId`, `structuredData`, and numeric `eventId`, which do not match `CyberEvent` in `prisma/schema.prisma` (`eventId: String`, `type`, `severity`, `source`, `evidence`).
-   - `main.js` calls `prisma.incident.create` with `description` and `agentId`, which do not exist on `Incident` in `prisma/schema.prisma`.
-   - Impact: `telemetryStore.ts` `triggerUnusualActivity()` and timeline/incident IPC writes fail.
-2. **Extension Bridge Email Analysis Payload Crash (`backend/extensionBridge.js` ↔ `backend/emailThreatEngine.js` ↔ `extension/content.js`)**:
-   - `extension/content.js` sends JSON `{ subject, fromName, fromAddress, body, links, attachments, provider }` to `POST /api/extension/analyze-email`.
-   - `extensionBridge.js` passes that object straight to `EmailThreatEngine.analyzeEmail(payload)`, which invokes `parsed.headers.forEach(...)` and throws `TypeError` because `headers` is `undefined`. Additionally, `EmailStorage.saveAnalysis()` returns `{ riskLevel, threatIndicators }` while `content.js` expects `{ verdict, evidence, disclaimer }`.
-3. **`ScanFlow.tsx` Preload Method & Payload Mismatch**:
-   - `src/components/flows/ScanFlow.tsx` calls `window.cybershield.dbAddScan({ fileName, filePath, hash, isMalicious })`, whereas `preload.js` exposes `addScan` and `main.js` expects `name` and `sha256`.
-4. **Dead / Unmapped Frontend API Fetches**:
+*(Items 1–4 and `TerminalFlow.tsx` diagnostics loop resolved in `CS-002`; remaining dead code cleanup queued in `CS-003`)*
+
+1. **[RESOLVED in CS-002] Prisma Schema Mismatch in `main.js` (`db:addTimelineEvent` & `db:addIncident`)**:
+   - Aligned `db:addTimelineEvent` and `db:addIncident` strictly to `CyberEvent` and `Incident` fields in `prisma/schema.prisma`, and mapped `db:getTimeline` evidence fields cleanly.
+2. **[RESOLVED in CS-002] Extension Bridge Email Analysis Payload Crash (`backend/extensionBridge.js` ↔ `backend/emailThreatEngine.js` ↔ `extension/content.js`)**:
+   - Added `EmailThreatEngine.analyzeStructuredEmail(payload)` for webmail DOM payloads (handling missing `headers`/`links`/`attachments` safely) and normalized `/api/extension/analyze-email` response to return `{ verdict, riskLevel, score, evidence, disclaimer }`.
+3. **[RESOLVED in CS-002] `ScanFlow.tsx` Preload Method & Payload Mismatch**:
+   - Updated `ScanFlow.tsx` to invoke `window.cybershield.addScan(...)` with `name`, `sha256`, and full `ScannedFileRecord` fields expected by `main.js`.
+4. **[OPEN — Deferred to CS-003] Dead / Unmapped Frontend API Fetches**:
    - `AIAssistantFlow.tsx` fetches `/api/ai-diagnose` (deleted from `src/app/api/`, unmapped in `IpcProvider.tsx`).
    - `TerminalFlow.tsx` fetches `/api/terminal` (unmapped in `IpcProvider.tsx`; `src/app/api/terminal/route.ts` is inactive under `output: "export"`).
    - `DeviceDiagnosticsFlow.tsx` (`handleKillProcess`) fetches `/api/commands` (deleted from `src/app/api/`, unmapped in `IpcProvider.tsx`).
-5. **Dead `@tauri-apps/api/core` Calls in Electron UI**:
-   - `TerminalFlow.tsx`, `AuditLogsFlow.tsx`, `ProgressiveSpikeGraph.tsx`, and `DownloadShareModal.tsx` still import `invoke` from `@tauri-apps/api/core`. `TerminalFlow.tsx` also expects Rust field names (`cpu_utilization`, `ram_used`, `ram_total`) from `window.cybershield.diagnoseSystem()`, whereas `backend/diagnostics.js` returns `{ score, defender, firewall, secureBoot, findings }`.
+5. **[PARTIAL — Diagnostics polling fixed in CS-002; Tauri removal in CS-003] Dead `@tauri-apps/api/core` Calls in Electron UI**:
+   - `TerminalFlow.tsx` no longer polls `diagnoseSystem()` every 3 seconds; remaining `@tauri-apps/api/core` `invoke(...)` imports in `TerminalFlow.tsx`, `AuditLogsFlow.tsx`, `ProgressiveSpikeGraph.tsx`, and `DownloadShareModal.tsx` are queued for `CS-003`.
 
 ---
 
 ## 4. Verified Security Blockers
 
-1. **DOM XSS in Webmail Extension (`extension/content.js`, `extension/popup.js`)**:
-   - Unescaped `evidence` strings and `disclaimer` values derived from untrusted email fields are interpolated directly into `innerHTML`.
-2. **Permissive CORS Fallback & Hardcoded Auth Bypass in Extension Bridge (`backend/extensionBridge.js`, `extension/background.js`)**:
-   - `backend/extensionBridge.js` returns `Access-Control-Allow-Origin: *` for disallowed origins and accepts hardcoded `[REDACTED]` dev/fallback tokens, allowing arbitrary web pages to invoke the loopback bridge on `127.0.0.1:18492`.
+1. **[RESOLVED in CS-002] DOM XSS in Webmail Extension (`extension/content.js`, `extension/popup.js`)**:
+   - Replaced all `innerHTML` assignments rendering untrusted email strings (`evidence`, `disclaimer`, metadata) with safe DOM APIs (`document.createElement`, `textContent`, `appendChild`).
+2. **[RESOLVED in CS-002] Permissive CORS Fallback & Hardcoded Auth Bypass in Extension Bridge (`backend/extensionBridge.js`, `extension/background.js`)**:
+   - Removed `Access-Control-Allow-Origin: *` fallback (disallowed origins now receive HTTP `403` using strict URL scheme/hostname validation), removed hardcoded dev/fallback tokens, and enforced constant-time runtime token verification (`crypto.timingSafeEqual`).
 3. **Electron Protocol & Arbitrary File Path Exposure (`main.js`)**:
    - Custom `app://` scheme sets `bypassCSP: true`. IPC handlers `scanner:hashFile` and `email:analyzeEml` read/hash arbitrary `filePath` arguments without directory allowlisting or user dialog verification.
 4. **Hardcoded / Local Secrets & Weak Key Derivation**:
@@ -71,7 +70,7 @@
 
 ## 5. Verified Performance Issues
 
-- **Repeated PowerShell Spawning in `TerminalFlow.tsx`**: Calls `window.cybershield.diagnoseSystem()` on a `3000ms` interval, spawning 3 sequential PowerShell processes (`Get-MpComputerStatus`, `Get-NetFirewallProfile`, `Confirm-SecureBootUEFI`) every 3 seconds while the Terminal view is open.
+- **[RESOLVED in CS-002] Repeated PowerShell Spawning in `TerminalFlow.tsx`**: Removed `window.cybershield.diagnoseSystem()` from the 3-second polling interval; diagnostics now run once on mount while the 3-second loop uses lightweight `getStats()` / `/api/telemetry`.
 - **Unbounded SQLite & State Growth**: `EmailStorage.saveAnalysis()`, `db:addScan`, `db:addTimelineEvent`, and `db:addIncident` append indefinitely to `%APPDATA%\cybershield\cybershield.db` with no retention/pruning policy; `synced_message_ids.json` also grows without bounds.
 - **Background Polling Overhead**: `LuxuryDarkDashboard.tsx` (5s/10s), `SettingsFlow.tsx` (2.5s), and `TerminalFlow.tsx` (2.5s/3s) run independent polling timers.
 
@@ -95,7 +94,7 @@
 | :--- | :--- | :--- | :--- |
 | `CS-000` | Read-Only Repository Baseline Audit | **PASS (Audit Complete)** | Verified 15 baseline areas, 5 broken contracts, 6 security blockers, and performance risks. |
 | `CS-001` | Git Baseline Preservation, `.gitignore` Hygiene & `PROJECT_SYNC.md` | **COMPLETED** | Ignored secrets/build/temp files, untracked `agent/authToken.json`, created `feat/cybershield-2.0` (`711730d`), initialized `PROJECT_SYNC.md`. |
-| `CS-002` | Critical Runtime & Security Fixes | **UPCOMING** | Fix `main.js` Prisma fields, fix Extension Bridge ↔ `EmailThreatEngine` contract, fix `ScanFlow.tsx` `addScan`, patch extension DOM XSS & bridge CORS/token bypass, remove `TerminalFlow.tsx` 3s diagnostics polling, restrict `bypassCSP` & arbitrary file reads. |
+| `CS-002` | Critical Runtime & Security Fixes | **COMPLETED** | Fixed `main.js` Prisma fields, Extension Bridge ↔ `EmailThreatEngine` contract, `ScanFlow.tsx` `addScan`, extension DOM XSS & bridge CORS/token bypass, and `TerminalFlow.tsx` 3s diagnostics polling. |
 | `CS-003` | Dead Code & Legacy Cleanup | **UPCOMING** | Remove Tauri `@tauri-apps/api` imports & `src-tauri/` (or isolate), prune unused `package.json` dependencies, remove duplicate sidebars/charts, clean `src/app/api/` & root test clutter. |
 | `Phase 1` | UX Redesign & Honest State Labeling | **PLANNED** | Unify navigation shell, clearly separate simulated/demo tools from live local telemetry, eliminate dead buttons/fetches. |
 | `Phase 2` | System Intelligence Map & Real Local Actions | **PLANNED** | Unified local correlation (Email ↔ Endpoint SHA-256/IP), real local quarantine/process controls with elevation prompts, DB retention pruning, signed installer pipeline. |

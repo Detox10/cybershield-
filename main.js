@@ -133,7 +133,22 @@ function setupIpc() {
         orderBy: { timestamp: 'desc' },
         take: 50
       });
-      return events;
+      return events.map(ev => {
+        let parsedEvidence = {};
+        if (ev.evidence) {
+          try { parsedEvidence = JSON.parse(ev.evidence); } catch (_) {}
+        }
+        const sev = String(ev.severity || '').toUpperCase();
+        const uiType = parsedEvidence.type || (sev === 'CRITICAL' ? 'critical' : sev === 'WARNING' || sev === 'HIGH' ? 'warning' : 'info');
+        return {
+          ...ev,
+          id: parsedEvidence.id || ev.eventId,
+          time: parsedEvidence.time || new Date(ev.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          title: parsedEvidence.title || ev.type,
+          description: parsedEvidence.description || ev.source,
+          type: uiType
+        };
+      });
     } catch (e) {
       return [];
     }
@@ -149,16 +164,37 @@ function setupIpc() {
           data: { hostname: 'localhost', credentialSecret: 'local' }
         });
       }
-      
+
+      const rawType = String(newEvent.type || 'info').toLowerCase();
+      const mappedSeverity = newEvent.severity
+        ? String(newEvent.severity).toUpperCase()
+        : (rawType === 'critical' ? 'CRITICAL' : rawType === 'warning' ? 'WARNING' : 'INFO');
+
+      const serializedEvidence = newEvent.evidence
+        ? String(newEvent.evidence)
+        : JSON.stringify({
+            time: newEvent.time || new Date().toLocaleTimeString(),
+            title: newEvent.title || 'System Event',
+            description: newEvent.description || '',
+            type: rawType,
+            structuredData: newEvent.structuredData || null
+          });
+
       const res = await prisma.cyberEvent.create({
         data: {
-          deviceId: agent.id,
-          organizationId: 'local-org',
-          level: String(newEvent.level || 'INFO'),
-          provider: String(newEvent.provider || 'System'),
-          eventId: Number(newEvent.eventId || 0),
-          processId: Number(newEvent.processId || 0),
-          structuredData: newEvent.structuredData ? String(newEvent.structuredData) : null
+          eventId: String(newEvent.eventId || newEvent.id || `evt-${crypto.randomUUID()}`),
+          deviceId: String(newEvent.deviceId || agent.id),
+          organizationId: String(newEvent.organizationId || 'local-org'),
+          type: String(newEvent.title || newEvent.type || 'SYSTEM_EVENT'),
+          severity: mappedSeverity,
+          source: String(newEvent.source || newEvent.provider || 'CyberShield Desktop'),
+          processName: newEvent.processName ? String(newEvent.processName) : null,
+          commandLine: newEvent.commandLine ? String(newEvent.commandLine) : null,
+          fileHash: newEvent.fileHash ? String(newEvent.fileHash) : null,
+          networkInfo: newEvent.networkInfo ? String(newEvent.networkInfo) : null,
+          evidence: serializedEvidence,
+          status: String(newEvent.status || 'OPEN'),
+          incidentId: newEvent.incidentId ? String(newEvent.incidentId) : null
         }
       });
       return { success: true, data: res };
@@ -186,11 +222,19 @@ function setupIpc() {
     try {
       const res = await prisma.incident.create({
         data: {
-          title: String(incident.title || 'Unknown Incident'),
-          description: String(incident.description || ''),
+          id: incident.id ? String(incident.id) : `inc-${crypto.randomUUID()}`,
+          title: String(incident.title || incident.threatName || 'Unknown Incident'),
           severity: String(incident.severity || 'LOW'),
-          status: String(incident.status || 'OPEN'),
-          agentId: String(incident.agentId || 'local')
+          status: String(incident.status || 'INVESTIGATING'),
+          cveTtp: incident.cveTtp ? String(incident.cveTtp) : null,
+          targetHost: incident.targetHost ? String(incident.targetHost) : null,
+          vector: incident.vector ? String(incident.vector) : null,
+          aiSummary: (incident.aiSummary || incident.description)
+            ? String(incident.aiSummary || incident.description)
+            : null,
+          aiSeverity: incident.aiSeverity ? String(incident.aiSeverity) : null,
+          aiConfidence: incident.aiConfidence ? String(incident.aiConfidence) : null,
+          aiEvidence: incident.aiEvidence ? String(incident.aiEvidence) : null
         }
       });
       return { success: true, data: res };

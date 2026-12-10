@@ -41,14 +41,21 @@ document.addEventListener('DOMContentLoaded', () => {
       if (a.subject) emailSubject.innerText = `Subject: ${a.subject}`;
       if (a.fromAddress || a.fromName) emailSender.innerText = `Sender: ${a.fromName || ''} <${a.fromAddress || ''}>`;
 
+      const verdict = a.verdict || (
+        a.riskLevel === 'HIGH_RISK' ? 'HIGH_RISK'
+          : a.riskLevel === 'SUSPICIOUS' ? 'SUSPICIOUS'
+          : a.riskLevel === 'CLEAN' ? 'NO_INDICATORS'
+          : 'ANALYSIS_INCOMPLETE'
+      );
+
       // Verdict tag
-      if (a.verdict === 'HIGH_RISK') {
+      if (verdict === 'HIGH_RISK') {
         verdictTag.className = 'verdict-tag verdict-danger';
         verdictTag.innerText = 'High Risk Phishing';
-      } else if (a.verdict === 'SUSPICIOUS') {
+      } else if (verdict === 'SUSPICIOUS') {
         verdictTag.className = 'verdict-tag verdict-suspicious';
         verdictTag.innerText = 'Suspicious Indicators';
-      } else if (a.verdict === 'NO_INDICATORS') {
+      } else if (verdict === 'NO_INDICATORS') {
         verdictTag.className = 'verdict-tag verdict-safe';
         verdictTag.innerText = 'No Indicators Detected';
       } else {
@@ -56,21 +63,31 @@ document.addEventListener('DOMContentLoaded', () => {
         verdictTag.innerText = 'Analysis Incomplete';
       }
 
-      // Evidence list
-      const evidence = a.evidence || [];
+      // Evidence list (safe DOM APIs, no innerHTML with untrusted data)
+      const evidence = Array.isArray(a.evidence) ? a.evidence : [];
+      evidenceContainer.textContent = '';
       if (evidence.length > 0) {
-        evidenceContainer.innerHTML = evidence.map(e => `
-          <div class="evidence-item">
-            <span class="bullet">&bull;</span>
-            <span>${e}</span>
-          </div>
-        `).join('');
+        for (const entry of evidence) {
+          const itemDiv = document.createElement('div');
+          itemDiv.className = 'evidence-item';
+
+          const bulletSpan = document.createElement('span');
+          bulletSpan.className = 'bullet';
+          bulletSpan.textContent = '\u2022';
+
+          const textSpan = document.createElement('span');
+          textSpan.textContent = String(entry ?? '');
+
+          itemDiv.appendChild(bulletSpan);
+          itemDiv.appendChild(textSpan);
+          evidenceContainer.appendChild(itemDiv);
+        }
       } else {
-        evidenceContainer.innerHTML = `
-          <div style="font-size: 11px; color: #10B981;">
-            All inspected headers, hyperlinks, and attachment structures pass heuristic validation.
-          </div>
-        `;
+        const cleanDiv = document.createElement('div');
+        cleanDiv.style.fontSize = '11px';
+        cleanDiv.style.color = '#10B981';
+        cleanDiv.textContent = 'All inspected headers, hyperlinks, and attachment structures pass heuristic validation.';
+        evidenceContainer.appendChild(cleanDiv);
       }
     });
   }

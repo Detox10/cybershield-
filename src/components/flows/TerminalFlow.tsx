@@ -74,32 +74,35 @@ Type 'help' to see all available CLI commands.`,
   const terminalEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Initial data and live polling
+  // Initial diagnostics on mount + lightweight telemetry polling (no repeated PowerShell diagnostics loop)
   useEffect(() => {
-    const fetchLiveStats = async () => {
+    const runInitialDiagnostics = async () => {
       try {
-        let tauriData: any = null;
-        try {
-          tauriData = await (window as any).cybershield.diagnoseSystem();
-        } catch (err) {
-          console.error("Tauri IPC failed, running in browser mode?", err);
+        if (typeof window !== "undefined" && (window as any).cybershield?.diagnoseSystem) {
+          await (window as any).cybershield.diagnoseSystem();
+        }
+      } catch (err) {
+        console.error("Initial diagnostics failed:", err);
+      }
+    };
+
+    const fetchLightweightStats = async () => {
+      try {
+        let statsData: any = null;
+        if (typeof window !== "undefined" && (window as any).cybershield?.getStats) {
+          statsData = await (window as any).cybershield.getStats();
+        } else {
+          const res = await fetch("/api/telemetry");
+          if (res.ok) statsData = await res.json();
         }
 
-        if (tauriData) {
-          setCpuLoad(Math.round(tauriData.cpu_utilization));
-          setMemUsedGb((tauriData.ram_used / (1024 ** 3)).toFixed(2));
-          setMemTotalGb((tauriData.ram_total / (1024 ** 3)).toFixed(2));
-        } else {
-          const res = await fetch("/api/system-diagnostics");
-          if (res.ok) {
-            const data = await res.json();
-            if (data.cpu?.loadPercent !== undefined) {
-              setCpuLoad(data.cpu.loadPercent);
-            }
-            if (data.memory) {
-              setMemUsedGb(data.memory.usedGb || "5.82");
-              setMemTotalGb(data.memory.totalGb || "16.00");
-            }
+        if (statsData) {
+          if (statsData.cpu?.loadPercent !== undefined) {
+            setCpuLoad(Math.round(statsData.cpu.loadPercent));
+          }
+          if (statsData.memory) {
+            setMemUsedGb(String(statsData.memory.usedGb ?? "5.82"));
+            setMemTotalGb(String(statsData.memory.totalGb ?? "16.00"));
           }
         }
       } catch (e) {}
@@ -108,16 +111,19 @@ Type 'help' to see all available CLI commands.`,
         const scansRes = await fetch("/api/db/scans");
         if (scansRes.ok) {
           const files = await scansRes.json();
-          setTotalScansCount(files.length);
-          setQuarantinedCount(files.filter((f: any) => f.quarantined).length);
+          if (Array.isArray(files)) {
+            setTotalScansCount(files.length);
+            setQuarantinedCount(files.filter((f: any) => f.quarantined).length);
+          }
         }
       } catch (e) {
         console.error("Failed to fetch scans", e);
       }
     };
 
-    fetchLiveStats();
-    const interval = setInterval(fetchLiveStats, 3000);
+    runInitialDiagnostics();
+    fetchLightweightStats();
+    const interval = setInterval(fetchLightweightStats, 3000);
     return () => clearInterval(interval);
   }, []);
 

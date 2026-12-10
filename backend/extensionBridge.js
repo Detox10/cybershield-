@@ -10,39 +10,100 @@ const { EmailThreatEngine } = require('./emailThreatEngine');
 const { EmailStorage } = require('./emailStorage');
 const { resourceGovernor } = require('./resourceGovernor');
 
+function isAllowedCorsOrigin(origin) {
+  if (!origin || typeof origin !== 'string') return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'chrome-extension:' || parsed.protocol === 'edge-extension:') {
+      return Boolean(parsed.hostname);
+    }
+    if (parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) {
+      return true;
+    }
+  } catch (_) {
+    return false;
+  }
+  return false;
+}
+
+function constantTimeTokenMatch(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string' || !provided || !expected) {
+    return false;
+  }
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function formatExtensionAnalysis(saved, rawPayload) {
+  const findings = Array.isArray(saved?.findings) ? saved.findings : [];
+  const riskLevel = saved?.riskLevel || 'UNKNOWN';
+  const verdict = saved?.verdict || (
+    riskLevel === 'HIGH_RISK' ? 'HIGH_RISK'
+      : riskLevel === 'SUSPICIOUS' ? 'SUSPICIOUS'
+      : riskLevel === 'CLEAN' ? 'NO_INDICATORS'
+      : (findings.length === 0 ? 'NO_INDICATORS' : 'ANALYSIS_INCOMPLETE')
+  );
+  const evidence = Array.isArray(saved?.evidence)
+    ? saved.evidence
+    : findings.map(f => f.evidence || f.explanation).filter(Boolean);
+  const score = typeof saved?.score === 'number' ? saved.score : Number(saved?.riskScore || 0);
+  const disclaimer = saved?.disclaimer || saved?.explanation || 'Inspection completed by CyberShield Desktop Core.';
+
+  return {
+    ...saved,
+    subject: saved?.subject || rawPayload?.subject || '(No Subject)',
+    fromName: saved?.fromName || saved?.senderName || rawPayload?.fromName || '',
+    fromAddress: saved?.fromAddress || saved?.sender || rawPayload?.fromAddress || '',
+    verdict,
+    riskLevel,
+    score,
+    evidence,
+    disclaimer
+  };
+}
+
 class ExtensionBridge {
-  constructor(port = 18492) {
-    this.port = port;
+  constructor(portOrOptions = 18492) {
+    const opts = typeof portOrOptions === 'object' && portOrOptions !== null
+      ? portOrOptions
+      : { port: portOrOptions };
+    this.port = opts.port !== undefined ? opts.port : 18492;
     this.server = null;
     this.authToken = '';
-    this.tokenFilePath = '';
+    this.tokenFilePath = opts.tokenFilePath || '';
     this.initToken();
   }
 
   initToken() {
     try {
-      let userData = '';
-      if (app && typeof app.getPath === 'function') {
-        userData = app.getPath('userData');
-      } else {
-        userData = path.join(process.env.APPDATA || process.cwd(), 'cybershield');
+      if (!this.tokenFilePath) {
+        let userData = '';
+        if (app && typeof app.getPath === 'function') {
+          userData = app.getPath('userData');
+        } else {
+          userData = path.join(process.env.APPDATA || process.cwd(), 'cybershield');
+        }
+        if (!fs.existsSync(userData)) {
+          fs.mkdirSync(userData, { recursive: true });
+        }
+        this.tokenFilePath = path.join(userData, 'extension_auth.json');
       }
-      if (!fs.existsSync(userData)) {
-        fs.mkdirSync(userData, { recursive: true });
-      }
-      this.tokenFilePath = path.join(userData, 'extension_auth.json');
-      
-      // Generate or load existing secret
+
+      // Generate or load existing runtime secret (never use static fallback)
       if (fs.existsSync(this.tokenFilePath)) {
         const raw = fs.readFileSync(this.tokenFilePath, 'utf8');
         const data = JSON.parse(raw);
-        this.authToken = data.token || crypto.randomBytes(24).toString('hex');
+        this.authToken = (typeof data.token === 'string' && data.token.length >= 24)
+          ? data.token
+          : crypto.randomBytes(24).toString('hex');
       } else {
         this.authToken = crypto.randomBytes(24).toString('hex');
       }
       fs.writeFileSync(this.tokenFilePath, JSON.stringify({ token: this.authToken, port: this.port }), 'utf8');
     } catch (_) {
-      this.authToken = 'cybershield-local-extension-token';
+      this.authToken = crypto.randomBytes(24).toString('hex');
     }
   }
 
@@ -50,15 +111,19 @@ class ExtensionBridge {
     if (this.server) return;
 
     this.server = http.createServer((req, res) => {
-      // CORS headers allowing browser extension access
-      const origin = req.headers.origin || '';
-      const isAllowedOrigin = origin.startsWith('chrome-extension://') || 
-                             origin.startsWith('moz-extension://') || 
-                             origin.startsWith('edge-extension://') ||
-                             origin.includes('localhost') ||
-                             origin.includes('127.0.0.1');
+      const origin = req.headers.origin;
 
-      res.setHeader('Access-Control-Allow-Origin', isAllowedOrigin ? origin : '*');
+      // Strict CORS: never allow wildcard '*' and reject untrusted origins with 403
+      if (origin !== undefined) {
+        if (!isAllowedCorsOrigin(origin)) {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Forbidden: Untrusted origin' }));
+          return;
+        }
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+      }
+
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-CyberShield-Auth, Authorization');
 
@@ -68,8 +133,8 @@ class ExtensionBridge {
         return;
       }
 
-      // Security check: Only bind and accept requests from loopback
-      const clientIp = req.socket.remoteAddress;
+      // Security check: Only accept requests from loopback
+      const clientIp = req.socket?.remoteAddress;
       if (clientIp !== '127.0.0.1' && clientIp !== '::1' && clientIp !== '::ffff:127.0.0.1') {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Forbidden: Loopback access only' }));
@@ -93,9 +158,14 @@ class ExtensionBridge {
         return;
       }
 
-      // Protected routes require token
-      const reqToken = req.headers['x-cybershield-auth'] || url.searchParams.get('token');
-      if (reqToken !== this.authToken && reqToken !== 'cybershield-dev-token') {
+      // Protected routes require valid runtime auth token (no dev-token bypass)
+      const authHeader = req.headers['authorization'];
+      const bearerToken = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+      const reqToken = String(req.headers['x-cybershield-auth'] || bearerToken || '').trim();
+
+      if (!constantTimeTokenMatch(reqToken, this.authToken)) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Unauthorized: Invalid extension authorization token' }));
         return;
@@ -103,23 +173,27 @@ class ExtensionBridge {
 
       if (req.method === 'POST' && url.pathname === '/api/extension/analyze-email') {
         let body = '';
+        let aborted = false;
         req.on('data', chunk => {
           body += chunk;
           if (body.length > 25 * 1024 * 1024) { // 25 MB max limit
+            aborted = true;
             req.destroy();
           }
         });
 
         req.on('end', async () => {
+          if (aborted) return;
           try {
             const payload = JSON.parse(body);
-            // Analyze through CyberShield EmailThreatEngine
+            // Analyze through CyberShield EmailThreatEngine (supports raw EML & structured webmail payloads)
             const analysis = await EmailThreatEngine.analyzeEmail(payload);
             // Persist to user's local database
             const saved = await EmailStorage.saveAnalysis(analysis);
-            
+            const formatted = formatExtensionAnalysis(saved, payload);
+
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: true, analysis: saved }));
+            res.end(JSON.stringify({ success: true, analysis: formatted }));
           } catch (err) {
             console.error('[ExtensionBridge] analyze-email error:', err);
             res.writeHead(500, { 'Content-Type': 'application/json' });

@@ -44,12 +44,22 @@ export const ScanFlow: React.FC<ScanFlowProps> = ({ onSetCoreState }) => {
         setScanResult({ name: file.name, path: filePath, hash: "Error: " + res.error, error: res.error });
       } else {
         setScanResult({ name: file.name, path: filePath, hash: res.hash });
-        // Optional: Save to scan history db
-        await (window as any).cybershield.dbAddScan({
-          fileName: file.name,
-          filePath: filePath,
-          hash: res.hash,
-          isMalicious: false
+        // Persist scan result via preload addScan IPC matching main.js schema
+        await (window as any).cybershield.addScan({
+          id: `scan-${Date.now()}`,
+          name: file.name,
+          size: String(file.size ?? 0),
+          type: file.type || "Local File",
+          sha256: res.hash,
+          entropy: 0,
+          isMalicious: false,
+          severity: "CLEAN",
+          positives: 0,
+          totalEngines: 1,
+          verdict: "SHA-256 Computed Locally",
+          quarantined: false,
+          originalPath: filePath,
+          timestamp: new Date().toISOString()
         });
       }
     } catch (err: any) {

@@ -135,10 +135,17 @@
     };
   }
 
-  // Inject or update the banner
+  // Inject or update the banner using safe DOM construction (no innerHTML with untrusted email data)
   function renderBanner(mountTarget, analysis, source = 'LOCAL_HEURISTICS') {
     clearBanners();
-    if (!mountTarget) return;
+    if (!mountTarget || !analysis) return;
+
+    const verdict = analysis.verdict || (
+      analysis.riskLevel === 'HIGH_RISK' ? 'HIGH_RISK'
+        : analysis.riskLevel === 'SUSPICIOUS' ? 'SUSPICIOUS'
+        : analysis.riskLevel === 'CLEAN' ? 'NO_INDICATORS'
+        : 'ANALYSIS_INCOMPLETE'
+    );
 
     const banner = document.createElement('div');
     banner.className = 'cs-banner-container cs-banner-dark';
@@ -147,59 +154,103 @@
     let tagText = 'No Indicators Detected';
     let iconBg = '#10B981';
 
-    if (analysis.verdict === 'HIGH_RISK') {
+    if (verdict === 'HIGH_RISK') {
       tagClass = 'cs-tag-danger';
       tagText = 'High Risk Phishing / Malware';
       iconBg = '#EF4444';
-    } else if (analysis.verdict === 'SUSPICIOUS') {
+    } else if (verdict === 'SUSPICIOUS') {
       tagClass = 'cs-tag-suspicious';
       tagText = 'Suspicious Characteristics';
       iconBg = '#F59E0B';
-    } else if (analysis.verdict === 'ANALYSIS_INCOMPLETE') {
+    } else if (verdict === 'ANALYSIS_INCOMPLETE') {
       tagClass = 'cs-tag-incomplete';
       tagText = 'Analysis Incomplete';
       iconBg = '#94A3B8';
     }
 
-    const isSafe = analysis.verdict === 'NO_INDICATORS';
+    const isSafe = verdict === 'NO_INDICATORS';
     const evidenceList = Array.isArray(analysis.evidence) ? analysis.evidence : [];
 
-    banner.innerHTML = `
-      <div class="cs-badge-row">
-        <div class="cs-badge-left">
-          <div class="cs-shield-icon" style="background: ${iconBg}; color: white;">CS</div>
-          <div>
-            <div style="font-weight: 700; color: #FFFFFF; font-size: 13px;">CyberShield Email Inspection</div>
-            <div class="cs-source-tag">${source === 'DESKTOP_BRIDGE' ? 'Verified by CyberShield Desktop Core' : 'Standalone Local Heuristic Engine'}</div>
-          </div>
-          <span class="cs-tag ${tagClass}">${tagText}</span>
-        </div>
-        <button type="button" class="cs-details-toggle" id="cs-toggle-btn">
-          ${isSafe ? 'View Details' : 'View Threat Evidence (' + evidenceList.length + ')'}
-        </button>
-      </div>
-      <div class="cs-evidence-list" id="cs-evidence-box" style="display: ${isSafe ? 'none' : 'block'};">
-        ${evidenceList.map(ev => `
-          <div class="cs-evidence-item">
-            <span class="cs-evidence-bullet">&bull;</span>
-            <span>${ev}</span>
-          </div>
-        `).join('')}
-        <div class="cs-disclaimer">${analysis.disclaimer || 'Inspection completed.'}</div>
-      </div>
-    `;
+    const badgeRow = document.createElement('div');
+    badgeRow.className = 'cs-badge-row';
 
+    const badgeLeft = document.createElement('div');
+    badgeLeft.className = 'cs-badge-left';
+
+    const shieldIcon = document.createElement('div');
+    shieldIcon.className = 'cs-shield-icon';
+    shieldIcon.style.background = iconBg;
+    shieldIcon.style.color = 'white';
+    shieldIcon.textContent = 'CS';
+
+    const titleWrap = document.createElement('div');
+    const titleEl = document.createElement('div');
+    titleEl.style.fontWeight = '700';
+    titleEl.style.color = '#FFFFFF';
+    titleEl.style.fontSize = '13px';
+    titleEl.textContent = 'CyberShield Email Inspection';
+
+    const sourceTag = document.createElement('div');
+    sourceTag.className = 'cs-source-tag';
+    sourceTag.textContent = source === 'DESKTOP_BRIDGE'
+      ? 'Verified by CyberShield Desktop Core'
+      : 'Standalone Local Heuristic Engine';
+
+    titleWrap.appendChild(titleEl);
+    titleWrap.appendChild(sourceTag);
+
+    const tagSpan = document.createElement('span');
+    tagSpan.className = `cs-tag ${tagClass}`;
+    tagSpan.textContent = tagText;
+
+    badgeLeft.appendChild(shieldIcon);
+    badgeLeft.appendChild(titleWrap);
+    badgeLeft.appendChild(tagSpan);
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'cs-details-toggle';
+    toggleBtn.id = 'cs-toggle-btn';
+    toggleBtn.textContent = isSafe ? 'View Details' : `View Threat Evidence (${evidenceList.length})`;
+
+    badgeRow.appendChild(badgeLeft);
+    badgeRow.appendChild(toggleBtn);
+
+    const evidenceBox = document.createElement('div');
+    evidenceBox.className = 'cs-evidence-list';
+    evidenceBox.id = 'cs-evidence-box';
+    evidenceBox.style.display = isSafe ? 'none' : 'block';
+
+    for (const ev of evidenceList) {
+      const itemDiv = document.createElement('div');
+      itemDiv.className = 'cs-evidence-item';
+
+      const bulletSpan = document.createElement('span');
+      bulletSpan.className = 'cs-evidence-bullet';
+      bulletSpan.textContent = '\u2022';
+
+      const textSpan = document.createElement('span');
+      textSpan.textContent = String(ev ?? '');
+
+      itemDiv.appendChild(bulletSpan);
+      itemDiv.appendChild(textSpan);
+      evidenceBox.appendChild(itemDiv);
+    }
+
+    const disclaimerDiv = document.createElement('div');
+    disclaimerDiv.className = 'cs-disclaimer';
+    disclaimerDiv.textContent = String(analysis.disclaimer || 'Inspection completed.');
+    evidenceBox.appendChild(disclaimerDiv);
+
+    banner.appendChild(badgeRow);
+    banner.appendChild(evidenceBox);
     mountTarget.insertBefore(banner, mountTarget.firstChild);
 
-    const toggleBtn = banner.querySelector('#cs-toggle-btn');
-    const evidenceBox = banner.querySelector('#cs-evidence-box');
-    if (toggleBtn && evidenceBox) {
-      toggleBtn.addEventListener('click', () => {
-        const isHidden = evidenceBox.style.display === 'none';
-        evidenceBox.style.display = isHidden ? 'block' : 'none';
-        toggleBtn.innerText = isHidden ? 'Hide Details' : 'View Details';
-      });
-    }
+    toggleBtn.addEventListener('click', () => {
+      const isHidden = evidenceBox.style.display === 'none';
+      evidenceBox.style.display = isHidden ? 'block' : 'none';
+      toggleBtn.innerText = isHidden ? 'Hide Details' : 'View Details';
+    });
   }
 
   // Scan current view

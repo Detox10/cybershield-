@@ -10,12 +10,12 @@ try {
 }
 
 const BRIDGE_URL = 'http://127.0.0.1:18492';
-let cachedToken = 'cybershield-local-extension-token';
+let cachedToken = '';
 
-// Load stored token
+// Load stored token (no hardcoded fallback/bypass token)
 chrome.storage.local.get(['cyberShieldToken'], (res) => {
-  if (res && res.cyberShieldToken) {
-    cachedToken = res.cyberShieldToken;
+  if (res && typeof res.cyberShieldToken === 'string' && res.cyberShieldToken.trim()) {
+    cachedToken = res.cyberShieldToken.trim();
   }
 });
 
@@ -36,11 +36,11 @@ async function checkBridgeStatus() {
   return { online: false };
 }
 
-// Analyze email via desktop bridge or local heuristics fallback
+// Analyze email via desktop bridge (when paired with token) or local heuristics fallback
 async function handleEmailAnalysis(payload) {
   const bridgeStatus = await checkBridgeStatus();
 
-  if (bridgeStatus.online) {
+  if (bridgeStatus.online && cachedToken) {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 3500);
