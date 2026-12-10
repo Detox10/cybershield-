@@ -2,6 +2,7 @@ const http = require('http');
 const os = require('os');
 const crypto = require('crypto');
 const { getPrisma } = require('./db');
+const { remoteSupportManager } = require('./remoteSupportManager');
 
 const MAX_BODY_BYTES = 64 * 1024; // 64 KB strict limit
 const ALLOWED_DIAGNOSTIC_ACTIONS = Object.freeze(new Set(['COLLECT_SYSTEM_DIAGNOSTICS']));
@@ -30,6 +31,7 @@ class FleetManager {
     this.port = Number(options.port) || 18495;
     this.getPrisma = options.getPrisma || getPrisma;
     this.onlineWindowMs = Number(options.onlineWindowMs) || 60000;
+    this.remoteSupportManager = options.remoteSupportManager || remoteSupportManager;
     this.server = null;
     this.isListening = false;
     this.lastListenerError = null;
@@ -596,8 +598,59 @@ class FleetManager {
     });
   }
 
+  resolveSupportCors(originHeader) {
+    if (!originHeader || typeof originHeader !== 'string') {
+      return { allowed: true, headers: {} };
+    }
+    const clean = originHeader.trim();
+    const isElectronApp = clean === 'app://-';
+    let isLocalhost = false;
+    try {
+      const parsed = new URL(clean);
+      isLocalhost =
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+    } catch (_) {
+      isLocalhost = false;
+    }
+    if (!isElectronApp && !isLocalhost) {
+      return { allowed: false, headers: {} };
+    }
+    return {
+      allowed: true,
+      headers: {
+        'Access-Control-Allow-Origin': clean,
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+        Vary: 'Origin'
+      }
+    };
+  }
+
   async handleHttpRequest(req, res) {
     const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
+
+    if (url.pathname.startsWith('/api/support/')) {
+      const cors = this.resolveSupportCors(req.headers.origin);
+      if (!cors.allowed) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Origin not allowed for remote support bridge' }));
+        return;
+      }
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, cors.headers);
+        res.end();
+        return;
+      }
+      await this.remoteSupportManager.handleHttpRequest(
+        req,
+        res,
+        url,
+        (r) => this.readJsonBody(r),
+        cors.headers
+      );
+      return;
+    }
 
     if (req.method === 'POST' && url.pathname === '/api/fleet/enroll') {
       try {

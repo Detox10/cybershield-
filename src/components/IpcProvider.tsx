@@ -63,6 +63,16 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/fleet/revoke" && method === "POST") data = await cy.revokeFleetDevice(body?.deviceId);
             else if (url === "/api/fleet/diagnostics/request" && method === "POST") data = await cy.requestRemoteDiagnostics(body);
             else if (url === "/api/fleet/diagnostics/get" && method === "POST") data = await cy.getDeviceDiagnostics(body);
+            else if (url === "/api/support/sources" && method === "GET") data = await cy.getSupportCaptureSources();
+            else if (url === "/api/support/select-source" && method === "POST") data = await cy.selectSupportCaptureSource(body);
+            else if (url === "/api/support/invite" && method === "POST") data = await cy.createSupportInvite(body);
+            else if (url === "/api/support/inspect" && method === "POST") data = await cy.inspectSupportInvite(body);
+            else if (url === "/api/support/approve" && method === "POST") data = await cy.approveSupportSession(body);
+            else if (url === "/api/support/status" && method === "POST") data = await cy.getSupportSessionState(body);
+            else if (url === "/api/support/signal" && method === "POST") data = await cy.postSupportSignal(body);
+            else if (url === "/api/support/poll" && method === "POST") data = await cy.pollSupportSignals(body);
+            else if (url === "/api/support/stop" && method === "POST") data = await cy.stopSupportSession(body);
+            else if (url === "/api/support/history" && method === "GET") data = await cy.getSupportHistory();
             else if (url.startsWith("/api/virustotal")) {
                 data = await cy.analyzeFile(url);
             }

@@ -5,6 +5,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { IconRail } from "./IconRail";
 import { OverviewDashboard } from "./OverviewDashboard";
 import { DevicesView } from "./DevicesView";
+import { RemoteSupportView } from "./RemoteSupportView";
 import { SystemIntelligenceMap } from "./SystemIntelligenceMap";
 import { Cs2Tab } from "./types";
 import { ScanFlow } from "@/components/flows/ScanFlow";
@@ -22,6 +23,10 @@ const TAB_TITLES: Record<Cs2Tab, { title: string; subtitle: string }> = {
   devices: {
     title: "My Devices",
     subtitle: "Local workstation telemetry, opt-in LAN receiver, and enrolled devices",
+  },
+  support: {
+    title: "Remote Support",
+    subtitle: "Consent-based attended view-only screen sharing over local IPC or LAN",
   },
   "system-map": {
     title: "System Map",
@@ -151,6 +156,7 @@ export const AppShell: React.FC = () => {
                   <OverviewDashboard onNavigateTab={setActiveTab} />
                 )}
                 {activeTab === "devices" && <DevicesView />}
+                {activeTab === "support" && <RemoteSupportView />}
                 {activeTab === "system-map" && (
                   <SystemIntelligenceMap onNavigateTab={setActiveTab} />
                 )}

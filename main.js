@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session } = require('electron');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true, corsEnabled: true } }
@@ -16,9 +16,11 @@ const { resourceGovernor } = require('./backend/resourceGovernor');
 const { extensionBridge } = require('./backend/extensionBridge');
 const { getSystemHealthMap } = require('./backend/systemHealth');
 const { fleetManager } = require('./backend/fleetManager');
+const { remoteSupportManager } = require('./backend/remoteSupportManager');
 const crypto = require('crypto');
 
 let mainWindow;
+let pendingCaptureSelection = null;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -351,6 +353,83 @@ function setupIpc() {
     return await fleetManager.getDeviceDiagnostics(deviceId);
   });
 
+  // --- ATTENDED CONSENT-BASED REMOTE SUPPORT IPC HANDLERS ---
+  ipcMain.handle('support:getCaptureSources', async (event) => {
+    validateSender(event);
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 320, height: 180 }
+      });
+      return sources.map((s) => ({
+        id: s.id,
+        name: s.name,
+        thumbnailDataUrl: s.thumbnail ? s.thumbnail.toDataURL() : ''
+      }));
+    } catch (err) {
+      console.error('support:getCaptureSources error:', err);
+      return [];
+    }
+  });
+
+  ipcMain.handle('support:selectCaptureSource', async (event, payload) => {
+    validateSender(event);
+    const sourceId = typeof payload === 'string' ? payload.trim() : String(payload?.sourceId || '').trim();
+    if (!sourceId) {
+      pendingCaptureSelection = null;
+      return { ok: false, error: 'Screen/window source ID is required' };
+    }
+    pendingCaptureSelection = {
+      sourceId,
+      expiresAt: Date.now() + 15000
+    };
+    return { ok: true };
+  });
+
+  ipcMain.handle('support:createInvite', async (event, payload) => {
+    validateSender(event);
+    return remoteSupportManager.createInvite(payload || {});
+  });
+
+  ipcMain.handle('support:inspectInvite', async (event, payload) => {
+    validateSender(event);
+    return remoteSupportManager.inspectInvite(payload || {});
+  });
+
+  ipcMain.handle('support:approveSession', async (event, payload) => {
+    validateSender(event);
+    return remoteSupportManager.approveSession(payload || {});
+  });
+
+  ipcMain.handle('support:getSessionState', async (event, payload) => {
+    validateSender(event);
+    return remoteSupportManager.getSessionState(payload || {});
+  });
+
+  ipcMain.handle('support:postSignal', async (event, payload) => {
+    validateSender(event);
+    return remoteSupportManager.postSignal(payload || {});
+  });
+
+  ipcMain.handle('support:pollSignals', async (event, payload) => {
+    validateSender(event);
+    return remoteSupportManager.pollSignals(payload || {});
+  });
+
+  ipcMain.handle('support:stopSession', async (event, payload) => {
+    validateSender(event);
+    pendingCaptureSelection = null;
+    return remoteSupportManager.stopSession({
+      ...(payload || {}),
+      allowLocalOwner: true
+    });
+  });
+
+  ipcMain.handle('support:getHistory', async (event) => {
+    validateSender(event);
+    return remoteSupportManager.getAuditHistory();
+  });
+
   ipcMain.handle('vt:analyze', async (event, hash) => {
     validateSender(event);
     // Optional integration, skip for local-only functionality.
@@ -502,6 +581,31 @@ app.whenReady().then(async () => {
   });
 
   setupIpc();
+
+  // Require explicit user-selected desktopCapturer source; never silently auto-capture.
+  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+    const selection = pendingCaptureSelection;
+    pendingCaptureSelection = null;
+
+    if (!selection || !selection.sourceId || Date.now() > selection.expiresAt) {
+      callback({});
+      return;
+    }
+
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+      const matched = sources.find((s) => s.id === selection.sourceId);
+      if (!matched) {
+        callback({});
+        return;
+      }
+      callback({ video: matched });
+    } catch (err) {
+      console.error('setDisplayMediaRequestHandler error:', err);
+      callback({});
+    }
+  });
+
   createWindow();
 
   app.on('activate', function () {

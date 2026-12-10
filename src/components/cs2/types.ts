@@ -1,6 +1,7 @@
 export type Cs2Tab =
   | "overview"
   | "devices"
+  | "support"
   | "system-map"
   | "scanner"
   | "email"
@@ -224,4 +225,25 @@ export interface DeviceDiagnosticsPayload {
     report: RemoteDiagnosticReport;
   } | null;
   history: RemoteDiagnosticHistoryItem[];
+}
+
+export type SupportSessionState = "AWAITING_APPROVAL" | "ACTIVE_VIEW_ONLY" | "ENDED";
+
+export interface CaptureSourceItem {
+  id: string;
+  name: string;
+  thumbnailDataUrl: string;
+}
+
+export interface SupportAuditEntry {
+  id: string;
+  event: string;
+  sessionId: string;
+  operatorName: string;
+  targetName: string | null;
+  state: SupportSessionState;
+  viewOnly: boolean;
+  remoteControlAllowed: boolean;
+  reason: string | null;
+  timestamp: string;
 }
