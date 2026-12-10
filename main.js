@@ -17,6 +17,7 @@ const { extensionBridge } = require('./backend/extensionBridge');
 const { getSystemHealthMap } = require('./backend/systemHealth');
 const { fleetManager } = require('./backend/fleetManager');
 const { remoteSupportManager } = require('./backend/remoteSupportManager');
+const { computePoolManager } = require('./backend/computePoolManager');
 const crypto = require('crypto');
 
 let mainWindow;
@@ -430,6 +431,33 @@ function setupIpc() {
     return remoteSupportManager.getAuditHistory();
   });
 
+  // --- BOUNDED DISTRIBUTED COMPUTE POOL IPC HANDLERS ---
+  ipcMain.handle('compute:getState', async (event) => {
+    validateSender(event);
+    return computePoolManager.getState();
+  });
+
+  ipcMain.handle('compute:setPolicy', async (event, payload) => {
+    validateSender(event);
+    return computePoolManager.setPolicy(payload || {});
+  });
+
+  ipcMain.handle('compute:submitJob', async (event, payload) => {
+    validateSender(event);
+    return computePoolManager.submitJob(payload || {});
+  });
+
+  ipcMain.handle('compute:cancelJob', async (event, payload) => {
+    validateSender(event);
+    const jobId = typeof payload === 'string' ? payload : payload?.jobId;
+    return computePoolManager.cancelJob(jobId);
+  });
+
+  ipcMain.handle('compute:emergencyStop', async (event) => {
+    validateSender(event);
+    return computePoolManager.emergencyStop();
+  });
+
   ipcMain.handle('vt:analyze', async (event, hash) => {
     validateSender(event);
     // Optional integration, skip for local-only functionality.
@@ -617,6 +645,7 @@ app.on('window-all-closed', function () {
   try {
     extensionBridge.stop();
     fleetManager.stopListener();
+    computePoolManager.emergencyStop();
   } catch (_) {}
   if (process.platform !== 'darwin') app.quit();
 });
@@ -625,5 +654,6 @@ app.on('will-quit', function () {
   try {
     extensionBridge.stop();
     fleetManager.stopListener();
+    computePoolManager.emergencyStop();
   } catch (_) {}
 });

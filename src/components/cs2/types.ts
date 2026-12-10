@@ -2,6 +2,7 @@ export type Cs2Tab =
   | "overview"
   | "devices"
   | "support"
+  | "compute"
   | "system-map"
   | "scanner"
   | "email"
@@ -246,4 +247,64 @@ export interface SupportAuditEntry {
   remoteControlAllowed: boolean;
   reason: string | null;
   timestamp: string;
+}
+
+export type ComputeWorkloadType = "SHA256_BATCH_VERIFY" | "ENTROPY_INDICATOR_SCAN";
+export type ComputeJobStatus = "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELLED" | "TIMED_OUT" | "FAILED";
+export type ComputePoolStatus = "DISABLED" | "PAUSED" | "THROTTLED" | "COMPUTING" | "READY";
+
+export interface ComputePolicy {
+  enabled: boolean;
+  paused: boolean;
+  maxCpuPercent: number;
+  maxConcurrentJobs: number;
+  acPowerOnly: boolean;
+  maxJobTimeoutMs: number;
+}
+
+export interface ComputeCapabilities {
+  cpuModel: string;
+  logicalCores: number;
+  allowedWorkerThreads: number;
+  gpu: {
+    available: boolean;
+    label: string;
+    reason: string;
+  };
+}
+
+export interface ComputeJobRecord {
+  id: string;
+  workloadType: ComputeWorkloadType;
+  owner: string;
+  itemCount: number;
+  timeoutMs: number;
+  status: ComputeJobStatus;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  durationMs: number | null;
+  batchDigest: string | null;
+  digestVerified: boolean;
+  result: any;
+  error: string | null;
+}
+
+export interface ComputePoolStatePayload {
+  poolStatus: ComputePoolStatus;
+  policy: ComputePolicy;
+  governorThrottled: boolean;
+  governorMode: string;
+  capabilities: ComputeCapabilities;
+  workers: Array<{ jobId: string; threadId: number | null; status: string }>;
+  jobs: ComputeJobRecord[];
+  stats: {
+    total: number;
+    activeWorkers: number;
+    queued: number;
+    completed: number;
+    cancelled: number;
+    timedOut: number;
+    failed: number;
+  };
 }
