@@ -45,6 +45,7 @@ export const DevicesView: React.FC = () => {
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
   const [deviceLabel, setDeviceLabel] = useState<string>("");
   const [enrollmentData, setEnrollmentData] = useState<EnrollmentCodePayload | null>(null);
+  const [selectedHostIp, setSelectedHostIp] = useState<string>("");
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
@@ -177,6 +178,7 @@ export const DevicesView: React.FC = () => {
       }
       if (payload?.code) {
         setEnrollmentData(payload);
+        setSelectedHostIp(payload.hostAddresses?.[0] || fleetStatus?.hostAddresses?.[0] || "127.0.0.1");
       }
     } catch (err) {
       console.error("Failed to generate enrollment code:", err);
@@ -218,7 +220,12 @@ export const DevicesView: React.FC = () => {
   };
 
   const primaryLanIp = fleetStatus?.hostAddresses?.[0] || "127.0.0.1";
-  const enrollEndpoint = `http://${primaryLanIp}:${fleetStatus?.port || 18495}/api/fleet/enroll`;
+  const activeModalIp = selectedHostIp || enrollmentData?.hostAddresses?.[0] || primaryLanIp;
+  const serverBaseUrl = `http://${activeModalIp}:${enrollmentData?.listenPort || fleetStatus?.port || 18495}`;
+  const enrollCmd = enrollmentData
+    ? `node agent/cybershield-agent.js enroll --server ${serverBaseUrl} --code ${enrollmentData.code}`
+    : "";
+  const runCmd = "node agent/cybershield-agent.js run";
 
   return (
     <div className="space-y-5">
@@ -602,23 +609,60 @@ export const DevicesView: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="space-y-2 text-xs">
+                <div className="space-y-2.5 text-xs">
+                  {enrollmentData.hostAddresses && enrollmentData.hostAddresses.length > 1 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium" style={{ color: "var(--cs-text-secondary)" }}>
+                        Host LAN Address
+                      </span>
+                      <select
+                        value={activeModalIp}
+                        onChange={(e) => setSelectedHostIp(e.target.value)}
+                        className="px-2.5 py-1 rounded-lg border text-[11px] font-mono"
+                        style={{
+                          backgroundColor: "var(--cs-bg-input)",
+                          borderColor: "var(--cs-border)",
+                          color: "var(--cs-text-primary)",
+                        }}
+                      >
+                        {enrollmentData.hostAddresses.map((ip) => (
+                          <option key={ip} value={ip}>
+                            {ip}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
                   <div className="font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    Enrollment Endpoint (<code>POST</code>)
+                    1. Enroll Companion Agent (requires Node.js 18+, zero dependencies)
                   </div>
                   <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl border font-mono text-[11px]" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}>
-                    <span className="truncate">{enrollEndpoint}</span>
+                    <span className="break-all select-all">{enrollCmd}</span>
                     <button
                       type="button"
-                      onClick={() => handleCopy("endpoint", enrollEndpoint)}
-                      className="shrink-0 text-[#5B5CE6] hover:underline cursor-pointer"
+                      onClick={() => handleCopy("enrollCmd", enrollCmd)}
+                      className="shrink-0 inline-flex items-center gap-1 text-[#5B5CE6] hover:underline cursor-pointer"
                     >
-                      {copiedField === "endpoint" ? "Copied" : "Copy"}
+                      {copiedField === "enrollCmd" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedField === "enrollCmd" ? "Copied" : "Copy"}</span>
                     </button>
                   </div>
-                  <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
-                    Send <code>{`{ code, hostname, os, arch }`}</code> to enroll. The returned <code>deviceToken</code> is shown once and stored locally as a SHA-256 hash.
-                  </p>
+
+                  <div className="font-medium" style={{ color: "var(--cs-text-secondary)" }}>
+                    2. Start Telemetry Heartbeat Daemon
+                  </div>
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl border font-mono text-[11px]" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}>
+                    <span className="select-all">{runCmd}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy("runCmd", runCmd)}
+                      className="shrink-0 inline-flex items-center gap-1 text-[#5B5CE6] hover:underline cursor-pointer"
+                    >
+                      {copiedField === "runCmd" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedField === "runCmd" ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex justify-end">

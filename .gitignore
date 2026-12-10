@@ -50,6 +50,8 @@ cybershield_data.json
 # secrets & local credentials
 authToken.json
 agent/authToken.json
+agent/credentials.json
+agent/*.credentials.json
 
 # temporary clutter & test artifacts
 temp_app/
