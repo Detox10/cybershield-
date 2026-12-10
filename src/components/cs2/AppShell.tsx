@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { IconRail } from "./IconRail";
 import { OverviewDashboard } from "./OverviewDashboard";
+import { DevicesView } from "./DevicesView";
 import { SystemIntelligenceMap } from "./SystemIntelligenceMap";
 import { Cs2Tab } from "./types";
 import { ScanFlow } from "@/components/flows/ScanFlow";
@@ -17,6 +18,10 @@ const TAB_TITLES: Record<Cs2Tab, { title: string; subtitle: string }> = {
   overview: {
     title: "Overview",
     subtitle: "Real-time host telemetry, Windows posture, and local SQLite activity",
+  },
+  devices: {
+    title: "My Devices",
+    subtitle: "Local workstation telemetry, opt-in LAN receiver, and enrolled devices",
   },
   "system-map": {
     title: "System Map",
@@ -145,6 +150,7 @@ export const AppShell: React.FC = () => {
                 {activeTab === "overview" && (
                   <OverviewDashboard onNavigateTab={setActiveTab} />
                 )}
+                {activeTab === "devices" && <DevicesView />}
                 {activeTab === "system-map" && (
                   <SystemIntelligenceMap onNavigateTab={setActiveTab} />
                 )}

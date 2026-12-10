@@ -56,6 +56,11 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/governor/mode" && method === "POST") data = await cy.setGovernorMode(body?.mode);
             else if (url === "/api/governor/preferences" && method === "POST") data = await cy.updateGovernorPreferences(body);
             else if (url === "/api/extension/token" && method === "GET") data = await cy.getExtensionToken();
+            else if (url === "/api/fleet/status" && method === "GET") data = await cy.getFleetStatus();
+            else if (url === "/api/fleet/listener" && method === "POST") data = await cy.setFleetListener(body);
+            else if (url === "/api/fleet/devices" && method === "GET") data = await cy.listFleetDevices();
+            else if (url === "/api/fleet/enrollment-code" && method === "POST") data = await cy.generateEnrollmentCode(body);
+            else if (url === "/api/fleet/revoke" && method === "POST") data = await cy.revokeFleetDevice(body?.deviceId);
             else if (url.startsWith("/api/virustotal")) {
                 data = await cy.analyzeFile(url);
             }

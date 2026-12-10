@@ -26,4 +26,9 @@ contextBridge.exposeInMainWorld('cybershield', {
   setGovernorMode: (mode) => ipcRenderer.invoke('governor:setMode', mode),
   updateGovernorPreferences: (prefs) => ipcRenderer.invoke('governor:updatePreferences', prefs),
   getExtensionToken: () => ipcRenderer.invoke('extension:getToken'),
+  getFleetStatus: () => ipcRenderer.invoke('fleet:getStatus'),
+  setFleetListener: (payload) => ipcRenderer.invoke('fleet:setListener', payload),
+  listFleetDevices: () => ipcRenderer.invoke('fleet:listDevices'),
+  generateEnrollmentCode: (payload) => ipcRenderer.invoke('fleet:generateEnrollmentCode', payload),
+  revokeFleetDevice: (deviceId) => ipcRenderer.invoke('fleet:revokeDevice', deviceId),
 });

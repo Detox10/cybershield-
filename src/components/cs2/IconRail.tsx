@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import {
   LayoutDashboard,
+  Laptop,
   Network,
   FileSearch,
   Mail,
@@ -29,6 +30,7 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "devices", label: "My Devices", icon: Laptop },
   { id: "system-map", label: "System Map", icon: Network },
   { id: "scanner", label: "File Scanner", icon: FileSearch },
   { id: "email", label: "Email Security", icon: Mail },

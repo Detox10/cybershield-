@@ -15,6 +15,7 @@ const { getMailboxManager } = require('./backend/mailboxManager');
 const { resourceGovernor } = require('./backend/resourceGovernor');
 const { extensionBridge } = require('./backend/extensionBridge');
 const { getSystemHealthMap } = require('./backend/systemHealth');
+const { fleetManager } = require('./backend/fleetManager');
 const crypto = require('crypto');
 
 let mainWindow;
@@ -307,6 +308,34 @@ function setupIpc() {
     return { token: extensionBridge.getToken(), port: extensionBridge.port };
   });
 
+  // --- MULTI-DEVICE FLEET IPC HANDLERS (OPT-IN LAN RECEIVER) ---
+  ipcMain.handle('fleet:getStatus', async (event) => {
+    validateSender(event);
+    return await fleetManager.getStatus();
+  });
+
+  ipcMain.handle('fleet:setListener', async (event, payload) => {
+    validateSender(event);
+    const enabled = Boolean(payload && payload.enabled);
+    const port = payload && payload.port ? Number(payload.port) : undefined;
+    return enabled ? await fleetManager.startListener(port) : await fleetManager.stopListener();
+  });
+
+  ipcMain.handle('fleet:listDevices', async (event) => {
+    validateSender(event);
+    return await fleetManager.listDevices();
+  });
+
+  ipcMain.handle('fleet:generateEnrollmentCode', async (event, payload) => {
+    validateSender(event);
+    return fleetManager.generateEnrollmentCode(payload || {});
+  });
+
+  ipcMain.handle('fleet:revokeDevice', async (event, deviceId) => {
+    validateSender(event);
+    return await fleetManager.revokeDevice(deviceId);
+  });
+
   ipcMain.handle('vt:analyze', async (event, hash) => {
     validateSender(event);
     // Optional integration, skip for local-only functionality.
@@ -468,6 +497,7 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', function () {
   try {
     extensionBridge.stop();
+    fleetManager.stopListener();
   } catch (_) {}
   if (process.platform !== 'darwin') app.quit();
 });
@@ -475,5 +505,6 @@ app.on('window-all-closed', function () {
 app.on('will-quit', function () {
   try {
     extensionBridge.stop();
+    fleetManager.stopListener();
   } catch (_) {}
 });

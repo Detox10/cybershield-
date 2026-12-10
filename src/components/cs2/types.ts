@@ -1,5 +1,6 @@
 export type Cs2Tab =
   | "overview"
+  | "devices"
   | "system-map"
   | "scanner"
   | "email"
@@ -121,4 +122,50 @@ export interface SystemHealthMapPayload {
   };
   nodes: HealthMapNode[];
   edges: HealthMapEdge[];
+}
+
+export interface FleetDeviceTelemetry {
+  cpuLoadPercent: number | null;
+  memUsagePercent: number | null;
+  diskUsagePercent: number | null;
+  uptimeSeconds: number | null;
+  rxMbps: number | null;
+  txMbps: number | null;
+  updatedAt: string;
+}
+
+export interface FleetDevice {
+  id: string;
+  hostname: string;
+  label: string;
+  osBuild: string;
+  arch: string;
+  agentVersion: string;
+  status: "ONLINE" | "OFFLINE" | "REVOKED";
+  enrolledAt: string | null;
+  lastSeenAt: string | null;
+  telemetry: FleetDeviceTelemetry | null;
+}
+
+export interface FleetListenerStatus {
+  running: boolean;
+  port: number;
+  hostAddresses: string[];
+  lastError: string | null;
+  deviceCounts: {
+    total: number;
+    online: number;
+    offline: number;
+    revoked: number;
+  };
+}
+
+export interface EnrollmentCodePayload {
+  code: string;
+  label: string;
+  expiresAt: string;
+  expiresInMs: number;
+  listenPort: number;
+  hostAddresses: string[];
+  listenerRunning: boolean;
 }
