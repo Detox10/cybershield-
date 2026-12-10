@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('cybershield', {
   diagnoseSystem: () => ipcRenderer.invoke('system:diagnostics'),
   getSystemHealthMap: () => ipcRenderer.invoke('system:getHealthMap'),
   hashFile: (filePath) => ipcRenderer.invoke('scanner:hashFile', filePath),
+  inspectPe: (filePath) => ipcRenderer.invoke('scanner:inspectPe', filePath),
   getProcesses: () => ipcRenderer.invoke('system:getProcesses'),
   getNetworkConnections: () => ipcRenderer.invoke('system:getNetworkConnections'),
   analyzeEmail: (payload) => ipcRenderer.invoke('email:analyzeEml', payload),

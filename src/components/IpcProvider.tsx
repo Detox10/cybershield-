@@ -44,6 +44,7 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/db/incidents" && method === "POST") data = await cy.addIncident(body);
             else if (url === "/api/system-diagnostics") data = await cy.diagnoseSystem();
             else if (url === "/api/system/health-map" && method === "GET") data = await cy.getSystemHealthMap();
+            else if (url === "/api/scanner/inspect-pe" && method === "POST") data = await cy.inspectPe(body?.filePath);
             else if (url === "/api/email/analyze" && method === "POST") data = await cy.analyzeEmail(body);
             else if (url === "/api/email/history" && method === "GET") data = await cy.getEmailAnalyses();
             else if (url === "/api/email/mailboxes" && method === "GET") data = await cy.getMailboxAccounts();

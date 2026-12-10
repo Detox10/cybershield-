@@ -11,9 +11,13 @@ const { EmailThreatEngine } = require('./emailThreatEngine');
 const { EmailStorage } = require('./emailStorage');
 
 class MailboxManager {
-  constructor() {
+  constructor(options = {}) {
+    this.customBaseDir = options.baseDir || null;
+    this.forceFallbackKey = Boolean(options.forceFallbackKey);
     this.configFile = null;
     this.dedupFile = null;
+    this.fallbackKeyFile = null;
+    this.cachedFallbackKey = null;
     this.accounts = [];
     this.syncedMessageIds = new Set();
     this.syncIntervals = new Map();
@@ -24,28 +28,60 @@ class MailboxManager {
 
   initPaths() {
     try {
-      const userData = app ? app.getPath('userData') : path.join(process.cwd(), 'temp_data');
+      const userData =
+        this.customBaseDir || (app ? app.getPath('userData') : path.join(process.cwd(), 'temp_data'));
       if (!fs.existsSync(userData)) {
         fs.mkdirSync(userData, { recursive: true });
       }
       this.configFile = path.join(userData, 'mailboxes.json');
       this.dedupFile = path.join(userData, 'synced_message_ids.json');
+      this.fallbackKeyFile = path.join(userData, '.mailbox_fallback.key');
     } catch (_) {
       this.configFile = path.join(process.cwd(), 'mailboxes.json');
       this.dedupFile = path.join(process.cwd(), 'synced_message_ids.json');
+      this.fallbackKeyFile = path.join(process.cwd(), '.mailbox_fallback.key');
     }
+  }
+
+  getOrCreateFallbackKey() {
+    if (this.cachedFallbackKey && this.cachedFallbackKey.length === 32) {
+      return this.cachedFallbackKey;
+    }
+
+    try {
+      if (this.fallbackKeyFile && fs.existsSync(this.fallbackKeyFile)) {
+        const hex = fs.readFileSync(this.fallbackKeyFile, 'utf8').trim();
+        if (/^[0-9a-fA-F]{64}$/.test(hex)) {
+          this.cachedFallbackKey = Buffer.from(hex, 'hex');
+          return this.cachedFallbackKey;
+        }
+      }
+    } catch (_) {}
+
+    const newKey = crypto.randomBytes(32);
+    try {
+      fs.writeFileSync(this.fallbackKeyFile, newKey.toString('hex'), {
+        encoding: 'utf8',
+        mode: 0o600
+      });
+      if (process.platform !== 'win32') {
+        fs.chmodSync(this.fallbackKeyFile, 0o600);
+      }
+    } catch (_) {}
+    this.cachedFallbackKey = newKey;
+    return this.cachedFallbackKey;
   }
 
   encryptSecret(secret) {
     if (!secret) return '';
     try {
-      if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      if (!this.forceFallbackKey && safeStorage && safeStorage.isEncryptionAvailable()) {
         const encrypted = safeStorage.encryptString(secret);
         return 'safe:' + encrypted.toString('base64');
       }
     } catch (_) {}
-    // Fallback reversible AES encryption using host fingerprint
-    const key = crypto.createHash('sha256').update(process.env.COMPUTERNAME || 'cybershield-key').digest();
+    // Per-installation CSPRNG AES-256-CBC fallback key when OS safeStorage is unavailable
+    const key = this.getOrCreateFallbackKey();
     const iv = crypto.randomBytes(16);
     const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
     let enc = cipher.update(secret, 'utf8', 'base64');
@@ -56,7 +92,7 @@ class MailboxManager {
   decryptSecret(encryptedStr) {
     if (!encryptedStr) return '';
     try {
-      if (encryptedStr.startsWith('safe:') && safeStorage && safeStorage.isEncryptionAvailable()) {
+      if (!this.forceFallbackKey && encryptedStr.startsWith('safe:') && safeStorage && safeStorage.isEncryptionAvailable()) {
         const buf = Buffer.from(encryptedStr.slice(5), 'base64');
         return safeStorage.decryptString(buf);
       }
@@ -64,7 +100,7 @@ class MailboxManager {
         const parts = encryptedStr.split(':');
         const iv = Buffer.from(parts[1], 'base64');
         const data = parts[2];
-        const key = crypto.createHash('sha256').update(process.env.COMPUTERNAME || 'cybershield-key').digest();
+        const key = this.getOrCreateFallbackKey();
         const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
         let dec = decipher.update(data, 'base64', 'utf8');
         dec += decipher.final('utf8');

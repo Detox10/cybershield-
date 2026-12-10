@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session } = require('electron');
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true, corsEnabled: true } }
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
 ]);
 
 const path = require('path');
@@ -18,6 +18,7 @@ const { getSystemHealthMap } = require('./backend/systemHealth');
 const { fleetManager } = require('./backend/fleetManager');
 const { remoteSupportManager } = require('./backend/remoteSupportManager');
 const { computePoolManager } = require('./backend/computePoolManager');
+const { analyzePeFile } = require('./backend/peAnalyzer');
 const crypto = require('crypto');
 
 let mainWindow;
@@ -60,6 +61,60 @@ function setupIpc() {
     if (!url.startsWith('app://')) {
       throw new Error('Unauthorized IPC sender');
     }
+  };
+
+  const BLOCKED_SENSITIVE_SUFFIXES = [
+    '.env',
+    '.env.local',
+    'authtoken.json',
+    'extension_auth.json',
+    'cybershield.db',
+    '.mailbox_fallback.key',
+    'mailboxes.json'
+  ];
+
+  const validateReadableUserFile = (filePath, { maxBytes }) => {
+    if (typeof filePath !== 'string' || filePath.trim() === '') {
+      return { ok: false, error: 'Invalid file path' };
+    }
+    const resolvedPath = path.resolve(filePath);
+    const lowerResolved = resolvedPath.toLowerCase();
+    const baseName = path.basename(lowerResolved);
+
+    try {
+      const userDataDir = path.resolve(app.getPath('userData')).toLowerCase();
+      if (lowerResolved === userDataDir || lowerResolved.startsWith(userDataDir + path.sep)) {
+        return { ok: false, error: 'Access denied: internal CyberShield storage path is protected' };
+      }
+    } catch (_) {}
+
+    if (BLOCKED_SENSITIVE_SUFFIXES.some((suffix) => baseName === suffix || lowerResolved.endsWith(suffix))) {
+      return { ok: false, error: 'Access denied: sensitive configuration or database file cannot be scanned' };
+    }
+
+    if (!fs.existsSync(resolvedPath)) {
+      return { ok: false, error: 'File not found' };
+    }
+
+    let stat;
+    try {
+      stat = fs.statSync(resolvedPath);
+    } catch (err) {
+      return { ok: false, error: String(err.message || err) };
+    }
+
+    if (!stat.isFile()) {
+      return { ok: false, error: 'Target must be a regular file' };
+    }
+
+    if (stat.size > maxBytes) {
+      return {
+        ok: false,
+        error: `File exceeds maximum allowed size (${Math.round(maxBytes / (1024 * 1024))} MB limit)`
+      };
+    }
+
+    return { ok: true, resolvedPath, size: stat.size };
   };
 
   ipcMain.handle('telemetry:getStats', async (event) => {
@@ -258,22 +313,19 @@ function setupIpc() {
 
   ipcMain.handle('scanner:hashFile', async (event, filePath) => {
     validateSender(event);
-    if (typeof filePath !== 'string' || filePath.trim() === '') {
-      return { error: 'Invalid file path' };
+    const check = validateReadableUserFile(filePath, { maxBytes: 250 * 1024 * 1024 });
+    if (!check.ok) {
+      return { error: check.error };
     }
     const permit = await resourceGovernor.acquireScanPermit();
     if (!permit.acquired) {
       return { error: permit.error || 'Scan deferred: system load limit reached' };
     }
     try {
-      const resolvedPath = path.resolve(filePath);
       return await new Promise((resolve) => {
-        if (!fs.existsSync(resolvedPath)) {
-          return resolve({ error: 'File not found' });
-        }
         try {
           const hash = crypto.createHash('sha256');
-          const stream = fs.createReadStream(resolvedPath);
+          const stream = fs.createReadStream(check.resolvedPath);
           stream.on('data', data => hash.update(data));
           stream.on('end', () => resolve({ hash: hash.digest('hex') }));
           stream.on('error', err => resolve({ error: String(err) }));
@@ -281,6 +333,25 @@ function setupIpc() {
           resolve({ error: String(e) });
         }
       });
+    } finally {
+      permit.release();
+    }
+  });
+
+  ipcMain.handle('scanner:inspectPe', async (event, filePath) => {
+    validateSender(event);
+    const check = validateReadableUserFile(filePath, { maxBytes: 100 * 1024 * 1024 });
+    if (!check.ok) {
+      return { isPe: false, error: check.error };
+    }
+    const permit = await resourceGovernor.acquireScanPermit();
+    if (!permit.acquired) {
+      return { isPe: false, error: permit.error || 'Inspection deferred: system load limit reached' };
+    }
+    try {
+      return await analyzePeFile(check.resolvedPath);
+    } catch (e) {
+      return { isPe: false, error: String(e.message || e) };
     } finally {
       permit.release();
     }
@@ -474,12 +545,11 @@ function setupIpc() {
       } else if (payload && payload.content) {
         content = payload.content;
       } else if (payload && payload.filePath) {
-        const resolved = path.resolve(payload.filePath);
-        if (fs.existsSync(resolved)) {
-          content = fs.readFileSync(resolved);
-        } else {
-          return { success: false, error: 'File not found' };
+        const check = validateReadableUserFile(payload.filePath, { maxBytes: 25 * 1024 * 1024 });
+        if (!check.ok) {
+          return { success: false, error: check.error };
         }
+        content = fs.readFileSync(check.resolvedPath);
       } else {
         return { success: false, error: 'No EML content or file path provided' };
       }
@@ -609,6 +679,18 @@ app.whenReady().then(async () => {
   });
 
   setupIpc();
+
+  // Enforce strict Content-Security-Policy on app:// static export responses
+  session.defaultSession.webRequest.onHeadersReceived(
+    { urls: ['app://*/*'] },
+    (details, callback) => {
+      const responseHeaders = { ...(details.responseHeaders || {}) };
+      responseHeaders['Content-Security-Policy'] = [
+        "default-src 'self' app:; script-src 'self' 'unsafe-inline' app:; style-src 'self' 'unsafe-inline' app:; img-src 'self' data: blob: app:; font-src 'self' data: app:; connect-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'"
+      ];
+      callback({ responseHeaders });
+    }
+  );
 
   // Require explicit user-selected desktopCapturer source; never silently auto-capture.
   session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
