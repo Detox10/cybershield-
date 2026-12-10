@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
-import { motion, AnimatePresence } from "framer-motion";
 import {
   Bot,
   Sparkles,
@@ -11,10 +10,6 @@ import {
   Activity,
   Cpu,
   Lock,
-  Zap,
-  RotateCcw,
-  CheckCircle2,
-  AlertTriangle,
   Copy,
   Check,
 } from "lucide-react";

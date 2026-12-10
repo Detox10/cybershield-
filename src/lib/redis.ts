@@ -26,6 +26,11 @@ class InMemoryRedis {
     return Array.from(this.store.keys()).filter(k => k.startsWith(key));
   }
 
+  async keys(pattern: string = '*') {
+    const regex = new RegExp('^' + pattern.replaceAll('*', '.*') + '$');
+    return Array.from(this.store.keys()).filter(k => regex.test(k));
+  }
+
   async rpush(key: string, value: string) {
     const item = this.store.get(key) || { value: '[]', expires: null };
     const arr = JSON.parse(item.value);
@@ -44,9 +49,27 @@ class InMemoryRedis {
   }
 }
 
-export const redis =
-  globalForRedis.redis ??
-  (process.env.REDIS_URL ? new Redis(process.env.REDIS_URL) : (new InMemoryRedis() as any));
+const createRedisClient = () => {
+  if (!process.env.REDIS_URL) {
+    return new InMemoryRedis() as any;
+  }
+  try {
+    const client = new Redis(process.env.REDIS_URL, {
+      maxRetriesPerRequest: 1,
+      retryStrategy: () => null, // Stop retrying if offline
+      enableOfflineQueue: false,
+    });
+    client.on('error', (err) => {
+      // Gracefully suppress unhandled ECONNREFUSED error to avoid crashing Next.js build
+    });
+    return client;
+  } catch (err) {
+    // Ignore error to gracefully fallback to InMemoryRedis
+    return new InMemoryRedis() as any;
+  }
+};
+
+export const redis = globalForRedis.redis ?? createRedisClient();
 
 if (process.env.NODE_ENV !== 'production' && process.env.REDIS_URL) {
   globalForRedis.redis = redis;

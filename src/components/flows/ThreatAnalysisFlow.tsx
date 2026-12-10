@@ -66,11 +66,11 @@ export const ThreatAnalysisFlow: React.FC = () => {
   const [severityFilter, setSeverityFilter] = useState<string>("ALL");
   const [selectedIncident, setSelectedIncident] = useState<Incident | null>(null);
 
-  const filtered = incidents.filter((inc) => {
+  const filtered = (incidents || []).filter((inc) => {
     const matchesSearch =
-      inc.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      inc.vector.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      inc.targetHost.toLowerCase().includes(searchQuery.toLowerCase());
+      (inc.title || (inc as any).threatName || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (inc.vector || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (inc.targetHost || "").toLowerCase().includes(searchQuery.toLowerCase());
     const matchesSev = severityFilter === "ALL" || inc.severity === severityFilter;
     return matchesSearch && matchesSev;
   });

@@ -11,7 +11,7 @@ import {
   AlertTriangle,
   Shield,
   Activity,
-} from "lucide-react";
+} from "lucide-react";import { invoke } from "@tauri-apps/api/core";
 
 interface AuditLog {
   id: string;
@@ -70,17 +70,30 @@ const INITIAL_LOGS: AuditLog[] = [
     ip: "127.0.0.1",
   },
 ];
-
 export const AuditLogsFlow: React.FC = () => {
   const [logs, setLogs] = useState<AuditLog[]>(INITIAL_LOGS);
   const [filterLevel, setFilterLevel] = useState<string>("ALL");
   const [search, setSearch] = useState("");
 
-  const filtered = logs.filter((log) => {
+  React.useEffect(() => {
+    const fetchLogs = async () => {
+      try {
+        const data: AuditLog[] = await invoke("get_audit_logs");
+        if (data && data.length > 0) {
+          setLogs(data);
+        }
+      } catch (err) {
+        console.error("Failed to fetch audit logs from Tauri", err);
+      }
+    };
+    fetchLogs();
+  }, []);
+
+  const filtered = (logs || []).filter((log) => {
     const matchesSearch =
-      log.action.toLowerCase().includes(search.toLowerCase()) ||
-      log.user.toLowerCase().includes(search.toLowerCase()) ||
-      log.resource.toLowerCase().includes(search.toLowerCase());
+      (log.action || "").toLowerCase().includes(search.toLowerCase()) ||
+      (log.user || "").toLowerCase().includes(search.toLowerCase()) ||
+      (log.resource || "").toLowerCase().includes(search.toLowerCase());
     const matchesLvl = filterLevel === "ALL" || log.level === filterLevel;
     return matchesSearch && matchesLvl;
   });

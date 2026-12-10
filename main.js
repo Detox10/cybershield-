@@ -1,0 +1,426 @@
+const { app, BrowserWindow, ipcMain, protocol, net } = require('electron');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, bypassCSP: true, corsEnabled: true } }
+]);
+
+const path = require('path');
+const fs = require('fs');
+const { getStats, getProcesses, getNetworkConnections } = require('./backend/telemetry');
+const { runDiagnostics } = require('./backend/diagnostics');
+const { initDb, getPrisma } = require('./backend/db');
+const { EmailThreatEngine } = require('./backend/emailThreatEngine');
+const { EmailStorage } = require('./backend/emailStorage');
+const { getMailboxManager } = require('./backend/mailboxManager');
+const { resourceGovernor } = require('./backend/resourceGovernor');
+const { extensionBridge } = require('./backend/extensionBridge');
+const crypto = require('crypto');
+
+let mainWindow;
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1200,
+    height: 800,
+    title: 'CyberShield Command Center',
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      preload: path.join(__dirname, 'preload.js')
+    },
+    autoHideMenuBar: true,
+  });
+
+  mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
+    console.log(`[Renderer] [L${level}] ${message} (${sourceId}:${line})`);
+  });
+
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+    console.error(`[Renderer Load Error] Code ${errorCode}: ${errorDescription} at ${validatedURL}`);
+  });
+
+  // Load the Next.js static export using the custom app protocol
+  mainWindow.loadURL('app://-/');
+  
+  mainWindow.on('closed', function () {
+    mainWindow = null;
+  });
+}
+
+function setupIpc() {
+  const prisma = getPrisma();
+
+  const validateSender = (event) => {
+    const url = event.senderFrame ? event.senderFrame.url : event.sender.getURL();
+    if (!url.startsWith('app://')) {
+      throw new Error('Unauthorized IPC sender');
+    }
+  };
+
+  ipcMain.handle('telemetry:getStats', async (event) => {
+    validateSender(event);
+    return await getStats();
+  });
+
+  ipcMain.handle('system:diagnostics', async (event) => {
+    validateSender(event);
+    return await runDiagnostics();
+  });
+
+  ipcMain.handle('system:getProcesses', async (event) => {
+    validateSender(event);
+    return await getProcesses();
+  });
+
+  ipcMain.handle('system:getNetworkConnections', async (event) => {
+    validateSender(event);
+    return await getNetworkConnections();
+  });
+
+  ipcMain.handle('db:getScans', async (event) => {
+    validateSender(event);
+    try {
+      const scans = await prisma.scannedFileRecord.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 50
+      });
+      return scans;
+    } catch (e) {
+      console.error(e);
+      return [];
+    }
+  });
+
+  ipcMain.handle('db:addScan', async (event, scan) => {
+    validateSender(event);
+    if (!scan || typeof scan !== 'object') return { success: false, error: 'Invalid payload' };
+    try {
+      const res = await prisma.scannedFileRecord.create({
+        data: {
+          id: String(scan.id || Date.now()),
+          name: String(scan.name || 'Unknown'),
+          size: String(scan.size || '0'),
+          type: String(scan.type || 'Unknown'),
+          sha256: String(scan.sha256 || ''),
+          entropy: Number(scan.entropy || 0),
+          isMalicious: Boolean(scan.isMalicious),
+          severity: String(scan.severity || 'UNKNOWN'),
+          positives: Number(scan.positives || 0),
+          totalEngines: Number(scan.totalEngines || 0),
+          verdict: String(scan.verdict || 'Unknown'),
+          familyName: scan.familyName ? String(scan.familyName) : null,
+          mitreTtp: scan.mitreTtp ? String(scan.mitreTtp) : null,
+          quarantined: Boolean(scan.quarantined),
+          timestamp: String(scan.timestamp || new Date().toISOString()),
+          md5: scan.md5 ? String(scan.md5) : null,
+          sha1: scan.sha1 ? String(scan.sha1) : null,
+          originalPath: scan.originalPath ? String(scan.originalPath) : null,
+          quarantineDate: scan.quarantineDate ? String(scan.quarantineDate) : null,
+          engineResults: scan.engineResults ? String(scan.engineResults) : null
+        }
+      });
+      return { success: true, data: res };
+    } catch (e) {
+      console.error(e);
+      return { success: false, error: String(e) };
+    }
+  });
+
+  ipcMain.handle('db:getTimeline', async (event) => {
+    validateSender(event);
+    try {
+      const events = await prisma.cyberEvent.findMany({
+        orderBy: { timestamp: 'desc' },
+        take: 50
+      });
+      return events;
+    } catch (e) {
+      return [];
+    }
+  });
+
+  ipcMain.handle('db:addTimelineEvent', async (event, newEvent) => {
+    validateSender(event);
+    if (!newEvent || typeof newEvent !== 'object') return { success: false, error: 'Invalid payload' };
+    try {
+      let agent = await prisma.agent.findFirst();
+      if (!agent) {
+        agent = await prisma.agent.create({
+          data: { hostname: 'localhost', credentialSecret: 'local' }
+        });
+      }
+      
+      const res = await prisma.cyberEvent.create({
+        data: {
+          deviceId: agent.id,
+          organizationId: 'local-org',
+          level: String(newEvent.level || 'INFO'),
+          provider: String(newEvent.provider || 'System'),
+          eventId: Number(newEvent.eventId || 0),
+          processId: Number(newEvent.processId || 0),
+          structuredData: newEvent.structuredData ? String(newEvent.structuredData) : null
+        }
+      });
+      return { success: true, data: res };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  });
+
+  ipcMain.handle('db:getIncidents', async (event) => {
+    validateSender(event);
+    try {
+      const incidents = await prisma.incident.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 20
+      });
+      return incidents;
+    } catch (e) {
+      return [];
+    }
+  });
+
+  ipcMain.handle('db:addIncident', async (event, incident) => {
+    validateSender(event);
+    if (!incident || typeof incident !== 'object') return { success: false, error: 'Invalid payload' };
+    try {
+      const res = await prisma.incident.create({
+        data: {
+          title: String(incident.title || 'Unknown Incident'),
+          description: String(incident.description || ''),
+          severity: String(incident.severity || 'LOW'),
+          status: String(incident.status || 'OPEN'),
+          agentId: String(incident.agentId || 'local')
+        }
+      });
+      return { success: true, data: res };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  });
+
+  ipcMain.handle('scanner:hashFile', async (event, filePath) => {
+    validateSender(event);
+    if (typeof filePath !== 'string' || filePath.trim() === '') {
+      return { error: 'Invalid file path' };
+    }
+    const permit = await resourceGovernor.acquireScanPermit();
+    if (!permit.acquired) {
+      return { error: permit.error || 'Scan deferred: system load limit reached' };
+    }
+    try {
+      const resolvedPath = path.resolve(filePath);
+      return await new Promise((resolve) => {
+        if (!fs.existsSync(resolvedPath)) {
+          return resolve({ error: 'File not found' });
+        }
+        try {
+          const hash = crypto.createHash('sha256');
+          const stream = fs.createReadStream(resolvedPath);
+          stream.on('data', data => hash.update(data));
+          stream.on('end', () => resolve({ hash: hash.digest('hex') }));
+          stream.on('error', err => resolve({ error: String(err) }));
+        } catch (e) {
+          resolve({ error: String(e) });
+        }
+      });
+    } finally {
+      permit.release();
+    }
+  });
+
+  ipcMain.handle('governor:getStats', async (event) => {
+    validateSender(event);
+    return resourceGovernor.getStatus();
+  });
+
+  ipcMain.handle('governor:setThreshold', async (event, threshold) => {
+    validateSender(event);
+    return resourceGovernor.setCpuThreshold(threshold);
+  });
+
+  ipcMain.handle('governor:setMode', async (event, mode) => {
+    validateSender(event);
+    return resourceGovernor.setMode(mode);
+  });
+
+  ipcMain.handle('governor:updatePreferences', async (event, prefs) => {
+    validateSender(event);
+    return resourceGovernor.updatePreferences(prefs);
+  });
+
+  ipcMain.handle('extension:getToken', async (event) => {
+    validateSender(event);
+    return { token: extensionBridge.getToken(), port: extensionBridge.port };
+  });
+
+  ipcMain.handle('vt:analyze', async (event, hash) => {
+    validateSender(event);
+    // Optional integration, skip for local-only functionality.
+    return { error: 'VirusTotal API disabled for standalone mode.' };
+  });
+
+  // --- EMAIL THREAT DETECTION IPC HANDLERS ---
+  ipcMain.handle('email:analyzeEml', async (event, payload) => {
+    validateSender(event);
+    try {
+      let content = '';
+      if (typeof payload === 'string') {
+        content = payload;
+      } else if (payload && payload.content) {
+        content = payload.content;
+      } else if (payload && payload.filePath) {
+        const resolved = path.resolve(payload.filePath);
+        if (fs.existsSync(resolved)) {
+          content = fs.readFileSync(resolved);
+        } else {
+          return { success: false, error: 'File not found' };
+        }
+      } else {
+        return { success: false, error: 'No EML content or file path provided' };
+      }
+
+      const analysis = await EmailThreatEngine.analyzeEmail(content);
+      const saved = await EmailStorage.saveAnalysis(analysis);
+      return { success: true, analysis: saved };
+    } catch (e) {
+      console.error("email:analyzeEml error:", e);
+      return { success: false, error: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('email:getAnalyses', async (event) => {
+    validateSender(event);
+    try {
+      const records = await EmailStorage.getPastAnalyses();
+      return records;
+    } catch (e) {
+      console.error("email:getAnalyses error:", e);
+      return [];
+    }
+  });
+
+  ipcMain.handle('email:getMailboxAccounts', async (event) => {
+    validateSender(event);
+    try {
+      return getMailboxManager().getAccountsSummary();
+    } catch (e) {
+      console.error("email:getMailboxAccounts error:", e);
+      return [];
+    }
+  });
+
+  ipcMain.handle('email:configureMailbox', async (event, config) => {
+    validateSender(event);
+    try {
+      return await getMailboxManager().configureAccount(config);
+    } catch (e) {
+      console.error("email:configureMailbox error:", e);
+      return { error: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('email:toggleMailbox', async (event, { id, isEnabled }) => {
+    validateSender(event);
+    try {
+      return getMailboxManager().toggleAccount(id, isEnabled);
+    } catch (e) {
+      console.error("email:toggleMailbox error:", e);
+      return { error: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('email:removeMailbox', async (event, id) => {
+    validateSender(event);
+    try {
+      return getMailboxManager().removeAccount(id);
+    } catch (e) {
+      console.error("email:removeMailbox error:", e);
+      return { error: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('email:syncMailbox', async (event, id) => {
+    validateSender(event);
+    try {
+      return await getMailboxManager().syncAccount(id);
+    } catch (e) {
+      console.error("email:syncMailbox error:", e);
+      return { success: false, error: String(e.message || e) };
+    }
+  });
+}
+
+app.whenReady().then(async () => {
+  initDb();
+  resourceGovernor.setElectronApp(app);
+  try {
+    extensionBridge.start();
+  } catch (err) {
+    console.warn("Could not start extension bridge:", err.message);
+  }
+  
+  const mime = {
+    '.html': 'text/html',
+    '.js': 'text/javascript',
+    '.css': 'text/css',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.svg': 'image/svg+xml',
+    '.json': 'application/json',
+    '.woff2': 'font/woff2'
+  };
+
+  protocol.handle('app', async (request) => {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(request.url);
+    } catch (err) {
+      return new Response('Bad Request', { status: 400 });
+    }
+    
+    // Pathname starts with a slash, e.g., '/_next/static/...'
+    let urlPath = decodeURIComponent(parsedUrl.pathname);
+    let filePath = path.join(__dirname, 'out', urlPath);
+    
+    if (urlPath === '/' || !path.extname(urlPath)) {
+      if (fs.existsSync(filePath + '.html')) {
+        filePath = filePath + '.html';
+      } else {
+        filePath = path.join(__dirname, 'out', 'index.html');
+      }
+    }
+    
+    try {
+      const data = await fs.promises.readFile(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const contentType = mime[ext] || 'application/octet-stream';
+      return new Response(data, {
+        headers: { 'Content-Type': contentType }
+      });
+    } catch (err) {
+      console.error("Failed to read file", filePath, err);
+      return new Response('Not Found', { status: 404 });
+    }
+  });
+
+  setupIpc();
+  createWindow();
+
+  app.on('activate', function () {
+    if (mainWindow === null) createWindow();
+  });
+});
+
+app.on('window-all-closed', function () {
+  try {
+    extensionBridge.stop();
+  } catch (_) {}
+  if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('will-quit', function () {
+  try {
+    extensionBridge.stop();
+  } catch (_) {}
+});

@@ -47,9 +47,10 @@ export const ForensicsModal: React.FC<ForensicsModalProps> = ({ incident, onClos
     
     // Map incident to a known hash for the demo
     let hashToUse = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"; // LockBit default
-    if (incident.title.toLowerCase().includes("powershell") || incident.title.toLowerCase().includes("cobalt")) {
+    const title = (incident.title || "").toLowerCase();
+    if (title.includes("powershell") || title.includes("cobalt")) {
       hashToUse = "8f4e2439818816c7ba2ef1a0cbab585f9ff7038cfbe2542a1705e4fa4d5de646"; // Cobalt Strike
-    } else if (incident.title.toLowerCase().includes("unsigned") || incident.title.toLowerCase().includes("pegasus")) {
+    } else if (title.includes("unsigned") || title.includes("pegasus")) {
       hashToUse = "2b3a1a1532c2a05cf4e81561f5f3e7bb0e922f3e8f192b67f1396a51d02c7711"; // Pegasus
     }
 

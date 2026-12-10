@@ -1,0 +1,86 @@
+"use client";
+import { useEffect, useState } from "react";
+
+export function IpcProvider({ children }: { children: React.ReactNode }) {
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && (window as any).cybershield && !(window as any).__fetchOverridden) {
+      (window as any).__fetchOverridden = true;
+      const originalFetch = window.fetch;
+      
+      window.fetch = async (input, init) => {
+        const url = typeof input === "string" ? input : (input as any).url;
+        
+        if (url && url.startsWith("/api/")) {
+          const cy = (window as any).cybershield;
+          let data = null;
+          
+          try {
+            const method = init?.method?.toUpperCase() || "GET";
+            let body = null;
+            if (init?.body) {
+              if (typeof init.body === "string") {
+                try { body = JSON.parse(init.body); } catch (_) { body = init.body; }
+              } else if (typeof FormData !== "undefined" && init.body instanceof FormData) {
+                const fd = init.body as FormData;
+                const file = fd.get("file") as File | null;
+                const content = fd.get("content") as string | null;
+                if (file) {
+                  const text = await file.text();
+                  body = { content: text, filename: file.name };
+                } else if (content) {
+                  body = { content };
+                }
+              }
+            }
+
+            if (url === "/api/telemetry") data = await cy.getStats();
+            else if (url === "/api/db/scans" && method === "GET") data = await cy.getScans();
+            else if (url === "/api/db/scans" && method === "POST") data = await cy.addScan(body);
+            else if (url === "/api/db/timeline" && method === "GET") data = await cy.getTimeline();
+            else if (url === "/api/db/timeline" && method === "POST") data = await cy.addTimelineEvent(body);
+            else if (url === "/api/db/incidents" && method === "GET") data = await cy.getIncidents();
+            else if (url === "/api/db/incidents" && method === "POST") data = await cy.addIncident(body);
+            else if (url === "/api/system-diagnostics") data = await cy.diagnoseSystem();
+            else if (url === "/api/email/analyze" && method === "POST") data = await cy.analyzeEmail(body);
+            else if (url === "/api/email/history" && method === "GET") data = await cy.getEmailAnalyses();
+            else if (url === "/api/email/mailboxes" && method === "GET") data = await cy.getMailboxAccounts();
+            else if (url === "/api/email/mailboxes/configure" && method === "POST") data = await cy.configureMailbox(body);
+            else if (url === "/api/email/mailboxes/sync" && method === "POST") data = await cy.syncMailbox(body?.id);
+            else if (url === "/api/email/mailboxes/toggle" && method === "POST") data = await cy.toggleMailbox(body?.id, body?.isEnabled);
+            else if (url === "/api/email/mailboxes/remove" && method === "POST") data = await cy.removeMailbox(body?.id);
+            else if (url === "/api/governor" && method === "GET") data = await cy.getGovernorStatus();
+            else if (url === "/api/governor/threshold" && method === "POST") data = await cy.setGovernorThreshold(body?.threshold);
+            else if (url === "/api/governor/mode" && method === "POST") data = await cy.setGovernorMode(body?.mode);
+            else if (url === "/api/governor/preferences" && method === "POST") data = await cy.updateGovernorPreferences(body);
+            else if (url === "/api/extension/token" && method === "GET") data = await cy.getExtensionToken();
+            else if (url.startsWith("/api/virustotal")) {
+                data = await cy.analyzeFile(url);
+            }
+            else {
+              console.warn("Unmapped IPC route:", url);
+              data = { error: "Unmapped route" };
+            }
+            return new Response(JSON.stringify(data), { 
+              status: 200, 
+              headers: { "Content-Type": "application/json" } 
+            });
+          } catch (e: any) {
+            console.error("IPC Error for", url, e);
+            return new Response(JSON.stringify({ error: e.message }), { 
+              status: 500, 
+              headers: { "Content-Type": "application/json" } 
+            });
+          }
+        }
+        
+        return originalFetch(input, init);
+      };
+    }
+    setMounted(true);
+  }, []);
+
+  if (!mounted) return null;
+  return <>{children}</>;
+}

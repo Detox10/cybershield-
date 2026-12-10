@@ -43,13 +43,13 @@ export default function DesktopSidebar({
   const [isCollapsed, setIsCollapsed] = useState(false);
 
   const NAV_ITEMS = [
-    { id: "dashboard" as NavTab, label: "Command Center", icon: Shield },
-    { id: "email" as NavTab, label: "Email Security", icon: Mail },
-    { id: "scan" as NavTab, label: "Deep File Scan", icon: FileSearch },
-    { id: "assistant" as NavTab, label: "AI Workspace", icon: Bot },
-    { id: "threats" as NavTab, label: "Threat Intel", icon: AlertTriangle },
-    { id: "diagnostics" as NavTab, label: "Digital Twin", icon: Activity },
-    { id: "audit" as NavTab, label: "Alerts & Audit", icon: Bell, badge: 2 },
+    { id: "dashboard" as NavTab, label: "Command Center", icon: Shield, tag: "LOCAL" },
+    { id: "email" as NavTab, label: "Email Security", icon: Mail, tag: "LOCAL" },
+    { id: "scan" as NavTab, label: "Deep File Scan", icon: FileSearch, tag: "ONLINE-OPTIONAL" },
+    { id: "assistant" as NavTab, label: "AI Workspace", icon: Bot, tag: "ONLINE-OPTIONAL" },
+    { id: "threats" as NavTab, label: "Threat Intel", icon: AlertTriangle, tag: "LOCAL" },
+    { id: "diagnostics" as NavTab, label: "Digital Twin", icon: Activity, tag: "LOCAL" },
+    { id: "audit" as NavTab, label: "Alerts & Audit", icon: Bell, badge: 2, tag: "LOCAL" },
   ];
 
   return (
@@ -135,11 +135,18 @@ export default function DesktopSidebar({
                 />
 
                 {!isCollapsed && (
-                  <div className="flex-1 flex items-center justify-between min-w-0">
-                    <span className="truncate">{item.label}</span>
-                    {item.badge && (
-                      <span className="w-4 h-4 rounded-full text-[10px] font-bold bg-rose-500 text-white flex items-center justify-center">
-                        {item.badge}
+                  <div className="flex-1 flex flex-col items-start justify-center min-w-0">
+                    <div className="flex w-full items-center justify-between">
+                      <span className="truncate">{item.label}</span>
+                      {item.badge && (
+                        <span className="w-4 h-4 rounded-full text-[10px] font-bold bg-rose-500 text-white flex items-center justify-center">
+                          {item.badge}
+                        </span>
+                      )}
+                    </div>
+                    {item.tag && (
+                      <span className={`text-[8px] mt-0.5 px-1 py-0.5 rounded font-mono font-bold tracking-wider ${item.tag === 'ONLINE-OPTIONAL' ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-500' : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'}`}>
+                        {item.tag}
                       </span>
                     )}
                   </div>

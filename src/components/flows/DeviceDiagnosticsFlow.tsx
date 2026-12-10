@@ -1,5 +1,6 @@
 "use client";
 
+
 import React, { useState, useEffect } from "react";
 import { motion } from "framer-motion";
 import {
@@ -120,23 +121,93 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
   const fetchHostDiagnostics = async () => {
     setIsLoading(true);
     try {
-      // 1. Fetch real Node.js host telemetry
-      const res = await fetch("/api/system-diagnostics");
-      if (res.ok) {
-        const data = await res.json();
-        setHostData(data);
+      try {
+        const res = await fetch("/api/telemetry");
+        if (res.ok) {
+          const data = await res.json();
+          setHostData({
+            host: {
+              hostname: data.host?.hostname || "Localhost",
+              platform: data.host?.osBuild || "Windows",
+              osType: data.host?.osBuild || "Windows",
+              release: data.host?.osBuild || "10",
+              osCaption: data.host?.osBuild || "Windows OS",
+              arch: data.host?.arch || "x64",
+              uptimeFormatted: `${Math.floor((data.host?.uptime || 0) / 3600)}h ${Math.floor(((data.host?.uptime || 0) % 3600) / 60)}m`,
+            },
+            cpu: {
+              model: data.cpu?.model || "Generic CPU",
+              cores: data.cpu?.cores || 4,
+              speedMhz: data.cpu?.speedGhz * 1000 || 3000,
+              loadPercent: data.cpu?.loadPercent || 0,
+              architecture: data.host?.arch || "x64",
+            },
+            memory: {
+              totalGb: data.memory?.totalGb || "0",
+              usedGb: data.memory?.usedGb || "0",
+              freeGb: (parseFloat(data.memory?.totalGb || "0") - parseFloat(data.memory?.usedGb || "0")).toFixed(2),
+              usagePercent: data.memory?.usagePercent || 0,
+            },
+            network: {
+              interface: "Primary Adapter",
+              ipAddress: "Dynamic",
+              listeningPorts: []
+            },
+            disks: [{
+              drive: "C:",
+              totalGb: data.disk?.totalGb?.toString() || "0",
+              freeGb: (data.disk?.totalGb - data.disk?.usedGb)?.toFixed(2) || "0",
+              usedPercent: data.disk?.usagePercent || 0
+            }],
+            gpu: {
+              model: data.gpu?.model || "Detecting...",
+              hardwareAcceleration: "Active"
+            }
+          });
+        }
+      } catch (err) {
+        console.error(err);
       }
 
       // Fetch advanced telemetry (processes)
-      const telRes = await fetch("/api/telemetry");
-      if (telRes.ok) {
-        const telData = await telRes.json();
-        if (telData.advanced?.processes) {
-          setProcesses(telData.advanced.processes);
+      try {
+        const procData: any = await (window as any).cybershield.getProcesses();
+        if (procData && Array.isArray(procData)) {
+          const sorted = procData.sort((a, b) => b.memoryMb - a.memoryMb).slice(0, 50);
+          setProcesses(sorted.map(p => ({
+            pid: p.pid,
+            name: p.name,
+            cpu: p.cpu,
+            mem: p.memoryMb,
+            user: "System"
+          })));
         }
-        if (telData.fleet && telData.fleet.length > 0) {
-           setAgentId(telData.fleet[0].agentId);
+      } catch (e) {
+        console.error("IPC failed for processes", e);
+      }
+
+      // Fetch network connections for listening ports
+      try {
+        const netData: any = await (window as any).cybershield.getNetworkConnections();
+        if (netData && Array.isArray(netData)) {
+          const listening = netData.filter(n => n.state === "LISTENING" || n.state === "LISTEN").slice(0, 10);
+          setHostData(prev => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              network: {
+                ...prev.network,
+                listeningPorts: listening.map(n => ({
+                  address: n.localAddress,
+                  port: parseInt(n.localAddress.split(':').pop() || "0"),
+                  service: `PID ${n.pid}`
+                }))
+              }
+            };
+          });
         }
+      } catch (e) {
+        console.error("IPC failed for network", e);
       }
 
       // 2. Query real client Browser WebAPIs
@@ -221,11 +292,11 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
             <span className="font-mono text-[10px] uppercase tracking-wider">Host OS Edition</span>
             <Laptop className="w-4 h-4 text-sky-400" />
           </div>
-          <div className="text-base font-bold text-white truncate" title={hostData?.host.osCaption}>
-            {hostData?.host.osCaption || (hostData ? `${hostData.host.osType} (${hostData.host.arch})` : "Detecting OS...")}
+          <div className="text-base font-bold text-white truncate" title={hostData?.host?.osCaption}>
+            {hostData?.host?.osCaption || (hostData?.host ? `${hostData.host.osType} (${hostData.host.arch})` : "Detecting OS...")}
           </div>
           <div className="text-[10px] font-mono text-slate-400">
-            Build: {hostData ? hostData.host.release : "Scanning..."}
+            Build: {hostData?.host ? hostData.host.release : "Scanning..."}
           </div>
         </div>
 
@@ -236,10 +307,10 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
             <Cpu className="w-4 h-4 text-[#FF7A00]" />
           </div>
           <div className="text-base font-bold text-white">
-            {hostData ? `${hostData.cpu.cores} Cores • ${hostData.cpu.loadPercent || 14}% Load` : "Calculating..."}
+            {hostData?.cpu ? `${hostData.cpu.cores} Cores • ${hostData.cpu.loadPercent || 14}% Load` : "Calculating..."}
           </div>
-          <div className="text-[10px] font-mono text-slate-400 truncate" title={hostData?.cpu.model}>
-            {hostData ? hostData.cpu.model : "Querying registers..."}
+          <div className="text-[10px] font-mono text-slate-400 truncate" title={hostData?.cpu?.model}>
+            {hostData?.cpu ? hostData.cpu.model : "Querying registers..."}
           </div>
         </div>
 
@@ -250,10 +321,10 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
             <HardDrive className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="text-base font-bold text-white">
-            {hostData ? `${hostData.memory.usedGb} / ${hostData.memory.totalGb} GB` : "Reading memory..."}
+            {hostData?.memory ? `${hostData.memory.usedGb} / ${hostData.memory.totalGb} GB` : "Reading memory..."}
           </div>
           <div className="text-[10px] font-mono text-emerald-400">
-            {hostData ? `${hostData.memory.usagePercent}% Allocated (${hostData.memory.freeGb} GB Free)` : ""}
+            {hostData?.memory ? `${hostData.memory.usagePercent}% Allocated (${hostData.memory.freeGb} GB Free)` : ""}
           </div>
         </div>
 
@@ -264,10 +335,10 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
             <Activity className="w-4 h-4 text-amber-400" />
           </div>
           <div className="text-base font-bold text-white">
-            {hostData ? hostData.host.uptimeFormatted : "Reading clock..."}
+            {hostData?.host ? hostData.host.uptimeFormatted : "Reading clock..."}
           </div>
           <div className="text-[10px] font-mono text-slate-400">
-            Node: {hostData ? hostData.host.hostname : "localhost"}
+            Node: {hostData?.host ? hostData.host.hostname : "localhost"}
           </div>
         </div>
       </div>
@@ -324,7 +395,7 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
             <div className="p-3 rounded-2xl bg-[#161921] border border-white/[0.06] flex items-center justify-between">
               <span className="text-slate-400">Primary Network IP Address</span>
               <span className="font-mono font-bold text-white">
-                {hostData ? `${hostData.network.ipAddress} (${hostData.network.interface})` : "127.0.0.1"}
+                {hostData?.network ? `${hostData.network.ipAddress} (${hostData.network.interface})` : "127.0.0.1"}
               </span>
             </div>
 
@@ -332,7 +403,7 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
             <div className="p-3 rounded-2xl bg-[#161921] border border-white/[0.06] space-y-2">
               <span className="text-slate-400">Listening Ports & Security State</span>
               <div className="space-y-1.5 font-mono text-[11px]">
-                {hostData?.network.listeningPorts?.map((p) => (
+                {hostData?.network?.listeningPorts?.map((p) => (
                   <div key={p.port} className="flex items-center justify-between">
                     <span className="text-white font-bold">{p.address}:{p.port}</span>
                     <span className="text-emerald-400">{p.service}</span>

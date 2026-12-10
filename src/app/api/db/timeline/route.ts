@@ -2,16 +2,20 @@ import { NextResponse } from 'next/server';
 import { ServerDB } from '@/lib/serverDb';
 
 export async function GET() {
-  const timeline = await ServerDB.getTimeline();
-  return NextResponse.json(timeline);
+  try {
+    const timeline = await ServerDB.getTimeline();
+    return NextResponse.json(timeline);
+  } catch (err) {
+    return NextResponse.json([], { status: 500 });
+  }
 }
 
-export async function POST(req: Request) {
+export async function POST(request: Request) {
   try {
-    const evt = await req.json();
-    await ServerDB.addTimelineEvent(evt);
+    const body = await request.json();
+    await ServerDB.addTimelineEvent(body);
     return NextResponse.json({ success: true });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 400 });
+  } catch (err) {
+    return NextResponse.json({ success: false }, { status: 500 });
   }
 }

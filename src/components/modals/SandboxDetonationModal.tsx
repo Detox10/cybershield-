@@ -96,7 +96,7 @@ export const SandboxDetonationModal: React.FC<SandboxModalProps> = ({ item, onCl
       addHeur(`Process created: ${item.name} (PID: 4912)`, "warn");
       
       await wait(800);
-      if (item.threatType.toLowerCase().includes("ransom")) {
+      if ((item.threatType || "").toLowerCase().includes("ransom")) {
         // Ransomware sequence
         addTerm("C:\\> vssadmin.exe Delete Shadows /All /Quiet");
         addHeur("Attempted shadow copy deletion", "crit");
@@ -108,7 +108,7 @@ export const SandboxDetonationModal: React.FC<SandboxModalProps> = ({ item, onCl
         addTerm("[KERNEL] High I/O volume detected on C:\\Users\\*");
         addHeur("Mass file encryption initiated (AES-256 signatures)", "crit");
         await wait(900);
-      } else if (item.name.toLowerCase().includes("mimikatz")) {
+      } else if ((item.name || "").toLowerCase().includes("mimikatz")) {
         // Mimikatz sequence
         addTerm("C:\\> privilege::debug");
         addHeur("Requested SeDebugPrivilege", "warn");

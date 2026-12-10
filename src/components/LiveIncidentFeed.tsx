@@ -37,11 +37,11 @@ export default function LiveIncidentFeed({
 }: LiveIncidentFeedProps) {
   const [searchQuery, setSearchQuery] = useState("");
 
-  const filteredLogs = logs.filter(
+  const filteredLogs = (logs || []).filter(
     (log) =>
-      log.sourceIp.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      log.eventType.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      log.actionTaken.toLowerCase().includes(searchQuery.toLowerCase())
+      (log.sourceIp || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (log.eventType || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
+      (log.actionTaken || "").toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   const getSeverityStyle = (severity: string) => {

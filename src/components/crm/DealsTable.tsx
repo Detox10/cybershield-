@@ -37,11 +37,11 @@ export const DealsTable: React.FC = () => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedIncident, setSelectedIncident] = useState<any | null>(null);
 
-  const filteredIncidents = incidents.filter(
-    (inc) =>
-      inc.threatName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      inc.cveTtp.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      inc.targetHost.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredIncidents = (incidents || []).filter(
+    (inc: any) =>
+      ((inc.threatName || inc.title || "")).toLowerCase().includes(searchQuery.toLowerCase()) ||
+      ((inc.cveTtp || "")).toLowerCase().includes(searchQuery.toLowerCase()) ||
+      ((inc.targetHost || "")).toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   const toggleSelect = (id: string) => {
@@ -143,21 +143,21 @@ export const DealsTable: React.FC = () => {
                           : "text-amber-400"
                       }`}
                     />
-                    <span>{incident.threatName}</span>
+                    <span>{(incident as any).threatName || (incident as any).title || "Security Incident"}</span>
                   </td>
                   <td className="py-3.5 px-3 font-mono text-slate-300">
                     <span className="px-2 py-0.5 rounded bg-white/[0.04] border border-white/10 text-[11px]">
-                      {incident.cveTtp}
+                      {incident.cveTtp || "T1059"}
                     </span>
                   </td>
                   <td className="py-3.5 px-3 font-mono text-slate-400">
-                    {incident.targetHost}
+                    {incident.targetHost || "localhost"}
                   </td>
                   <td className="py-3.5 px-3 text-slate-300">
-                    {incident.vector}
+                    {incident.vector || "Endpoint Engine"}
                   </td>
                   <td className="py-3.5 px-3 font-mono text-slate-400">
-                    {incident.timestamp}
+                    {incident.timestamp || "Recently"}
                   </td>
                   <td className="py-3.5 px-3">
                     <span

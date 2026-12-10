@@ -1,0 +1,28 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('cybershield', {
+  getStats: () => ipcRenderer.invoke('telemetry:getStats'),
+  getScans: () => ipcRenderer.invoke('db:getScans'),
+  getTimeline: () => ipcRenderer.invoke('db:getTimeline'),
+  getIncidents: () => ipcRenderer.invoke('db:getIncidents'),
+  addIncident: (incident) => ipcRenderer.invoke('db:addIncident', incident),
+  addTimelineEvent: (event) => ipcRenderer.invoke('db:addTimelineEvent', event),
+  addScan: (scan) => ipcRenderer.invoke('db:addScan', scan),
+  analyzeFile: (filePath) => ipcRenderer.invoke('vt:analyze', filePath),
+  diagnoseSystem: () => ipcRenderer.invoke('system:diagnostics'),
+  hashFile: (filePath) => ipcRenderer.invoke('scanner:hashFile', filePath),
+  getProcesses: () => ipcRenderer.invoke('system:getProcesses'),
+  getNetworkConnections: () => ipcRenderer.invoke('system:getNetworkConnections'),
+  analyzeEmail: (payload) => ipcRenderer.invoke('email:analyzeEml', payload),
+  getEmailAnalyses: () => ipcRenderer.invoke('email:getAnalyses'),
+  getMailboxAccounts: () => ipcRenderer.invoke('email:getMailboxAccounts'),
+  configureMailbox: (config) => ipcRenderer.invoke('email:configureMailbox', config),
+  toggleMailbox: (id, isEnabled) => ipcRenderer.invoke('email:toggleMailbox', { id, isEnabled }),
+  removeMailbox: (id) => ipcRenderer.invoke('email:removeMailbox', id),
+  syncMailbox: (id) => ipcRenderer.invoke('email:syncMailbox', id),
+  getGovernorStatus: () => ipcRenderer.invoke('governor:getStats'),
+  setGovernorThreshold: (threshold) => ipcRenderer.invoke('governor:setThreshold', threshold),
+  setGovernorMode: (mode) => ipcRenderer.invoke('governor:setMode', mode),
+  updateGovernorPreferences: (prefs) => ipcRenderer.invoke('governor:updatePreferences', prefs),
+  getExtensionToken: () => ipcRenderer.invoke('extension:getToken'),
+});

@@ -1,0 +1,162 @@
+const { exec } = require('child_process');
+const { promisify } = require('util');
+const execAsync = promisify(exec);
+
+async function getDefenderStatus() {
+  try {
+    const { stdout } = await execAsync('powershell -NoProfile -Command "Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled,AntispywareEnabled | ConvertTo-Json"', { timeout: 3000 });
+    const data = JSON.parse(stdout);
+    return {
+      status: data.RealTimeProtectionEnabled ? "ENABLED" : (data.AMServiceEnabled ? "WARNING" : "DISABLED"),
+      enabled: data.AMServiceEnabled === true,
+      realTime: data.RealTimeProtectionEnabled === true,
+      antiSpyware: data.AntispywareEnabled === true
+    };
+  } catch (e) {
+    const isAccessDenied = String(e.message || '').includes('Access denied') || String(e.message || '').includes('PermissionDenied');
+    return { 
+      status: isAccessDenied ? "ACCESS_DENIED" : "UNAVAILABLE", 
+      enabled: null, 
+      realTime: null, 
+      antiSpyware: null, 
+      error: isAccessDenied ? "Access Denied (Elevation Required)" : "API Unavailable" 
+    };
+  }
+}
+
+async function getFirewallStatus() {
+  try {
+    const { stdout } = await execAsync('powershell -NoProfile -Command "Get-NetFirewallProfile | Select-Object Name,Enabled | ConvertTo-Json"', { timeout: 3000 });
+    let profiles = JSON.parse(stdout);
+    if (!Array.isArray(profiles)) profiles = [profiles];
+    const mapped = profiles.map(p => ({
+      profile: p.Name,
+      enabled: p.Enabled === 1 || p.Enabled === true
+    }));
+    const allEnabled = mapped.every(p => p.enabled);
+    const someEnabled = mapped.some(p => p.enabled);
+    return {
+      status: allEnabled ? "ENABLED" : (someEnabled ? "PARTIAL" : "DISABLED"),
+      profiles: mapped
+    };
+  } catch(e) {
+    const isAccessDenied = String(e.message || '').includes('Access denied');
+    return {
+      status: isAccessDenied ? "ACCESS_DENIED" : "UNAVAILABLE",
+      profiles: [{ profile: "Standard", enabled: null, error: isAccessDenied ? "Access Denied" : "Unavailable" }]
+    };
+  }
+}
+
+async function getSecureBootStatus() {
+  try {
+    const { stdout } = await execAsync('powershell -NoProfile -Command "Confirm-SecureBootUEFI"', { timeout: 2000 });
+    const trimmed = stdout.trim();
+    if (trimmed === 'True') {
+      return { status: "ENABLED", enabled: true };
+    } else if (trimmed === 'False') {
+      return { status: "DISABLED", enabled: false };
+    }
+    return { status: "UNAVAILABLE", enabled: null };
+  } catch (e) {
+    // If UEFI is not supported or not running with required privileges, it throws CmdletNotSupportedException or AccessDenied
+    const msg = String(e.message || '');
+    if (msg.includes('CmdletNotSupportedException') || msg.includes('not supported on this platform')) {
+      return { status: "NOT_SUPPORTED", enabled: null, error: "Legacy BIOS or Non-UEFI Platform" };
+    }
+    return { status: "UNAVAILABLE", enabled: null, error: "Query Unavailable or Requires Administrator" };
+  }
+}
+
+async function runDiagnostics() {
+  const defender = await getDefenderStatus();
+  const firewall = await getFirewallStatus();
+  const secureBoot = await getSecureBootStatus();
+
+  let score = 50;
+  if (defender.realTime === true) score += 20;
+  if (firewall.profiles && firewall.profiles.every(f => f.enabled === true)) score += 15;
+  if (secureBoot.enabled === true) score += 15;
+
+  const findings = [];
+  
+  if (defender.error) {
+    findings.push({
+      id: "SEC-001",
+      category: "SECURITY",
+      severity: "WARNING",
+      title: "Real-time Protection Unavailable",
+      description: `Could not retrieve Windows Defender status (${defender.error}).`,
+      evidence: { defender },
+      recommendation: "Ensure Antivirus is installed and Windows Security Center service is running.",
+      source: "Windows API",
+      timestamp: new Date().toISOString()
+    });
+  } else if (!defender.realTime) {
+    findings.push({
+      id: "SEC-001",
+      category: "SECURITY",
+      severity: "CRITICAL",
+      title: "Real-time Protection Disabled",
+      description: "Windows Defender real-time protection is not running.",
+      evidence: { defender },
+      recommendation: "Enable real-time protection immediately.",
+      source: "Windows API",
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  const disabledFirewalls = (firewall.profiles || []).filter(f => f.enabled === false);
+  if (disabledFirewalls.length > 0) {
+    findings.push({
+      id: "SEC-002",
+      category: "SECURITY",
+      severity: "HIGH",
+      title: "Firewall Profile Disabled",
+      description: `The following firewall profiles are disabled: ${disabledFirewalls.map(f => f.profile).join(', ')}`,
+      evidence: { firewall },
+      recommendation: "Enable all Windows Firewall profiles.",
+      source: "Windows API",
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  if (secureBoot.enabled === true) {
+    // Normal SecureBoot enabled
+  } else if (secureBoot.status === "DISABLED") {
+    findings.push({
+      id: "SEC-003",
+      category: "SECURITY",
+      severity: "MEDIUM",
+      title: "Secure Boot Disabled",
+      description: "Secure Boot is supported but disabled on this system.",
+      evidence: { secureBoot },
+      recommendation: "Enable Secure Boot in the UEFI/BIOS settings.",
+      source: "Windows API",
+      timestamp: new Date().toISOString()
+    });
+  } else {
+    findings.push({
+      id: "SEC-003",
+      category: "SECURITY",
+      severity: "INFO",
+      title: `Secure Boot: ${secureBoot.status || 'UNAVAILABLE'}`,
+      description: secureBoot.error || "Secure Boot status could not be queried or requires administrative elevation.",
+      evidence: { secureBoot },
+      recommendation: "Run as Administrator or verify UEFI boot configuration in firmware.",
+      source: "Windows API",
+      timestamp: new Date().toISOString()
+    });
+  }
+
+  return {
+    score,
+    defender,
+    firewall,
+    secureBoot,
+    findings,
+    timestamp: new Date().toISOString()
+  };
+}
+
+module.exports = { runDiagnostics };

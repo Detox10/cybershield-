@@ -12,7 +12,7 @@ export interface ScannedFileRecord {
   sha1?: string;
   entropy: number;
   isMalicious: boolean;
-  severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "CLEAN" | string;
+  severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "CLEAN";
   positives: number;
   totalEngines: number;
   verdict: string;
@@ -47,7 +47,7 @@ export interface UserAccount {
   id: string;
   email: string;
   name: string;
-  role: "SENTINEL_ROOT_ADMIN" | "SECURITY_ANALYST" | "AUDITOR" | string;
+  role: "SENTINEL_ROOT_ADMIN" | "SECURITY_ANALYST" | "AUDITOR";
   avatar: string;
   createdAt: string;
   lastLogin: string;
@@ -58,7 +58,7 @@ export interface TimelineEvent {
   time: string;
   title: string;
   description: string;
-  type: "critical" | "warning" | "info" | "success" | string;
+  type: "critical" | "warning" | "info" | "success";
 }
 
 export interface ThreatIncident {
@@ -67,9 +67,9 @@ export interface ThreatIncident {
   cveTtp: string;
   targetHost: string;
   vector: string;
-  severity: "CRITICAL" | "HIGH" | "ELEVATED" | "MITIGATED" | string;
+  severity: "CRITICAL" | "HIGH" | "ELEVATED" | "MITIGATED";
   timestamp: string;
-  status: "QUARANTINED" | "BLOCKED" | "SANDBOXED" | "ANALYZING" | string;
+  status: "QUARANTINED" | "BLOCKED" | "SANDBOXED" | "ANALYZING";
   aiSummary: string;
 }
 
@@ -90,7 +90,7 @@ export class ServerDB {
       engineResults: r.engineResults ? JSON.parse(r.engineResults) : undefined,
       originalPath: r.originalPath || undefined,
       quarantineDate: r.quarantineDate || undefined,
-    }));
+    })) as ScannedFileRecord[];
   }
 
   static async addScan(scan: ScannedFileRecord): Promise<void> {
@@ -246,18 +246,22 @@ export class ServerDB {
         time: e.timestamp.toLocaleTimeString(),
         title,
         description,
-        type: typeStr,
+        type: typeStr as "info" | "critical" | "warning" | "success",
       };
     });
   }
 
   static async addTimelineEvent(event: TimelineEvent): Promise<void> {
+    let severityVal = "INFO";
+    if (event.type === "critical") severityVal = "HIGH";
+    else if (event.type === "warning") severityVal = "WARNING";
+
     await prisma.cyberEvent.create({
       data: {
         eventId: event.id || `evt-${Date.now()}`,
         deviceId: 'system',
         type: event.title || "SYSTEM_EVENT",
-        severity: event.type === "critical" ? "HIGH" : (event.type === "warning" ? "WARNING" : "INFO"),
+        severity: severityVal,
         source: "Legacy API",
         evidence: JSON.stringify({ description: event.description, title: event.title }),
         status: "RESOLVED"
@@ -276,9 +280,9 @@ export class ServerDB {
       cveTtp: i.cveTtp || "Unknown",
       targetHost: i.targetHost || "Unknown",
       vector: i.vector || "Unknown",
-      severity: i.severity,
+      severity: i.severity as any,
       timestamp: i.createdAt.toISOString(),
-      status: i.status,
+      status: i.status as any,
       aiSummary: i.aiSummary || ""
     }));
   }

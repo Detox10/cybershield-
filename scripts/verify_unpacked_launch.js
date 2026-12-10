@@ -1,0 +1,60 @@
+const { spawn } = require('child_process');
+const http = require('http');
+const path = require('path');
+
+const exePath = path.resolve(__dirname, '..', 'dist', 'win-unpacked', 'CyberShield.exe');
+
+console.log('Launching unpacked CyberShield desktop application:', exePath);
+
+const child = spawn(exePath, [], {
+  detached: true,
+  stdio: 'ignore'
+});
+
+async function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function checkExtensionBridge(maxAttempts = 12) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    await sleep(1500);
+    try {
+      const data = await new Promise((resolve, reject) => {
+        const req = http.get('http://127.0.0.1:18492/api/extension/status', (res) => {
+          let body = '';
+          res.on('data', d => body += d);
+          res.on('end', () => resolve(JSON.parse(body)));
+        });
+        req.on('error', reject);
+        req.setTimeout(1500, () => req.destroy());
+      });
+
+      console.log(`PASS [Attempt ${attempt}]: Extension Bridge replied online:`, data);
+      return data;
+    } catch (e) {
+      console.log(`[Attempt ${attempt}] Waiting for application window and extension bridge... (${e.message})`);
+    }
+  }
+  return null;
+}
+
+(async () => {
+  const result = await checkExtensionBridge();
+  
+  // Terminate test instance
+  try {
+    process.kill(child.pid);
+  } catch (_) {}
+  try {
+    const { execSync } = require('child_process');
+    execSync('taskkill /F /IM CyberShield.exe 2>nul');
+  } catch (_) {}
+
+  if (result && result.status === 'ONLINE') {
+    console.log('Unpacked application launch and Extension Bridge VERIFIED SUCCESSFULLY!');
+    process.exit(0);
+  } else {
+    console.error('Failed to communicate with unpacked CyberShield instance');
+    process.exit(1);
+  }
+})();

@@ -32,7 +32,7 @@ export function UserManagementPanel({ isReadOnly }: { isReadOnly: boolean }) {
 
   const filtered = users.filter((u) => {
     const matchRole = filter === "ALL" || u.role === filter;
-    const matchSearch = u.name.toLowerCase().includes(search.toLowerCase()) || u.email.toLowerCase().includes(search.toLowerCase());
+    const matchSearch = (u.name || "").toLowerCase().includes(search.toLowerCase()) || (u.email || "").toLowerCase().includes(search.toLowerCase());
     return matchRole && matchSearch;
   });
 

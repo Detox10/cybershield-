@@ -44,8 +44,8 @@ export function AdminAuditLog() {
 
   const filtered = MOCK_LOGS.filter((e) => {
     const matchLevel = levelFilter === "ALL" || e.level === levelFilter;
-    const matchSearch = e.actor.toLowerCase().includes(search.toLowerCase()) ||
-                        e.action.toLowerCase().includes(search.toLowerCase());
+    const matchSearch = (e.actor || "").toLowerCase().includes(search.toLowerCase()) ||
+                        (e.action || "").toLowerCase().includes(search.toLowerCase());
     return matchLevel && matchSearch;
   });
 

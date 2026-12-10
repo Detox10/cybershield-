@@ -63,20 +63,27 @@ wss.on('connection', async (ws: WebSocket, request: any, agent: any) => {
     data: { lastSeenAt: new Date(), isActive: true }
   });
 
-  // Push pending commands from Redis list
+  // Push pending commands from SQLite table
   const pushPendingCommands = async () => {
     try {
-      while (true) {
-        const cmdStr = await redis.lpop(`commands:${deviceId}`);
-        if (!cmdStr) break;
-        ws.send(JSON.stringify({ type: 'COMMAND', data: JSON.parse(cmdStr) }));
+      const commands = await prisma.agentCommand.findMany({
+        where: { agentId: deviceId, status: 'PENDING' },
+        orderBy: { createdAt: 'asc' }
+      });
+      
+      for (const cmd of commands) {
+        ws.send(JSON.stringify({ type: 'COMMAND', data: JSON.parse(cmd.command) }));
+        await prisma.agentCommand.update({
+          where: { id: cmd.id },
+          data: { status: 'SENT' }
+        });
       }
     } catch (e) {
-      console.error('Redis pop error:', e);
+      console.error('Command fetch error:', e);
     }
   };
 
-  // Poll for commands every 2 seconds (simple alternative to pub/sub for now to stay compatible)
+  // Poll for commands every 2 seconds
   const commandInterval = setInterval(pushPendingCommands, 2000);
   // Do initial push
   pushPendingCommands();
@@ -85,22 +92,23 @@ wss.on('connection', async (ws: WebSocket, request: any, agent: any) => {
     try {
       const payload = JSON.parse(message.toString());
       
-      // Update last seen
-      await prisma.agent.update({
-        where: { id: deviceId },
-        data: { lastSeenAt: new Date() }
-      });
-
       if (payload.type === 'TELEMETRY') {
         const data = payload.data;
         
-        // Hot State: Push to Redis
+        // Hot State: Save to Agent table
         const redisPayload = {
           ...data,
           agentId: agent.id,
           lastSeen: Date.now()
         };
-        await redis.set(`telemetry:${agent.id}`, JSON.stringify(redisPayload), 'EX', TELEMETRY_CACHE_TTL);
+        
+        await prisma.agent.update({
+          where: { id: deviceId },
+          data: { 
+            lastSeenAt: new Date(),
+            latestTelemetryData: JSON.stringify(redisPayload)
+          }
+        });
 
         // Cold State: DB Snapshot if advanced metrics exist
         if (data.advanced && data.advanced.processes) {

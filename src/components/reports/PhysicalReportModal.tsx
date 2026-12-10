@@ -6,16 +6,11 @@ import {
   FileText,
   Printer,
   Download,
-  CheckCircle2,
-  AlertTriangle,
   Shield,
   Cpu,
-  HardDrive,
-  Network,
   Lock,
   X,
   QrCode,
-  Sparkles,
 } from "lucide-react";
 import { ScannedFileRecord, PhysicalForensicReport } from "@/lib/serverDb";
 
@@ -32,7 +27,7 @@ export const PhysicalReportModal: React.FC<PhysicalReportModalProps> = ({
 }) => {
   const [report, setReport] = useState<PhysicalForensicReport | null>(null);
   const [scannedFiles, setScannedFiles] = useState<ScannedFileRecord[]>([]);
-  const [hostData, setHostData] = useState<any>(null);
+
 
   useEffect(() => {
     if (isOpen) {
@@ -42,7 +37,7 @@ export const PhysicalReportModal: React.FC<PhysicalReportModalProps> = ({
       ])
       .then(([files, data]) => {
         setScannedFiles(files);
-        setHostData(data);
+
         
         const generatedReport: PhysicalForensicReport = {
           reportId: `CYBER-AUDIT-${Date.now().toString(36).toUpperCase()}`,
@@ -95,7 +90,7 @@ export const PhysicalReportModal: React.FC<PhysicalReportModalProps> = ({
     link.setAttribute("download", `cybershield_forensic_scan_table_${Date.now()}.csv`);
     document.body.appendChild(link);
     link.click();
-    document.body.removeChild(link);
+    link.remove();
   };
 
   const handleDownloadJson = () => {
@@ -107,7 +102,7 @@ export const PhysicalReportModal: React.FC<PhysicalReportModalProps> = ({
     link.setAttribute("download", `cybershield_forensic_report_${report.reportId}.json`);
     document.body.appendChild(link);
     link.click();
-    document.body.removeChild(link);
+    link.remove();
   };
 
   if (!isOpen || !report) return null;

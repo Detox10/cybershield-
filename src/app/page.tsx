@@ -22,7 +22,7 @@ import { UserSession } from "@/components/auth/AuthModal";
 import { ThemeManager } from "@/tokens/themeManager";
 
 export default function CyberShieldApp() {
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<string>("dashboard");
   const [isLocked, setIsLocked] = useState(false);
   const [userSession, setUserSession] = useState<UserSession | null>(null);

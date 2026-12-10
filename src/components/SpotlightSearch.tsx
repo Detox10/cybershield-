@@ -186,9 +186,9 @@ export default function SpotlightSearch({
   const filteredItems = query
     ? allItems.filter(
         (item) =>
-          item.title.toLowerCase().includes(query.toLowerCase()) ||
-          item.subtitle.toLowerCase().includes(query.toLowerCase()) ||
-          item.category.toLowerCase().includes(query.toLowerCase())
+          (item.title || "").toLowerCase().includes(query.toLowerCase()) ||
+          (item.subtitle || "").toLowerCase().includes(query.toLowerCase()) ||
+          (item.category || "").toLowerCase().includes(query.toLowerCase())
       )
     : allItems;
 

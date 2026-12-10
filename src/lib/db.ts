@@ -55,62 +55,7 @@ const STORAGE_KEYS = {
   FIREWALL_RULES: "cybershield_firewall_rules",
 };
 
-// Initial Sample Scans for immediate forensic display
-const INITIAL_SCANS: ScannedFileRecord[] = [
-  {
-    id: "scan-lockbit-01",
-    name: "LockBit3_Payload_x64.exe",
-    size: "1.42 MB",
-    type: "Portable Executable (PE32+)",
-    sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    md5: "d41d8cd98f00b204e9800998ecf8427e",
-    sha1: "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-    entropy: 7.92,
-    isMalicious: true,
-    severity: "CRITICAL",
-    positives: 68,
-    totalEngines: 72,
-    verdict: "Active LockBit 3.0 Ransomware Cryptor",
-    familyName: "Trojan-Ransom.Win64.LockBit",
-    mitreTtp: "T1486 (Data Encrypted for Impact), T1490 (Inhibit System Recovery)",
-    timestamp: new Date(Date.now() - 3600000).toLocaleString(),
-    quarantined: true,
-  },
-  {
-    id: "scan-cobalt-02",
-    name: "CobaltStrike_Beacon_Stager.ps1",
-    size: "68 KB",
-    type: "PowerShell Script",
-    sha256: "8f4e2439818816c7ba2ef1a0cbab585f9ff7038cfbe2542a1705e4fa4d5de646",
-    entropy: 7.65,
-    isMalicious: true,
-    severity: "CRITICAL",
-    positives: 64,
-    totalEngines: 72,
-    verdict: "Cobalt Strike In-Memory DLL Reflective Loader",
-    familyName: "HackTool.Win32.CobaltStrike",
-    mitreTtp: "T1059.001 (PowerShell), T1055 (Process Injection)",
-    timestamp: new Date(Date.now() - 7200000).toLocaleString(),
-    quarantined: true,
-  },
-  {
-    id: "scan-pegasus-03",
-    name: "Pegasus_ZeroClick_Exploit.apk",
-    size: "4.8 MB",
-    type: "Android Package",
-    sha256: "2b3a1a1532c2a05cf4e81561f5f3e7bb0e922f3e8f192b67f1396a51d02c7711",
-    entropy: 7.41,
-    isMalicious: true,
-    severity: "HIGH",
-    positives: 59,
-    totalEngines: 72,
-    verdict: "Pegasus Surveillance Rootkit Exploit",
-    familyName: "Spyware.Android.Pegasus",
-    mitreTtp: "T1404 (Exploitation for Privilege Escalation)",
-    timestamp: new Date(Date.now() - 14400000).toLocaleString(),
-    quarantined: false,
-  },
-];
+const INITIAL_SCANS: ScannedFileRecord[] = [];
 
 export const CyberDatabase = {
   // Scanned Files DB

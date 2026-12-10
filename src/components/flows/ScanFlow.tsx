@@ -1,73 +1,67 @@
 "use client";
 
-import React, { useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import React, { useState, useRef } from "react";
+import { motion } from "framer-motion";
 import {
   Lock,
-  Trash2,
-  Play,
-  RotateCcw,
-  ShieldCheck,
+  FileSearch,
+  CheckCircle2,
   AlertTriangle,
   FileCode,
-  CheckCircle2,
-  Sparkles,
+  Upload,
+  Search
 } from "lucide-react";
-import { SandboxDetonationModal, QuarantinedItem } from "../modals/SandboxDetonationModal";
-import { ActionConfirmModal } from "../modals/ActionConfirmModal";
 
-const INITIAL_QUARANTINE: QuarantinedItem[] = [
-  {
-    id: "Q-101",
-    name: "LockBit3_Payload_x64.exe",
-    hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    threatType: "Trojan-Ransom.Win64.LockBit",
-    originalPath: "C:\\Users\\Public\\Downloads\\invoice_oct.exe",
-    quarantineDate: "Today, 08:14 AM",
-    size: "1.42 MB",
-  },
-  {
-    id: "Q-102",
-    name: "CobaltStrike_Beacon_Stager.ps1",
-    hash: "8f4e2439818816c7ba2ef1a0cbab585f9ff7038cfbe2542a1705e4fa4d5de646",
-    threatType: "HackTool.Win32.CobaltStrike",
-    originalPath: "C:\\Windows\\Temp\\stager_4444.ps1",
-    quarantineDate: "Today, 07:51 AM",
-    size: "68 KB",
-  },
-  {
-    id: "Q-103",
-    name: "Mimikatz_x64.dll",
-    hash: "3b08e5c8e3678b8433d9c7333d45ef4c1a41db81b0a88fb08c6b797f1f94d97d",
-    threatType: "HackTool.SecurityAudit.Mimikatz",
-    originalPath: "C:\\Users\\admin\\AppData\\Local\\Temp\\mimi.dll",
-    quarantineDate: "Yesterday, 11:20 PM",
-    size: "820 KB",
-  },
-];
+interface ScanFlowProps {
+  onSetCoreState?: (state: any) => void;
+}
 
-export const ScanFlow: React.FC<{ onSetCoreState?: any }> = () => {
-  const [items, setItems] = useState<QuarantinedItem[]>(INITIAL_QUARANTINE);
-  const [detonatingItem, setDetonatingItem] = useState<QuarantinedItem | null>(null);
-  const [confirmAction, setConfirmAction] = useState<{ type: "RELEASE" | "PURGE"; item: QuarantinedItem } | null>(null);
+export const ScanFlow: React.FC<ScanFlowProps> = ({ onSetCoreState }) => {
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanResult, setScanResult] = useState<{ name: string, hash: string, error?: string, path?: string } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handlePurge = (item: QuarantinedItem) => {
-    setConfirmAction({ type: "PURGE", item });
-  };
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
 
-  const handleRelease = (item: QuarantinedItem) => {
-    setConfirmAction({ type: "RELEASE", item });
-  };
+    setIsScanning(true);
+    setScanResult(null);
 
-  const executeAction = () => {
-    if (confirmAction) {
-      setItems((prev) => prev.filter((i) => i.id !== confirmAction.item.id));
-      setConfirmAction(null);
+    try {
+      // In electron environment, HTML5 File object has a non-standard `path` property
+      const filePath = (file as any).path;
+      
+      if (!filePath) {
+        setScanResult({ name: file.name, hash: "Error: Could not get file path" });
+        setIsScanning(false);
+        return;
+      }
+
+      const res = await (window as any).cybershield.hashFile(filePath);
+      
+      if (res.error) {
+        setScanResult({ name: file.name, path: filePath, hash: "Error: " + res.error, error: res.error });
+      } else {
+        setScanResult({ name: file.name, path: filePath, hash: res.hash });
+        // Optional: Save to scan history db
+        await (window as any).cybershield.dbAddScan({
+          fileName: file.name,
+          filePath: filePath,
+          hash: res.hash,
+          isMalicious: false
+        });
+      }
+    } catch (err: any) {
+      console.error(err);
+      setScanResult({ name: file.name, hash: "IPC Error: " + String(err), error: String(err) });
+    } finally {
+      setIsScanning(false);
+      // Reset input
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
     }
-  };
-
-  const handleDetonateMicroVm = (item: QuarantinedItem) => {
-    setDetonatingItem(item);
   };
 
   return (
@@ -75,101 +69,103 @@ export const ScanFlow: React.FC<{ onSetCoreState?: any }> = () => {
       {/* Header */}
       <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-6 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="p-3 rounded-2xl bg-amber-950/80 border border-amber-800/60 shadow-inner">
-            <Lock className="w-6 h-6 text-amber-400" />
+          <div className="p-3 rounded-2xl bg-sky-950/80 border border-sky-800/60 shadow-inner">
+            <FileSearch className="w-6 h-6 text-sky-400" />
           </div>
           <div>
             <h2 className="text-xl font-bold text-white tracking-tight">
-              Quarantine Vault & MicroVM Sandbox Detonation
+              Real-Time Deep File Scanner
             </h2>
             <p className="text-xs text-slate-400">
-              Isolated, write-blocked encrypted storage for intercepted malware payloads and zero-days.
+              Select any local file to generate a real SHA-256 hash using native cryptographic APIs.
             </p>
           </div>
         </div>
-
-        <div className="text-xs font-mono text-slate-300 bg-[#161921] border border-white/10 px-3 py-1.5 rounded-xl">
-          Vault Storage: <span className="text-emerald-400 font-bold">{items.length} Payloads Locked</span>
-        </div>
       </div>
 
-      {/* Quarantined List */}
-      <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-6 shadow-xl space-y-4">
-        <div className="flex items-center justify-between border-b border-white/[0.06] pb-3 text-xs font-bold text-white uppercase font-mono tracking-wider">
-          <span>Active Quarantined Payloads</span>
-          <span className="text-slate-400 font-normal">Encrypted AES-256 GCM</span>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Scanner Drop Zone */}
+        <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-8 shadow-xl flex flex-col items-center justify-center min-h-[300px] text-center space-y-4">
+          <div className="w-16 h-16 rounded-full bg-[#161921] border border-white/10 flex items-center justify-center">
+            {isScanning ? (
+              <Search className="w-8 h-8 text-sky-400 animate-pulse" />
+            ) : (
+              <Upload className="w-8 h-8 text-slate-400" />
+            )}
+          </div>
+          <div>
+            <h3 className="text-white font-bold mb-1">
+              {isScanning ? "Hashing File..." : "Select a File to Scan"}
+            </h3>
+            <p className="text-slate-400 text-xs">
+              Powered by Node.js native crypto module
+            </p>
+          </div>
+          
+          <input
+            type="file"
+            ref={fileInputRef}
+            onChange={handleFileSelect}
+            className="hidden"
+          />
+          
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isScanning}
+            className="px-6 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-sm transition-all shadow-lg shadow-sky-500/20 disabled:opacity-50 cursor-pointer"
+          >
+            {isScanning ? "Processing..." : "Browse Local Files"}
+          </button>
         </div>
 
-        <div className="space-y-3">
-          {items.map((item) => (
-            <div
-              key={item.id}
-              className="p-4 rounded-2xl bg-[#151820] border border-white/[0.06] flex flex-col md:flex-row md:items-center justify-between gap-4"
-            >
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <FileCode className="w-4 h-4 text-rose-400" />
-                  <span className="text-xs font-bold text-white">{item.name}</span>
-                  <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-950 text-rose-400 border border-rose-800">
-                    {item.threatType}
-                  </span>
-                </div>
-                <div className="text-[10px] font-mono text-slate-400">
-                  Original: {item.originalPath} • {item.size} • Quarantined {item.quarantineDate}
-                </div>
-                <div className="text-[9px] font-mono text-slate-500 truncate max-w-lg">
-                  SHA-256: {item.hash}
+        {/* Scan Result */}
+        <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-6 shadow-xl flex flex-col">
+          <h3 className="text-sm font-bold text-white uppercase font-mono tracking-wider border-b border-white/[0.06] pb-3 mb-4">
+            Analysis Results
+          </h3>
+          
+          {scanResult ? (
+            <div className="space-y-4 flex-1 flex flex-col">
+              <div className="p-4 rounded-2xl bg-[#151820] border border-white/[0.06] flex items-start gap-3">
+                <FileCode className="w-5 h-5 text-slate-400 mt-0.5 shrink-0" />
+                <div className="min-w-0">
+                  <h4 className="text-white font-bold text-sm truncate">{scanResult.name}</h4>
+                  <p className="text-xs text-slate-500 font-mono truncate">{scanResult.path || "Unknown path"}</p>
                 </div>
               </div>
-
-              {/* Actions */}
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handleDetonateMicroVm(item)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-950/80 hover:bg-purple-900 border border-purple-800 text-purple-300 text-xs font-semibold transition-all cursor-pointer"
-                >
-                  <Play className="w-3 h-3" />
-                  <span>Detonate Sandbox</span>
-                </button>
-
-                <button
-                  onClick={() => handleRelease(item)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1B1E28] hover:bg-[#232736] border border-white/10 text-slate-300 text-xs font-semibold transition-all cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Release</span>
-                </button>
-
-                <button
-                  onClick={() => handlePurge(item)}
-                  className="p-2 rounded-xl bg-rose-950/60 hover:bg-rose-900 border border-rose-800/40 text-rose-400 transition-all cursor-pointer"
-                  title="Purge Binary"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+              
+              <div className="space-y-2">
+                <p className="text-xs text-slate-400 font-mono uppercase">SHA-256 Hash Signature</p>
+                <div className="p-3 rounded-xl bg-black/40 border border-white/[0.04] text-sky-400 font-mono text-[11px] break-all select-text">
+                  {scanResult.hash}
+                </div>
+              </div>
+              
+              <div className="mt-auto pt-4 flex items-center justify-between border-t border-white/[0.04]">
+                <div className="flex items-center gap-2 text-xs font-bold">
+                  {scanResult.error ? (
+                    <>
+                      <AlertTriangle className="w-4 h-4 text-rose-400" />
+                      <span className="text-rose-400">Scan Failed</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      <span className="text-emerald-400">Scan Complete</span>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
-          ))}
-
-          {items.length === 0 && (
-            <div className="p-8 text-center text-xs text-slate-400">
-              Vault is empty. No active quarantined binaries.
+          ) : (
+            <div className="flex-1 flex items-center justify-center text-slate-500 text-xs text-center flex-col gap-2">
+              <Lock className="w-6 h-6 text-slate-600 mb-1" />
+              <p>Waiting for file input...</p>
+              <p className="text-[10px] text-slate-600">Files are processed locally. No data leaves your machine.</p>
             </div>
           )}
         </div>
       </div>
-      
-      <SandboxDetonationModal 
-        item={detonatingItem} 
-        onClose={() => setDetonatingItem(null)} 
-      />
-
-      <ActionConfirmModal
-        type={confirmAction?.type as any}
-        item={confirmAction?.item || null}
-        onClose={() => setConfirmAction(null)}
-        onConfirm={executeAction}
-      />
     </div>
   );
 };

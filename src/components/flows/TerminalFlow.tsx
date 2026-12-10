@@ -1,5 +1,7 @@
 "use client";
 
+import { invoke } from "@tauri-apps/api/core";
+
 import React, { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import {
@@ -76,15 +78,28 @@ Type 'help' to see all available CLI commands.`,
   useEffect(() => {
     const fetchLiveStats = async () => {
       try {
-        const res = await fetch("/api/system-diagnostics");
-        if (res.ok) {
-          const data = await res.json();
-          if (data.cpu?.loadPercent !== undefined) {
-            setCpuLoad(data.cpu.loadPercent);
-          }
-          if (data.memory) {
-            setMemUsedGb(data.memory.usedGb || "5.82");
-            setMemTotalGb(data.memory.totalGb || "16.00");
+        let tauriData: any = null;
+        try {
+          tauriData = await (window as any).cybershield.diagnoseSystem();
+        } catch (err) {
+          console.error("Tauri IPC failed, running in browser mode?", err);
+        }
+
+        if (tauriData) {
+          setCpuLoad(Math.round(tauriData.cpu_utilization));
+          setMemUsedGb((tauriData.ram_used / (1024 ** 3)).toFixed(2));
+          setMemTotalGb((tauriData.ram_total / (1024 ** 3)).toFixed(2));
+        } else {
+          const res = await fetch("/api/system-diagnostics");
+          if (res.ok) {
+            const data = await res.json();
+            if (data.cpu?.loadPercent !== undefined) {
+              setCpuLoad(data.cpu.loadPercent);
+            }
+            if (data.memory) {
+              setMemUsedGb(data.memory.usedGb || "5.82");
+              setMemTotalGb(data.memory.totalGb || "16.00");
+            }
           }
         }
       } catch (e) {}
@@ -110,17 +125,35 @@ Type 'help' to see all available CLI commands.`,
   useEffect(() => {
     const fetchLogs = async () => {
       try {
-        const res = await fetch("/api/db/timeline");
-        if (res.ok) {
-          const data = await res.json();
-          const mappedLogs: LogEntry[] = data.map((item: any) => ({
-            id: item.id,
-            time: item.time || new Date(item.createdAt).toLocaleTimeString(),
-            level: item.type === "critical" ? "CRITICAL" : item.type === "warning" ? "WARN" : "INFO",
-            module: item.title?.toUpperCase().substring(0, 10) || "SYSTEM",
-            message: item.description,
-          }));
+        let eventsData: any = null;
+        try {
+          eventsData = await invoke("get_security_events");
+        } catch (err) {
+          console.error("Tauri IPC failed for events", err);
+        }
+
+        if (eventsData && Array.isArray(eventsData)) {
+          const mappedLogs = eventsData.map((item: any, idx: number) => ({
+            id: `evt-${idx}`,
+            time: new Date(item.timestamp).toLocaleTimeString(),
+            level: (item.level === "Error" || item.level === "Critical" ? "CRITICAL" : item.level === "Warning" ? "WARN" : "INFO") as "CRITICAL" | "WARN" | "INFO" | "DEBUG",
+            module: item.provider.substring(0, 10).toUpperCase(),
+            message: item.structured_data || `Event ${item.event_id}`,
+          })) as LogEntry[];
           setLogs(mappedLogs.slice(0, 50));
+        } else {
+          const res = await fetch("/api/db/timeline");
+          if (res.ok) {
+            const data = await res.json();
+            const mappedLogs: LogEntry[] = data.map((item: any) => ({
+              id: item.id,
+              time: item.time || new Date(item.createdAt).toLocaleTimeString(),
+              level: (item.type === "critical" ? "CRITICAL" : item.type === "warning" ? "WARN" : "INFO") as "CRITICAL" | "WARN" | "INFO" | "DEBUG",
+              module: item.title?.toUpperCase().substring(0, 10) || "SYSTEM",
+              message: item.description,
+            })) as LogEntry[];
+            setLogs(mappedLogs.slice(0, 50));
+          }
         }
       } catch (e) {
         console.error("Failed to fetch timeline logs", e);

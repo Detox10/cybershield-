@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Toaster } from "sonner";
+import { IpcProvider } from "@/components/IpcProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -44,7 +45,7 @@ export default function RootLayout({
         />
       </head>
       <body className="bg-[#080B14] text-slate-100 min-h-screen antialiased selection:bg-amber-500 selection:text-white transition-colors duration-300 font-sans">
-        {children}
+        <IpcProvider>{children}</IpcProvider>
         <Toaster position="bottom-right" richColors />
       </body>
     </html>

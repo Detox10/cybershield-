@@ -20,7 +20,8 @@ import {
   FileText,
   Printer,
   HardDrive,
-  Network
+  Network,
+  AlertTriangle
 } from "lucide-react";
 import GlowingBarChart from "./GlowingBarChart";
 import RadialRevenueDonut from "./RadialRevenueDonut";
@@ -65,6 +66,8 @@ export const LuxuryDarkDashboard: React.FC<LuxuryDarkDashboardProps> = ({
     diskUsagePercent,
     rxMbps,
     txMbps,
+    systemLoadWarning,
+    governorReason,
     fetchSystemStats,
     fetchData
   } = useTelemetryStore();
@@ -73,13 +76,14 @@ export const LuxuryDarkDashboard: React.FC<LuxuryDarkDashboardProps> = ({
     // Initial fetch
     fetchSystemStats();
     fetchData();
-    // Poll every 5 seconds to simulate live real-time OS telemetry
+    // Dynamically throttle UI dashboard polling based on Resource Governor load
+    const pollInterval = systemLoadWarning ? 10000 : 5000;
     const interval = setInterval(() => {
       fetchSystemStats();
       fetchData();
-    }, 5000);
+    }, pollInterval);
     return () => clearInterval(interval);
-  }, [fetchSystemStats, fetchData]);
+  }, [fetchSystemStats, fetchData, systemLoadWarning]);
 
   return (
     <div className="relative min-h-screen w-full bg-[#0B0C10] text-slate-100 flex flex-col p-4 sm:p-8 font-sans overflow-x-hidden select-none">
@@ -166,6 +170,17 @@ export const LuxuryDarkDashboard: React.FC<LuxuryDarkDashboardProps> = ({
             </div>
           </div>
         </div>
+
+        {/* System Load Alert Banner from Resource Governor */}
+        {systemLoadWarning && (
+          <div className="flex items-center gap-3 px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs font-medium backdrop-blur-xl shadow-lg">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400 animate-pulse" />
+            <div>
+              <span className="font-bold">System Load Alert: </span>
+              <span>{governorReason || "Host resource threshold exceeded."} Resource Governor active: non-critical background collectors throttled to protect machine responsiveness.</span>
+            </div>
+          </div>
+        )}
 
         {/* 4 Top KPI Security Metric Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

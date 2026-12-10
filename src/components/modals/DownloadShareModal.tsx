@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import Link from "next/link";
 import {
   Download,
@@ -79,12 +80,19 @@ export const DownloadShareModal: React.FC<DownloadShareModalProps> = ({
     }
   };
 
-  const handleDownloadDiagnosticReport = () => {
+  const handleDownloadDiagnosticReport = async () => {
+    let tauriData: any = null;
+    try {
+      tauriData = await invoke("get_system_diagnostics");
+    } catch (err) {
+      console.error("Tauri IPC failed, running in browser mode?", err);
+    }
+
     const diagnosticData = {
       app: "CyberShield Sentinel Defense OS",
       version: "2.4.0",
       timestamp: new Date().toISOString(),
-      system_diagnostics: {
+      system_diagnostics: tauriData || {
         host: typeof window !== "undefined" ? window.navigator.userAgent : "Mobile/Desktop",
         cores: typeof window !== "undefined" ? window.navigator.hardwareConcurrency || 8 : 8,
         status: "OPTIMAL",

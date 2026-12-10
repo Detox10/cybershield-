@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { motion, AnimatePresence } from "framer-motion";
 import { Zap, Play, Pause, RotateCcw, Terminal, Cpu, Lock, Wifi, Activity } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
@@ -136,30 +137,26 @@ function makePoint(
   };
 }
 
-/* Seed: fill 48 historical points before live data arrives */
+/* Seed: fill 48 historical points before live data arrives with zeros to avoid fake data */
 function buildSeedDataset(type: MetricStreamType): TelemetryPoint[] {
   const cfg = STREAM_CONFIG[type];
   const POINTS = 48;
   const now = Date.now();
-  const baseline = cfg.criticalThreshold * 0.22;
-  const variance = cfg.criticalThreshold * 0.10;
 
   return Array.from({ length: POINTS }, (_, i) => {
     const t = new Date(now - (POINTS - i) * 1200);
     const timeStr = t.toTimeString().split(" ")[0];
-    const val = Math.max(0, Math.round(
-      (baseline + Math.sin(i * 0.35) * variance + Math.random() * variance * 0.4) * 10
-    ) / 10);
+    const val = 0;
     return {
       id: i,
       time: timeStr,
       value: val,
       isSpike: false,
       spikeType: "",
-      packetCount: Math.round(val * 9 + 50),
-      logMessage: cfg.nominalLog(val),
+      packetCount: 0,
+      logMessage: "Initializing telemetry stream...",
       logLevel: "INFO" as const,
-      sourceIp: cfg.nominalIp(i),
+      sourceIp: "System",
     };
   });
 }
@@ -199,9 +196,61 @@ export const ProgressiveSpikeGraph: React.FC = () => {
 
     const tick = async () => {
       try {
-        const res = await fetch("/api/telemetry", { cache: "no-store" });
-        if (!res.ok) throw new Error("non-200");
-        const data: TelemetryAPIResponse = await res.json();
+        let data: any = null;
+        try {
+          // Try Tauri first
+          const tData: any = await invoke("get_system_diagnostics");
+          // map Tauri data to TelemetryAPIResponse
+          data = {
+            cpu: { 
+              loadPercent: Math.round(tData.cpu_utilization), 
+              speedGhz: 0,
+              cores: tData.logical_processors, 
+              model: tData.cpu_brand 
+            },
+            network: { rxMbps: 0, txMbps: 0, totalMbps: 0, interface: tData.network_adapters?.[0]?.name || "Loopback" },
+            ebpf: { opsPerSec: 0, processCount: 0, threadCount: 0 },
+            memory: { 
+              usagePercent: tData.ram_total > 0 ? (tData.ram_used / tData.ram_total) * 100 : 0, 
+              usedGb: tData.ram_used / 1024 / 1024 / 1024, 
+              totalGb: tData.ram_total / 1024 / 1024 / 1024 
+            },
+            timestamp: new Date().toISOString()
+          };
+        } catch (e) {
+          // Fallback to Next.js API route
+          const res = await fetch("/api/telemetry");
+          if (!res.ok) throw new Error("API Unreachable");
+          const resData = await res.json();
+          if (resData.telemetryStatus === "UNAVAILABLE") throw new Error("Telemetry Unavailable");
+          
+          data = {
+            cpu: {
+              loadPercent: resData.cpu.loadPercent,
+              speedGhz: resData.cpu.speedGhz,
+              cores: resData.cpu.cores,
+              model: resData.cpu.model
+            },
+            network: {
+              rxMbps: resData.network.rxMbps,
+              txMbps: resData.network.txMbps,
+              totalMbps: resData.network.rxMbps + resData.network.txMbps,
+              interface: "WIFI"
+            },
+            ebpf: {
+              opsPerSec: resData.ebpf.opsPerSec,
+              processCount: resData.advanced.processes?.length || 0,
+              threadCount: 0
+            },
+            memory: {
+              usagePercent: resData.memory.usagePercent,
+              usedGb: resData.memory.usedGb,
+              totalGb: resData.memory.totalGb
+            },
+            timestamp: new Date().toISOString()
+          };
+        }
+
         setLiveData(data);
         setApiError(false);
         nextIdRef.current += 1;
@@ -210,12 +259,10 @@ export const ProgressiveSpikeGraph: React.FC = () => {
         setPoints((prev) => [...prev.slice(1), pt]);
       } catch {
         setApiError(true);
-        // Keep graph alive with a smooth fallback value
+        // Fallback to zero values to maintain real telemetry requirement.
         nextIdRef.current += 1;
         const id = nextIdRef.current;
-        const fallback = Math.max(0, Math.round(
-          (cfg.criticalThreshold * 0.22 + Math.sin(id * 0.28) * cfg.criticalThreshold * 0.07) * 10
-        ) / 10);
+        const fallback = 0;
         setPoints((prev) => [
           ...prev.slice(1),
           {
@@ -225,49 +272,18 @@ export const ProgressiveSpikeGraph: React.FC = () => {
             isSpike: false,
             spikeType: "",
             packetCount: 0,
-            logMessage: cfg.nominalLog(fallback) + " [FALLBACK]",
+            logMessage: "Awaiting valid telemetry...",
             logLevel: "INFO",
-            sourceIp: cfg.nominalIp(id),
+            sourceIp: "System",
           },
         ]);
       }
     };
 
     tick(); // immediate first call
-    const interval = setInterval(tick, 1200);
+    const interval = setInterval(tick, 2000);
     return () => clearInterval(interval);
   }, [isStreaming, streamType]);
-
-  const handleTriggerSpike = useCallback(() => {
-    const cfg = STREAM_CONFIG[streamType];
-    nextIdRef.current += 1;
-    const id = nextIdRef.current;
-    const val = Math.round(cfg.criticalThreshold * (1.06 + Math.random() * 0.08) * 10) / 10;
-    const spikeType = "Manual Attack Injection";
-    setSpikeCount((prev) => prev + 1);
-    setPoints((prev) => [
-      ...prev.slice(1),
-      {
-        id,
-        time: new Date().toTimeString().split(" ")[0],
-        value: Math.min(val, cfg.yMax * 0.98),
-        isSpike: true,
-        spikeType,
-        packetCount: 14850,
-        logMessage: `[MANUAL SIMULATION] DDoS burst ${cfg.formatLabel(val)} ${cfg.unit} — threshold breached.`,
-        logLevel: "CRITICAL",
-        sourceIp: "198.51.100.42",
-      },
-    ]);
-    setSelectedLogId(id);
-  }, [streamType]);
-
-  // Listen to global simulation triggers
-  useEffect(() => {
-    if (lastTriggeredSpike > 0) {
-      handleTriggerSpike();
-    }
-  }, [lastTriggeredSpike, handleTriggerSpike]);
 
   const handleReset = useCallback(() => {
     setPoints(buildSeedDataset(streamType));
@@ -366,14 +382,6 @@ export const ProgressiveSpikeGraph: React.FC = () => {
                 </button>
               ))}
             </div>
-
-            <button
-              onClick={handleTriggerSpike}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-950/80 hover:bg-rose-900/90 border border-rose-800/50 text-rose-300 text-xs font-bold transition-all cursor-pointer"
-            >
-              <Zap className="w-3.5 h-3.5" />
-              Simulate Spike
-            </button>
 
             <button
               onClick={() => setIsStreaming(!isStreaming)}

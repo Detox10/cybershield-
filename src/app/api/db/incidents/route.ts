@@ -2,16 +2,20 @@ import { NextResponse } from 'next/server';
 import { ServerDB } from '@/lib/serverDb';
 
 export async function GET() {
-  const incidents = await ServerDB.getIncidents();
-  return NextResponse.json(incidents);
+  try {
+    const incidents = await ServerDB.getIncidents();
+    return NextResponse.json(incidents);
+  } catch (err) {
+    return NextResponse.json([], { status: 500 });
+  }
 }
 
-export async function POST(req: Request) {
+export async function POST(request: Request) {
   try {
-    const incident = await req.json();
-    await ServerDB.addIncident(incident);
+    const body = await request.json();
+    await ServerDB.addIncident(body);
     return NextResponse.json({ success: true });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 400 });
+  } catch (err) {
+    return NextResponse.json({ success: false }, { status: 500 });
   }
 }

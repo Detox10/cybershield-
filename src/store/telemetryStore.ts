@@ -75,6 +75,9 @@ interface TelemetryState {
   ebpfAvailable: boolean;
   ebpfReason: string;
 
+  systemLoadWarning: boolean;
+  governorReason: string;
+
   lastTriggeredSpike: number;
 
   fetchSystemStats: () => Promise<void>;
@@ -121,6 +124,8 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
 
   ebpfAvailable: false,
   ebpfReason: "Checking...",
+  systemLoadWarning: false,
+  governorReason: "",
   lastTriggeredSpike: 0,
 
   fetchSystemStats: async () => {
@@ -136,6 +141,8 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
           kernelOps: null,
           ebpfAvailable: false,
           ebpfReason: "Waiting for agent...",
+          systemLoadWarning: false,
+          governorReason: "",
           kernelLatency: null,
           cpuLoad: null,
           cpuModel: null,
@@ -166,6 +173,8 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
         ebpfAvailable: data.ebpf?.available || false,
         ebpfReason: data.ebpf?.available ? "Ring-0 hooks active" : "Windows provider not installed",
         kernelLatency: data.ebpf?.available ? "0.12ms" : null,
+        systemLoadWarning: Boolean(data.systemLoadWarning || data.resourceGovernor?.systemLoadWarning),
+        governorReason: data.resourceGovernor?.throttleReason || "",
 
         cpuLoad: data.cpu?.loadPercent ?? null,
         cpuModel: data.cpu?.model ?? null,
@@ -202,9 +211,21 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
         fetch('/api/db/scans')
       ]);
 
-      const incidents = await incRes.json();
-      const timelineEvents = await evtRes.json();
-      const scans = await scanRes.json();
+      const rawIncidents = await incRes.json();
+      const rawTimelineEvents = await evtRes.json();
+      const rawScans = await scanRes.json();
+
+      const incidents = (Array.isArray(rawIncidents) ? rawIncidents : []).map((inc: any) => ({
+        ...inc,
+        threatName: inc.threatName || inc.title || "Security Incident",
+        title: inc.title || inc.threatName || "Security Incident",
+        cveTtp: inc.cveTtp || "T1059",
+        targetHost: inc.targetHost || "localhost",
+        vector: inc.vector || "Endpoint Engine",
+        timestamp: inc.timestamp || (inc.createdAt ? new Date(inc.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "Recently")
+      }));
+      const timelineEvents = Array.isArray(rawTimelineEvents) ? rawTimelineEvents : [];
+      const scans = Array.isArray(rawScans) ? rawScans : [];
 
       const threatsNeutralized = incidents.length;
       const quarantinedPayloads = scans.filter((s: any) => s.quarantined).length;

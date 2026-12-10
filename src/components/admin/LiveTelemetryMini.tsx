@@ -46,7 +46,7 @@ export function LiveTelemetryMini() {
       }
     };
     poll();
-    const iv = setInterval(poll, 1200);
+    const iv = setInterval(poll, 2000);
     return () => clearInterval(iv);
   }, []);
 
