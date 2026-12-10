@@ -2,6 +2,12 @@ const { exec } = require('child_process');
 const { promisify } = require('util');
 const execAsync = promisify(exec);
 
+let lastDiagnosticsResult = null;
+
+function getLastDiagnostics() {
+  return lastDiagnosticsResult;
+}
+
 async function getDefenderStatus() {
   try {
     const { stdout } = await execAsync('powershell -NoProfile -Command "Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled,AntispywareEnabled | ConvertTo-Json"', { timeout: 3000 });
@@ -149,7 +155,7 @@ async function runDiagnostics() {
     });
   }
 
-  return {
+  const result = {
     score,
     defender,
     firewall,
@@ -157,6 +163,8 @@ async function runDiagnostics() {
     findings,
     timestamp: new Date().toISOString()
   };
+  lastDiagnosticsResult = result;
+  return result;
 }
 
-module.exports = { runDiagnostics };
+module.exports = { runDiagnostics, getLastDiagnostics };

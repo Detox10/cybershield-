@@ -14,6 +14,7 @@ const { EmailStorage } = require('./backend/emailStorage');
 const { getMailboxManager } = require('./backend/mailboxManager');
 const { resourceGovernor } = require('./backend/resourceGovernor');
 const { extensionBridge } = require('./backend/extensionBridge');
+const { getSystemHealthMap } = require('./backend/systemHealth');
 const crypto = require('crypto');
 
 let mainWindow;
@@ -65,6 +66,14 @@ function setupIpc() {
   ipcMain.handle('system:diagnostics', async (event) => {
     validateSender(event);
     return await runDiagnostics();
+  });
+
+  ipcMain.handle('system:getHealthMap', async (event) => {
+    validateSender(event);
+    return await getSystemHealthMap({
+      isRendererActive: Boolean(mainWindow && !mainWindow.isDestroyed()),
+      isIpcReady: true
+    });
   });
 
   ipcMain.handle('system:getProcesses', async (event) => {

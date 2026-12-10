@@ -79,3 +79,46 @@ export interface ScanHistoryItem {
   quarantined: boolean;
   timestamp: string;
 }
+
+export type HealthNodeStatus =
+  | "HEALTHY"
+  | "WARNING"
+  | "DEGRADED"
+  | "FAILED"
+  | "DISCONNECTED"
+  | "NOT_CONFIGURED";
+
+export interface HealthMapNode {
+  id: string;
+  name: string;
+  category: string;
+  status: HealthNodeStatus;
+  latencyMs: number | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+  dependencies: string[];
+  metrics: Record<string, string | number | boolean | null | undefined>;
+}
+
+export interface HealthMapEdge {
+  id: string;
+  source: string;
+  target: string;
+  label: string;
+  status: "HEALTHY" | "DEGRADED" | "FAILED";
+}
+
+export interface SystemHealthMapPayload {
+  timestamp: string;
+  summary: {
+    total: number;
+    healthy: number;
+    warning: number;
+    degraded: number;
+    failed: number;
+    disconnected: number;
+    notConfigured: number;
+  };
+  nodes: HealthMapNode[];
+  edges: HealthMapEdge[];
+}

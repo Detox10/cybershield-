@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { IconRail } from "./IconRail";
 import { OverviewDashboard } from "./OverviewDashboard";
-import { SystemMapPlaceholder } from "./SystemMapPlaceholder";
+import { SystemIntelligenceMap } from "./SystemIntelligenceMap";
 import { Cs2Tab } from "./types";
 import { ScanFlow } from "@/components/flows/ScanFlow";
 import EmailSecurityFlow from "@/components/flows/EmailSecurityFlow";
@@ -145,7 +145,9 @@ export const AppShell: React.FC = () => {
                 {activeTab === "overview" && (
                   <OverviewDashboard onNavigateTab={setActiveTab} />
                 )}
-                {activeTab === "system-map" && <SystemMapPlaceholder />}
+                {activeTab === "system-map" && (
+                  <SystemIntelligenceMap onNavigateTab={setActiveTab} />
+                )}
                 {activeTab === "scanner" && <ScanFlow />}
                 {activeTab === "email" && <EmailSecurityFlow />}
                 {activeTab === "diagnostics" && <DeviceDiagnosticsFlow />}

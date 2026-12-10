@@ -8,7 +8,7 @@
 
 - **Active Development Branch**: `feat/cybershield-2.0`
 - **Baseline Preservation Commit**: `711730d` (`chore(baseline): preserve verified Electron v0.1.0 working tree before CS 2.0 stabilization`)
-- **Latest Stabilization & UI Commits**: `ca9d53a` (`CS-002` security & IPC fixes); `CS-003` light-first CyberShield 2.0 shell & Overview redesign active in working tree.
+- **Latest Stabilization & Feature Commits**: `ca9d53a` (`CS-002` security & IPC fixes), `9e18a2f` (`CS-003` light-first shell & Overview); `CS-004` interactive System Intelligence Map active in working tree.
 - **Protected Reference Branch**: `main` untouched at `1d31649` (`docs: Add full audit report following cleanup`)
 - **Runtime Architecture**: Electron `^44.4.5` desktop shell serving Next.js `14.2.24` static export (`out/` via `app://-/`) with `IpcProvider.tsx` bridging `/api/*` fetches over `preload.js` (`window.cybershield`) to local Node.js `backend/` modules and SQLite (`%APPDATA%\cybershield\cybershield.db` via Prisma `^5.14.0`).
 - **Packaging State**: `dist/CyberShield Setup 0.1.0.exe` (~170.1 MB, `NotSigned`) and `dist/cybershield-extension.zip` exist locally (ignored by Git).
@@ -32,7 +32,9 @@
 - **CyberShield 2.0 Light-First Shell & Overview (`src/components/cs2/`)**:
   - Slim collapsible left icon rail (`IconRail.tsx`) exposing only verified real modules (`Overview`, `System Map`, `File Scanner`, `Email Security`, `Diagnostics`, `Settings`) plus persisted Light/Dark theme toggle (`ThemeManager` defaulting to `#F5F7FB` / `#FFFFFF` / `#5B5CE6`).
   - Redesigned `OverviewDashboard.tsx` with `HealthHeroBar.tsx` (live `diagnoseSystem()` score, Resource Governor badge, real segmented Healthy/Warnings/Threats bar), `TelemetryAreaChart.tsx` (rolling real CPU & RAM trends), 4 compact real metric cards, and `ActivityRail.tsx` (real SQLite incidents, timeline events, scans, and email analyses).
-  - `SystemMapPlaceholder.tsx` displaying live subsystem health pills ahead of `CS-004`.
+- **Live System Intelligence & Dependency Map (`backend/systemHealth.js`, `src/components/cs2/SystemIntelligenceMap.tsx`)**:
+  - Real-time subsystem health collector (`system:getHealthMap` IPC + `/api/system/health-map`) measuring live state and latency across 8 nodes (`renderer-ui`, `electron-ipc`, `telemetry-engine`, `resource-governor`, `diagnostics-engine` cached posture, `sqlite-db` Prisma `SELECT 1` + counts, `email-engine`, and `extension-bridge` socket status) without spawning PowerShell.
+  - Interactive SVG + node card dependency canvas with status-colored edges, Component Inspector panel, and sortable Service Overview table.
 
 ---
 
@@ -102,7 +104,8 @@
 | `CS-000` | Read-Only Repository Baseline Audit | **PASS (Audit Complete)** | Verified 15 baseline areas, 5 broken contracts, 6 security blockers, and performance risks. |
 | `CS-001` | Git Baseline Preservation, `.gitignore` Hygiene & `PROJECT_SYNC.md` | **COMPLETED** | Ignored secrets/build/temp files, untracked `agent/authToken.json`, created `feat/cybershield-2.0` (`711730d`), initialized `PROJECT_SYNC.md`. |
 | `CS-002` | Critical Runtime & Security Fixes | **COMPLETED (`ca9d53a`)** | Fixed `main.js` Prisma fields, Extension Bridge ↔ `EmailThreatEngine` contract, `ScanFlow.tsx` `addScan`, extension DOM XSS & bridge CORS/token bypass, and `TerminalFlow.tsx` 3s diagnostics polling. |
-| `CS-003` | Clean Operational Shell, Design Tokens & Overview Redesign | **COMPLETED** | Fixed `SettingsFlow.tsx` `Zap` TS error, introduced light-first design tokens (`#F5F7FB`/`#FFFFFF`/`#5B5CE6`) with Dark mode toggle, built slim `IconRail` + `OverviewDashboard` + `SystemMapPlaceholder` strictly on real telemetry/IPC/SQLite data, disconnected fake/demo panels from `/`. |
-| `CS-004` | Interactive System Intelligence Map & Dead Code Cleanup | **UPCOMING** | Build live dependency topology on System Map, remove dead `@tauri-apps/api` imports & legacy/unused components (`src-tauri/`, `src/app/api/`, unused npm packages). |
+| `CS-003` | Clean Operational Shell, Design Tokens & Overview Redesign | **COMPLETED (`9e18a2f`)** | Fixed `SettingsFlow.tsx` `Zap` TS error, introduced light-first design tokens (`#F5F7FB`/`#FFFFFF`/`#5B5CE6`) with Dark mode toggle, built slim `IconRail` + `OverviewDashboard` + `SystemMapPlaceholder` strictly on real telemetry/IPC/SQLite data, disconnected fake/demo panels from `/`. |
+| `CS-004` | Live Interactive System Intelligence & Dependency Map | **COMPLETED** | Implemented `backend/systemHealth.js` (8 nodes, 8 edges, zero PowerShell spawns), exposed `system:getHealthMap` IPC & `/api/system/health-map`, built interactive `SystemIntelligenceMap.tsx` with dependency highlighting, Component Inspector, and Service Overview table (`tests/systemHealth.test.js`). |
+| `CS-005` | Dead Code & Legacy Cleanup | **UPCOMING** | Remove dead `@tauri-apps/api` imports & legacy/unused components (`src-tauri/`, `src/app/api/`, unused npm packages, `SystemMapPlaceholder.tsx`). |
 | `Phase 1` | UX Redesign & Honest State Labeling | **PLANNED** | Unify navigation shell, clearly separate simulated/demo tools from live local telemetry, eliminate dead buttons/fetches. |
 | `Phase 2` | System Intelligence Map & Real Local Actions | **PLANNED** | Unified local correlation (Email ↔ Endpoint SHA-256/IP), real local quarantine/process controls with elevation prompts, DB retention pruning, signed installer pipeline. |
