@@ -8,7 +8,7 @@
 
 - **Active Development Branch**: `feat/cybershield-2.0`
 - **Baseline Preservation Commit**: `711730d` (`chore(baseline): preserve verified Electron v0.1.0 working tree before CS 2.0 stabilization`)
-- **Latest Stabilization & Feature Commits**: `ca9d53a` (`CS-002` security & IPC fixes), `9e18a2f` (`CS-003` light-first shell & Overview); `CS-004` interactive System Intelligence Map active in working tree.
+- **Latest Stabilization & Feature Commits**: `ca9d53a` (`CS-002` security & IPC fixes), `9e18a2f` (`CS-003` light-first shell & Overview), `462e6b0` (`CS-004` live System Intelligence Map); `CS-005` dead-code & legacy cleanup active in working tree.
 - **Protected Reference Branch**: `main` untouched at `1d31649` (`docs: Add full audit report following cleanup`)
 - **Runtime Architecture**: Electron `^44.4.5` desktop shell serving Next.js `14.2.24` static export (`out/` via `app://-/`) with `IpcProvider.tsx` bridging `/api/*` fetches over `preload.js` (`window.cybershield`) to local Node.js `backend/` modules and SQLite (`%APPDATA%\cybershield\cybershield.db` via Prisma `^5.14.0`).
 - **Packaging State**: `dist/CyberShield Setup 0.1.0.exe` (~170.1 MB, `NotSigned`) and `dist/cybershield-extension.zip` exist locally (ignored by Git).
@@ -40,20 +40,13 @@
 
 ## 3. Verified Broken Contracts & Critical Bugs
 
-*(Items 1–4 and `TerminalFlow.tsx` diagnostics loop resolved in `CS-002`; remaining dead code cleanup queued in `CS-003`)*
+*(Items 1–5 resolved across `CS-002`, `CS-003`, and `CS-005`)*
 
-1. **[RESOLVED in CS-002] Prisma Schema Mismatch in `main.js` (`db:addTimelineEvent` & `db:addIncident`)**:
-   - Aligned `db:addTimelineEvent` and `db:addIncident` strictly to `CyberEvent` and `Incident` fields in `prisma/schema.prisma`, and mapped `db:getTimeline` evidence fields cleanly.
-2. **[RESOLVED in CS-002] Extension Bridge Email Analysis Payload Crash (`backend/extensionBridge.js` ↔ `backend/emailThreatEngine.js` ↔ `extension/content.js`)**:
-   - Added `EmailThreatEngine.analyzeStructuredEmail(payload)` for webmail DOM payloads (handling missing `headers`/`links`/`attachments` safely) and normalized `/api/extension/analyze-email` response to return `{ verdict, riskLevel, score, evidence, disclaimer }`.
-3. **[RESOLVED in CS-002] `ScanFlow.tsx` Preload Method & Payload Mismatch**:
-   - Updated `ScanFlow.tsx` to invoke `window.cybershield.addScan(...)` with `name`, `sha256`, and full `ScannedFileRecord` fields expected by `main.js`.
-4. **[OPEN — Deferred to CS-003] Dead / Unmapped Frontend API Fetches**:
-   - `AIAssistantFlow.tsx` fetches `/api/ai-diagnose` (deleted from `src/app/api/`, unmapped in `IpcProvider.tsx`).
-   - `TerminalFlow.tsx` fetches `/api/terminal` (unmapped in `IpcProvider.tsx`; `src/app/api/terminal/route.ts` is inactive under `output: "export"`).
-   - `DeviceDiagnosticsFlow.tsx` (`handleKillProcess`) fetches `/api/commands` (deleted from `src/app/api/`, unmapped in `IpcProvider.tsx`).
-5. **[PARTIAL — Diagnostics polling fixed in CS-002; Tauri removal in CS-003] Dead `@tauri-apps/api/core` Calls in Electron UI**:
-   - `TerminalFlow.tsx` no longer polls `diagnoseSystem()` every 3 seconds; remaining `@tauri-apps/api/core` `invoke(...)` imports in `TerminalFlow.tsx`, `AuditLogsFlow.tsx`, `ProgressiveSpikeGraph.tsx`, and `DownloadShareModal.tsx` are queued for `CS-003`.
+1. **[RESOLVED in CS-002]** Prisma Schema Mismatch in `main.js` (`db:addTimelineEvent` & `db:addIncident`).
+2. **[RESOLVED in CS-002]** Extension Bridge Email Analysis Payload Crash (`backend/extensionBridge.js` ↔ `backend/emailThreatEngine.js` ↔ `extension/content.js`).
+3. **[RESOLVED in CS-002]** `ScanFlow.tsx` Preload Method & Payload Mismatch (`addScan`).
+4. **[RESOLVED in CS-003 / CS-005]** Dead / Unmapped Frontend API Fetches: `DeviceDiagnosticsFlow.tsx` dead `/api/commands` `KILL` action removed (now read-only process inspector); `AIAssistantFlow.tsx` & `TerminalFlow.tsx` disconnected from active `/` shell; `src/app/api/` & `src/legacy-api-reference/` deleted.
+5. **[RESOLVED in CS-002 / CS-005]** Dead `@tauri-apps/api/core` Calls & `src-tauri/` Remnants: `TerminalFlow.tsx` 3s PowerShell loop removed (`CS-002`); all `@tauri-apps/api/core` imports, `@tauri-apps/*` dependencies in `package.json`, and `src-tauri/` directory removed (`CS-005`).
 
 ---
 
@@ -105,7 +98,6 @@
 | `CS-001` | Git Baseline Preservation, `.gitignore` Hygiene & `PROJECT_SYNC.md` | **COMPLETED** | Ignored secrets/build/temp files, untracked `agent/authToken.json`, created `feat/cybershield-2.0` (`711730d`), initialized `PROJECT_SYNC.md`. |
 | `CS-002` | Critical Runtime & Security Fixes | **COMPLETED (`ca9d53a`)** | Fixed `main.js` Prisma fields, Extension Bridge ↔ `EmailThreatEngine` contract, `ScanFlow.tsx` `addScan`, extension DOM XSS & bridge CORS/token bypass, and `TerminalFlow.tsx` 3s diagnostics polling. |
 | `CS-003` | Clean Operational Shell, Design Tokens & Overview Redesign | **COMPLETED (`9e18a2f`)** | Fixed `SettingsFlow.tsx` `Zap` TS error, introduced light-first design tokens (`#F5F7FB`/`#FFFFFF`/`#5B5CE6`) with Dark mode toggle, built slim `IconRail` + `OverviewDashboard` + `SystemMapPlaceholder` strictly on real telemetry/IPC/SQLite data, disconnected fake/demo panels from `/`. |
-| `CS-004` | Live Interactive System Intelligence & Dependency Map | **COMPLETED** | Implemented `backend/systemHealth.js` (8 nodes, 8 edges, zero PowerShell spawns), exposed `system:getHealthMap` IPC & `/api/system/health-map`, built interactive `SystemIntelligenceMap.tsx` with dependency highlighting, Component Inspector, and Service Overview table (`tests/systemHealth.test.js`). |
-| `CS-005` | Dead Code & Legacy Cleanup | **UPCOMING** | Remove dead `@tauri-apps/api` imports & legacy/unused components (`src-tauri/`, `src/app/api/`, unused npm packages, `SystemMapPlaceholder.tsx`). |
-| `Phase 1` | UX Redesign & Honest State Labeling | **PLANNED** | Unify navigation shell, clearly separate simulated/demo tools from live local telemetry, eliminate dead buttons/fetches. |
+| `CS-004` | Live Interactive System Intelligence & Dependency Map | **COMPLETED (`462e6b0`)** | Implemented `backend/systemHealth.js` (8 nodes, 8 edges, zero PowerShell spawns), exposed `system:getHealthMap` IPC & `/api/system/health-map`, built interactive `SystemIntelligenceMap.tsx` with dependency highlighting, Component Inspector, and Service Overview table (`tests/systemHealth.test.js`). |
+| `CS-005` | Dead Code, Tauri Remnants & Legacy Cleanup | **COMPLETED** | Deleted `SystemMapPlaceholder.tsx`, `src-tauri/`, `src/legacy-api-reference/`, `src/app/api/`, and root scratch scripts; removed dead `/api/commands` action from `DeviceDiagnosticsFlow.tsx`; purged all `@tauri-apps/api` imports and `@tauri-apps/*` dependencies from `package.json`. |
 | `Phase 2` | System Intelligence Map & Real Local Actions | **PLANNED** | Unified local correlation (Email ↔ Endpoint SHA-256/IP), real local quarantine/process controls with elevation prompts, DB retention pruning, signed installer pipeline. |

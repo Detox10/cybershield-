@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { motion, AnimatePresence } from "framer-motion";
 import { Zap, Play, Pause, RotateCcw, Terminal, Cpu, Lock, Wifi, Activity } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
@@ -196,35 +195,12 @@ export const ProgressiveSpikeGraph: React.FC = () => {
 
     const tick = async () => {
       try {
-        let data: any = null;
-        try {
-          // Try Tauri first
-          const tData: any = await invoke("get_system_diagnostics");
-          // map Tauri data to TelemetryAPIResponse
-          data = {
-            cpu: { 
-              loadPercent: Math.round(tData.cpu_utilization), 
-              speedGhz: 0,
-              cores: tData.logical_processors, 
-              model: tData.cpu_brand 
-            },
-            network: { rxMbps: 0, txMbps: 0, totalMbps: 0, interface: tData.network_adapters?.[0]?.name || "Loopback" },
-            ebpf: { opsPerSec: 0, processCount: 0, threadCount: 0 },
-            memory: { 
-              usagePercent: tData.ram_total > 0 ? (tData.ram_used / tData.ram_total) * 100 : 0, 
-              usedGb: tData.ram_used / 1024 / 1024 / 1024, 
-              totalGb: tData.ram_total / 1024 / 1024 / 1024 
-            },
-            timestamp: new Date().toISOString()
-          };
-        } catch (e) {
-          // Fallback to Next.js API route
-          const res = await fetch("/api/telemetry");
-          if (!res.ok) throw new Error("API Unreachable");
-          const resData = await res.json();
-          if (resData.telemetryStatus === "UNAVAILABLE") throw new Error("Telemetry Unavailable");
-          
-          data = {
+        const res = await fetch("/api/telemetry");
+        if (!res.ok) throw new Error("API Unreachable");
+        const resData = await res.json();
+        if (resData.telemetryStatus === "UNAVAILABLE") throw new Error("Telemetry Unavailable");
+
+        const data: any = {
             cpu: {
               loadPercent: resData.cpu.loadPercent,
               speedGhz: resData.cpu.speedGhz,
@@ -249,7 +225,6 @@ export const ProgressiveSpikeGraph: React.FC = () => {
             },
             timestamp: new Date().toISOString()
           };
-        }
 
         setLiveData(data);
         setApiError(false);

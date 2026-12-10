@@ -1,7 +1,5 @@
 "use client";
 
-import { invoke } from "@tauri-apps/api/core";
-
 import React, { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import {
@@ -127,39 +125,21 @@ Type 'help' to see all available CLI commands.`,
     return () => clearInterval(interval);
   }, []);
 
-  // Live log generator stream
+  // Live log stream from SQLite timeline
   useEffect(() => {
     const fetchLogs = async () => {
       try {
-        let eventsData: any = null;
-        try {
-          eventsData = await invoke("get_security_events");
-        } catch (err) {
-          console.error("Tauri IPC failed for events", err);
-        }
-
-        if (eventsData && Array.isArray(eventsData)) {
-          const mappedLogs = eventsData.map((item: any, idx: number) => ({
-            id: `evt-${idx}`,
-            time: new Date(item.timestamp).toLocaleTimeString(),
-            level: (item.level === "Error" || item.level === "Critical" ? "CRITICAL" : item.level === "Warning" ? "WARN" : "INFO") as "CRITICAL" | "WARN" | "INFO" | "DEBUG",
-            module: item.provider.substring(0, 10).toUpperCase(),
-            message: item.structured_data || `Event ${item.event_id}`,
+        const res = await fetch("/api/db/timeline");
+        if (res.ok) {
+          const data = await res.json();
+          const mappedLogs: LogEntry[] = (Array.isArray(data) ? data : []).map((item: any) => ({
+            id: item.id || item.eventId,
+            time: item.time || new Date(item.timestamp || item.createdAt || Date.now()).toLocaleTimeString(),
+            level: (item.type === "critical" || item.severity === "CRITICAL" ? "CRITICAL" : item.type === "warning" || item.severity === "WARNING" ? "WARN" : "INFO") as "CRITICAL" | "WARN" | "INFO" | "DEBUG",
+            module: String(item.title || item.type || "SYSTEM").toUpperCase().substring(0, 10),
+            message: item.description || item.source || "Telemetry event",
           })) as LogEntry[];
           setLogs(mappedLogs.slice(0, 50));
-        } else {
-          const res = await fetch("/api/db/timeline");
-          if (res.ok) {
-            const data = await res.json();
-            const mappedLogs: LogEntry[] = data.map((item: any) => ({
-              id: item.id,
-              time: item.time || new Date(item.createdAt).toLocaleTimeString(),
-              level: (item.type === "critical" ? "CRITICAL" : item.type === "warning" ? "WARN" : "INFO") as "CRITICAL" | "WARN" | "INFO" | "DEBUG",
-              module: item.title?.toUpperCase().substring(0, 10) || "SYSTEM",
-              message: item.description,
-            })) as LogEntry[];
-            setLogs(mappedLogs.slice(0, 50));
-          }
         }
       } catch (e) {
         console.error("Failed to fetch timeline logs", e);

@@ -11,7 +11,7 @@ import {
   AlertTriangle,
   Shield,
   Activity,
-} from "lucide-react";import { invoke } from "@tauri-apps/api/core";
+} from "lucide-react";
 
 interface AuditLog {
   id: string;
@@ -78,12 +78,23 @@ export const AuditLogsFlow: React.FC = () => {
   React.useEffect(() => {
     const fetchLogs = async () => {
       try {
-        const data: AuditLog[] = await invoke("get_audit_logs");
-        if (data && data.length > 0) {
-          setLogs(data);
+        const res = await fetch("/api/db/timeline");
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data) && data.length > 0) {
+            setLogs(data.map((item: any) => ({
+              id: item.id || item.eventId || String(Date.now()),
+              timestamp: item.time || new Date(item.timestamp || Date.now()).toLocaleTimeString(),
+              user: item.source || "cybershield",
+              action: item.title || item.type || "EVENT",
+              resource: item.description || item.processName || "System",
+              level: item.type === "critical" || item.severity === "CRITICAL" ? "CRITICAL" : item.type === "warning" || item.severity === "WARNING" ? "WARN" : "INFO",
+              ip: "127.0.0.1",
+            })));
+          }
         }
       } catch (err) {
-        console.error("Failed to fetch audit logs from Tauri", err);
+        console.error("Failed to fetch audit logs", err);
       }
     };
     fetchLogs();
