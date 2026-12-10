@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { getPrisma } = require('./db');
 
 const MAX_BODY_BYTES = 64 * 1024; // 64 KB strict limit
+const ALLOWED_DIAGNOSTIC_ACTIONS = Object.freeze(new Set(['COLLECT_SYSTEM_DIAGNOSTICS']));
 
 function sha256Hex(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex');
@@ -230,12 +231,225 @@ class FleetManager {
       }
     });
 
+    // Fetch up to 3 pending allowlisted diagnostic commands for delivery
+    const commands = [];
+    if (prisma.agentCommand && typeof prisma.agentCommand.findMany === 'function') {
+      const pendingRows = await prisma.agentCommand.findMany({
+        where: { agentId: cleanId, status: 'PENDING' },
+        orderBy: { createdAt: 'asc' },
+        take: 3
+      });
+
+      for (const row of pendingRows) {
+        const parsedCmd = safeJsonParse(row.command);
+        if (!ALLOWED_DIAGNOSTIC_ACTIONS.has(parsedCmd.action)) {
+          continue;
+        }
+        parsedCmd.deliveredAt = now.toISOString();
+        await prisma.agentCommand.update({
+          where: { id: row.id },
+          data: {
+            status: 'DELIVERED',
+            command: JSON.stringify(parsedCmd)
+          }
+        });
+        commands.push({
+          id: row.id,
+          action: parsedCmd.action,
+          requestedAt: parsedCmd.requestedAt || null
+        });
+      }
+    }
+
     return {
       ok: true,
       status: 200,
       deviceId: cleanId,
       deviceStatus: 'ONLINE',
-      lastSeenAt: now.toISOString()
+      lastSeenAt: now.toISOString(),
+      commands
+    };
+  }
+
+  /**
+   * Enqueue an allowlisted, read-only diagnostic job for a registered active device.
+   */
+  async requestRemoteDiagnostics({ deviceId, action = 'COLLECT_SYSTEM_DIAGNOSTICS', requestedBy = 'local-owner' } = {}) {
+    const cleanAction = typeof action === 'string' ? action.trim() : '';
+    if (!ALLOWED_DIAGNOSTIC_ACTIONS.has(cleanAction)) {
+      return {
+        success: false,
+        status: 400,
+        error: `Action '${cleanAction || 'UNKNOWN'}' is not permitted by diagnostic allowlist`
+      };
+    }
+
+    const cleanId = typeof deviceId === 'string' ? deviceId.trim() : '';
+    if (!cleanId) {
+      return { success: false, status: 400, error: 'Device ID is required' };
+    }
+
+    const prisma = this.getPrisma();
+    if (!prisma) {
+      return { success: false, status: 500, error: 'Local database unavailable' };
+    }
+
+    const agent = await prisma.agent.findUnique({ where: { id: cleanId } });
+    if (!agent) {
+      return { success: false, status: 404, error: 'Device not found' };
+    }
+    if (!agent.isActive || String(agent.credentialSecret || '').startsWith('REVOKED:')) {
+      return { success: false, status: 403, error: 'Cannot run diagnostics on a revoked device' };
+    }
+
+    const commandId = crypto.randomUUID();
+    const payload = {
+      action: cleanAction,
+      requestedBy: String(requestedBy || 'local-owner').slice(0, 64),
+      requestedAt: new Date().toISOString(),
+      deliveredAt: null,
+      completedAt: null,
+      report: null,
+      error: null
+    };
+
+    const created = await prisma.agentCommand.create({
+      data: {
+        id: commandId,
+        agentId: cleanId,
+        command: JSON.stringify(payload),
+        status: 'PENDING'
+      }
+    });
+
+    return {
+      success: true,
+      status: 200,
+      commandId: created.id,
+      deviceId: cleanId,
+      action: cleanAction,
+      jobStatus: created.status,
+      createdAt: created.createdAt ? new Date(created.createdAt).toISOString() : payload.requestedAt
+    };
+  }
+
+  /**
+   * Accept and persist a structured diagnostic report from an authenticated device.
+   * Enforces device ownership (command.agentId === authenticated deviceId).
+   */
+  async submitDiagnosticResult({ deviceId, deviceToken, commandId, status = 'COMPLETED', report = null } = {}) {
+    const cleanId = typeof deviceId === 'string' ? deviceId.trim() : '';
+    const cleanToken = typeof deviceToken === 'string' ? deviceToken.trim() : '';
+    if (!cleanId || !cleanToken) {
+      return { ok: false, status: 401, error: 'Device credentials required' };
+    }
+
+    const prisma = this.getPrisma();
+    if (!prisma) {
+      return { ok: false, status: 500, error: 'Local database unavailable' };
+    }
+
+    const agent = await prisma.agent.findUnique({ where: { id: cleanId } });
+    if (!agent || !agent.isActive || !this.verifyTokenHash(cleanToken, agent.credentialSecret)) {
+      return { ok: false, status: 401, error: 'Unauthorized or revoked device' };
+    }
+
+    const cleanCmdId = typeof commandId === 'string' ? commandId.trim() : '';
+    if (!cleanCmdId) {
+      return { ok: false, status: 400, error: 'commandId is required' };
+    }
+
+    const cmdRecord = await prisma.agentCommand.findUnique({ where: { id: cleanCmdId } });
+    if (!cmdRecord) {
+      return { ok: false, status: 404, error: 'Diagnostic command not found' };
+    }
+    if (cmdRecord.agentId !== cleanId) {
+      return { ok: false, status: 403, error: 'Forbidden: Command does not belong to authenticated device' };
+    }
+
+    const parsedCmd = safeJsonParse(cmdRecord.command);
+    if (!ALLOWED_DIAGNOSTIC_ACTIONS.has(parsedCmd.action)) {
+      return { ok: false, status: 400, error: 'Command action is not allowlisted' };
+    }
+
+    const finalStatus = status === 'FAILED' ? 'FAILED' : 'COMPLETED';
+    const serializedReport = report ? JSON.stringify(report) : '';
+    if (Buffer.byteLength(serializedReport, 'utf8') > MAX_BODY_BYTES) {
+      return { ok: false, status: 413, error: 'Diagnostic report exceeds 64 KB limit' };
+    }
+
+    parsedCmd.completedAt = new Date().toISOString();
+    parsedCmd.report = finalStatus === 'COMPLETED' ? report : null;
+    parsedCmd.error = finalStatus === 'FAILED' ? String(report?.error || 'Remote collection failed').slice(0, 240) : null;
+
+    await prisma.agentCommand.update({
+      where: { id: cleanCmdId },
+      data: {
+        status: finalStatus,
+        command: JSON.stringify(parsedCmd)
+      }
+    });
+
+    return {
+      ok: true,
+      status: 200,
+      commandId: cleanCmdId,
+      jobStatus: finalStatus
+    };
+  }
+
+  /**
+   * Return recent allowlisted diagnostic job history and latest completed report for a device.
+   */
+  async getDeviceDiagnostics(deviceId) {
+    const cleanId = typeof deviceId === 'string' ? deviceId.trim() : '';
+    if (!cleanId) {
+      return { deviceId: '', latestReport: null, latestJobStatus: null, history: [] };
+    }
+
+    const prisma = this.getPrisma();
+    if (!prisma || !prisma.agentCommand) {
+      return { deviceId: cleanId, latestReport: null, latestJobStatus: null, history: [] };
+    }
+
+    const rows = await prisma.agentCommand.findMany({
+      where: { agentId: cleanId },
+      orderBy: { createdAt: 'desc' },
+      take: 20
+    });
+
+    const history = [];
+    let latestReport = null;
+
+    for (const row of rows) {
+      const parsed = safeJsonParse(row.command);
+      if (!ALLOWED_DIAGNOSTIC_ACTIONS.has(parsed.action)) continue;
+
+      if (!latestReport && row.status === 'COMPLETED' && parsed.report) {
+        latestReport = {
+          commandId: row.id,
+          completedAt: parsed.completedAt || null,
+          report: parsed.report
+        };
+      }
+
+      history.push({
+        id: row.id,
+        action: parsed.action,
+        status: row.status,
+        requestedBy: parsed.requestedBy || 'local-owner',
+        requestedAt: parsed.requestedAt || (row.createdAt ? new Date(row.createdAt).toISOString() : null),
+        deliveredAt: parsed.deliveredAt || null,
+        completedAt: parsed.completedAt || null,
+        error: parsed.error || null
+      });
+    }
+
+    return {
+      deviceId: cleanId,
+      latestJobStatus: history.length > 0 ? history[0].status : null,
+      latestReport,
+      history
     };
   }
 
@@ -329,14 +543,16 @@ class FleetManager {
 
   readJsonBody(req) {
     return new Promise((resolve, reject) => {
+      const HARD_DESTROY_BYTES = MAX_BODY_BYTES * 8;
       let body = '';
       let byteLength = 0;
+      let tooLarge = Number(req.headers['content-length']) > MAX_BODY_BYTES;
       let settled = false;
 
       req.on('data', (chunk) => {
         if (settled) return;
         byteLength += Buffer.byteLength(chunk);
-        if (byteLength > MAX_BODY_BYTES) {
+        if (byteLength > HARD_DESTROY_BYTES) {
           settled = true;
           const err = new Error('Payload too large (limit 64 KB)');
           err.statusCode = 413;
@@ -344,12 +560,25 @@ class FleetManager {
           reject(err);
           return;
         }
-        body += chunk.toString('utf8');
+        if (byteLength > MAX_BODY_BYTES) {
+          tooLarge = true;
+          body = '';
+          return;
+        }
+        if (!tooLarge) {
+          body += chunk.toString('utf8');
+        }
       });
 
       req.on('end', () => {
         if (settled) return;
         settled = true;
+        if (tooLarge) {
+          const err = new Error('Payload too large (limit 64 KB)');
+          err.statusCode = 413;
+          reject(err);
+          return;
+        }
         try {
           resolve(body ? JSON.parse(body) : {});
         } catch (_) {
@@ -403,6 +632,31 @@ class FleetManager {
         const status = err.statusCode || 500;
         res.writeHead(status, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: err.message || 'Heartbeat error' }));
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/fleet/diagnostics-result') {
+      try {
+        const payload = await this.readJsonBody(req);
+        const authHeader = req.headers['authorization'];
+        const bearer = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+          ? authHeader.slice(7).trim()
+          : '';
+        const deviceToken = payload.deviceToken || bearer;
+        const result = await this.submitDiagnosticResult({
+          deviceId: payload.deviceId,
+          deviceToken,
+          commandId: payload.commandId,
+          status: payload.status,
+          report: payload.report
+        });
+        res.writeHead(result.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        const status = err.statusCode || 500;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: err.message || 'Diagnostic submission error' }));
       }
       return;
     }
@@ -511,7 +765,7 @@ class FleetManager {
         offline: devices.filter((d) => d.status === 'OFFLINE').length,
         revoked: devices.filter((d) => d.status === 'REVOKED').length
       };
-    } catch (_) {}
+    } catch (_) { }
 
     return {
       running: this.isListening,
@@ -525,4 +779,4 @@ class FleetManager {
 
 const fleetManager = new FleetManager();
 
-module.exports = { FleetManager, fleetManager };
+module.exports = { FleetManager, fleetManager, ALLOWED_DIAGNOSTIC_ACTIONS };

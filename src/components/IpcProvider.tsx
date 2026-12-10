@@ -61,6 +61,8 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/fleet/devices" && method === "GET") data = await cy.listFleetDevices();
             else if (url === "/api/fleet/enrollment-code" && method === "POST") data = await cy.generateEnrollmentCode(body);
             else if (url === "/api/fleet/revoke" && method === "POST") data = await cy.revokeFleetDevice(body?.deviceId);
+            else if (url === "/api/fleet/diagnostics/request" && method === "POST") data = await cy.requestRemoteDiagnostics(body);
+            else if (url === "/api/fleet/diagnostics/get" && method === "POST") data = await cy.getDeviceDiagnostics(body);
             else if (url.startsWith("/api/virustotal")) {
                 data = await cy.analyzeFile(url);
             }

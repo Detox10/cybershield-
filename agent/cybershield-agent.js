@@ -164,6 +164,77 @@ async function collectTelemetry() {
   };
 }
 
+/**
+ * Collect read-only structured system diagnostics strictly via Node.js built-ins.
+ * Zero child_process / shell execution.
+ */
+function collectSystemDiagnostics() {
+  const cpus = os.cpus();
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const usedMem = Math.max(0, totalMem - freeMem);
+
+  let disk = null;
+  try {
+    if (typeof fs.statfsSync === 'function') {
+      const targetRoot = process.platform === 'win32'
+        ? `${process.env.SystemDrive || 'C:'}\\`
+        : '/';
+      const st = fs.statfsSync(targetRoot);
+      if (st && st.blocks > 0) {
+        const totalBytes = st.bsize * st.blocks;
+        const freeBytes = st.bsize * st.bfree;
+        const usedBytes = Math.max(0, totalBytes - freeBytes);
+        disk = {
+          root: targetRoot,
+          totalBytes,
+          freeBytes,
+          usedPercent: Math.round((usedBytes / totalBytes) * 1000) / 10
+        };
+      }
+    }
+  } catch (_) {}
+
+  const interfaces = [];
+  const rawIfaces = os.networkInterfaces();
+  for (const [name, entries] of Object.entries(rawIfaces)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (entry.internal) continue;
+      interfaces.push({
+        name,
+        family: entry.family,
+        address: entry.address,
+        netmask: entry.netmask || null
+      });
+    }
+  }
+
+  return {
+    collectedAt: new Date().toISOString(),
+    agentVersion: AGENT_VERSION,
+    hostname: os.hostname(),
+    platform: os.platform(),
+    release: os.release(),
+    osVersion: typeof os.version === 'function' ? os.version() : os.type(),
+    arch: os.arch(),
+    uptimeSeconds: Math.floor(os.uptime()),
+    loadavg: os.loadavg(),
+    cpu: {
+      model: cpus[0]?.model || 'Unknown CPU',
+      cores: cpus.length,
+      speedMhz: cpus[0]?.speed || 0
+    },
+    memory: {
+      totalBytes: totalMem,
+      freeBytes: freeMem,
+      usedPercent: totalMem > 0 ? Math.round((usedMem / totalMem) * 1000) / 10 : 0
+    },
+    disk,
+    networkInterfaces: interfaces.slice(0, 16)
+  };
+}
+
 function saveCredentials(configPath, creds) {
   const dir = path.dirname(configPath);
   if (!fs.existsSync(dir)) {
@@ -281,6 +352,43 @@ async function handleRun(flags) {
         console.log(
           `[+] Heartbeat OK (CPU: ${telemetry.cpuLoadPercent}%, RAM: ${telemetry.memUsagePercent}%, Disk: ${telemetry.diskUsagePercent ?? 'N/A'}%)`
         );
+
+        const commands = Array.isArray(res.body.commands) ? res.body.commands : [];
+        for (const cmd of commands) {
+          if (!cmd || !cmd.id) continue;
+          if (cmd.action === 'COLLECT_SYSTEM_DIAGNOSTICS') {
+            const report = collectSystemDiagnostics();
+            const submitRes = await postJson(
+              creds.serverUrl,
+              '/api/fleet/diagnostics-result',
+              {
+                deviceId: creds.deviceId,
+                commandId: cmd.id,
+                status: 'COMPLETED',
+                report
+              },
+              { Authorization: `Bearer ${creds.deviceToken}` }
+            );
+            if (submitRes.status === 200 && submitRes.body?.ok) {
+              console.log(`[+] Diagnostic report submitted for command ${cmd.id}`);
+            } else {
+              console.warn(`[!] Diagnostic report submission failed (HTTP ${submitRes.status})`);
+            }
+          } else {
+            console.warn(`[!] Ignoring disallowed remote command action: ${cmd.action}`);
+            await postJson(
+              creds.serverUrl,
+              '/api/fleet/diagnostics-result',
+              {
+                deviceId: creds.deviceId,
+                commandId: cmd.id,
+                status: 'FAILED',
+                report: { error: 'Action rejected: not in agent diagnostic allowlist' }
+              },
+              { Authorization: `Bearer ${creds.deviceToken}` }
+            ).catch(() => {});
+          }
+        }
       } else {
         console.warn(`[!] Heartbeat warning (HTTP ${res.status}): ${res.body?.error || 'Unexpected response'}`);
         currentBackoffMs = Math.min(MAX_BACKOFF_MS, currentBackoffMs * 2);

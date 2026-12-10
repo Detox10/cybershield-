@@ -31,4 +31,6 @@ contextBridge.exposeInMainWorld('cybershield', {
   listFleetDevices: () => ipcRenderer.invoke('fleet:listDevices'),
   generateEnrollmentCode: (payload) => ipcRenderer.invoke('fleet:generateEnrollmentCode', payload),
   revokeFleetDevice: (deviceId) => ipcRenderer.invoke('fleet:revokeDevice', deviceId),
+  requestRemoteDiagnostics: (payload) => ipcRenderer.invoke('fleet:requestDiagnostics', payload),
+  getDeviceDiagnostics: (payload) => ipcRenderer.invoke('fleet:getDeviceDiagnostics', payload),
 });

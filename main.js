@@ -336,6 +336,21 @@ function setupIpc() {
     return await fleetManager.revokeDevice(deviceId);
   });
 
+  ipcMain.handle('fleet:requestDiagnostics', async (event, payload) => {
+    validateSender(event);
+    return await fleetManager.requestRemoteDiagnostics({
+      deviceId: payload?.deviceId || payload,
+      action: payload?.action || 'COLLECT_SYSTEM_DIAGNOSTICS',
+      requestedBy: 'local-owner'
+    });
+  });
+
+  ipcMain.handle('fleet:getDeviceDiagnostics', async (event, payload) => {
+    validateSender(event);
+    const deviceId = typeof payload === 'string' ? payload : payload?.deviceId;
+    return await fleetManager.getDeviceDiagnostics(deviceId);
+  });
+
   ipcMain.handle('vt:analyze', async (event, hash) => {
     validateSender(event);
     // Optional integration, skip for local-only functionality.

@@ -17,9 +17,19 @@ import {
   Trash2,
   X,
   AlertTriangle,
+  Activity,
+  Server,
+  Network,
+  Play,
+  Loader2,
 } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
-import { EnrollmentCodePayload, FleetDevice, FleetListenerStatus } from "./types";
+import {
+  DeviceDiagnosticsPayload,
+  EnrollmentCodePayload,
+  FleetDevice,
+  FleetListenerStatus,
+} from "./types";
 
 export const DevicesView: React.FC = () => {
   const {
@@ -52,6 +62,13 @@ export const DevicesView: React.FC = () => {
   // Revoke confirmation state
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+
+  // Remote Diagnostics Drawer state
+  const [diagDevice, setDiagDevice] = useState<FleetDevice | null>(null);
+  const [diagData, setDiagData] = useState<DeviceDiagnosticsPayload | null>(null);
+  const [isLoadingDiag, setIsLoadingDiag] = useState<boolean>(false);
+  const [isRequestingDiag, setIsRequestingDiag] = useState<boolean>(false);
+  const [diagError, setDiagError] = useState<string | null>(null);
 
   const loadFleetData = useCallback(async () => {
     try {
@@ -218,6 +235,93 @@ export const DevicesView: React.FC = () => {
     const s = secs % 60;
     return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   };
+
+  const formatBytes = (bytes?: number | null) => {
+    if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "—";
+    const gb = bytes / (1024 * 1024 * 1024);
+    return gb >= 1 ? `${gb.toFixed(1)} GB` : `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
+  };
+
+  const loadDeviceDiagnostics = useCallback(async (deviceId: string, silent = false) => {
+    if (!silent) setIsLoadingDiag(true);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      let res: any = null;
+      if (cy?.getDeviceDiagnostics) {
+        res = await cy.getDeviceDiagnostics({ deviceId });
+      } else {
+        const httpRes = await fetch("/api/fleet/diagnostics/get", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deviceId }),
+        });
+        res = await httpRes.json();
+      }
+      if (res?.error) {
+        setDiagError(res.error);
+      } else {
+        setDiagData(res);
+      }
+    } catch (err: any) {
+      setDiagError(String(err?.message || err));
+    } finally {
+      if (!silent) setIsLoadingDiag(false);
+    }
+  }, []);
+
+  const handleOpenDiagnostics = (device: FleetDevice) => {
+    setDiagDevice(device);
+    setDiagData(null);
+    setDiagError(null);
+    loadDeviceDiagnostics(device.id);
+  };
+
+  const handleRequestDiagnostic = async () => {
+    if (!diagDevice || isRequestingDiag) return;
+    setIsRequestingDiag(true);
+    setDiagError(null);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      let res: any = null;
+      if (cy?.requestRemoteDiagnostics) {
+        res = await cy.requestRemoteDiagnostics({
+          deviceId: diagDevice.id,
+          action: "COLLECT_SYSTEM_DIAGNOSTICS",
+        });
+      } else {
+        const httpRes = await fetch("/api/fleet/diagnostics/request", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            deviceId: diagDevice.id,
+            action: "COLLECT_SYSTEM_DIAGNOSTICS",
+          }),
+        });
+        res = await httpRes.json();
+      }
+      if (res && res.success === false && res.error) {
+        setDiagError(res.error);
+      } else {
+        await loadDeviceDiagnostics(diagDevice.id, true);
+      }
+    } catch (err: any) {
+      setDiagError(String(err?.message || err));
+    } finally {
+      setIsRequestingDiag(false);
+    }
+  };
+
+  // Gentle 3s polling ONLY while Diagnostics Drawer is open and job is PENDING or DELIVERED
+  useEffect(() => {
+    const jobStatus = diagData?.latestJobStatus;
+    if (!diagDevice || (jobStatus !== "PENDING" && jobStatus !== "DELIVERED")) {
+      return;
+    }
+    const timer = setInterval(() => {
+      loadDeviceDiagnostics(diagDevice.id, true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [diagDevice, diagData?.latestJobStatus, loadDeviceDiagnostics]);
 
   const primaryLanIp = fleetStatus?.hostAddresses?.[0] || "127.0.0.1";
   const activeModalIp = selectedHostIp || enrollmentData?.hostAddresses?.[0] || primaryLanIp;
@@ -492,14 +596,24 @@ export const DevicesView: React.FC = () => {
                             </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmRevokeId(dev.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-[11px] font-medium cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Revoke</span>
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenDiagnostics(dev)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#5B5CE6]/30 text-[#5B5CE6] hover:bg-[#5B5CE6]/10 text-[11px] font-medium cursor-pointer"
+                            >
+                              <Activity className="w-3 h-3" />
+                              <span>Diagnose</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRevokeId(dev.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-[11px] font-medium cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Revoke</span>
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -676,6 +790,285 @@ export const DevicesView: React.FC = () => {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Remote Device Diagnostics Drawer / Modal */}
+      {diagDevice && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-end bg-slate-900/40 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Remote Device Diagnostics"
+        >
+          <div
+            className="w-full max-w-xl h-full overflow-y-auto p-6 border-l shadow-2xl space-y-5"
+            style={{ backgroundColor: "var(--cs-bg-card)", borderColor: "var(--cs-border)" }}
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 border-b pb-4" style={{ borderColor: "var(--cs-border)" }}>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-[#5B5CE6] shrink-0" />
+                  <h3 className="text-base font-semibold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                    {diagDevice.hostname}
+                  </h3>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                      diagDevice.status === "ONLINE"
+                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        : "bg-slate-500/10 text-slate-500"
+                    }`}
+                  >
+                    {diagDevice.status}
+                  </span>
+                </div>
+                <p className="text-xs mt-1 truncate" style={{ color: "var(--cs-text-secondary)" }}>
+                  {diagDevice.osBuild} {diagDevice.arch ? `(${diagDevice.arch})` : ""} · Allowlisted Read-Only Inspector
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiagDevice(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-500/10 cursor-pointer"
+                aria-label="Close Diagnostics Drawer"
+              >
+                <X className="w-4 h-4" style={{ color: "var(--cs-text-secondary)" }} />
+              </button>
+            </div>
+
+            {/* Trigger & Job Status Bar */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border"
+              style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}
+            >
+              <div className="flex items-center gap-2 text-xs">
+                <span style={{ color: "var(--cs-text-secondary)" }}>Latest Job:</span>
+                {diagData?.latestJobStatus ? (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                      diagData.latestJobStatus === "COMPLETED"
+                        ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        : diagData.latestJobStatus === "FAILED"
+                        ? "bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                        : "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                    }`}
+                  >
+                    {diagData.latestJobStatus}
+                  </span>
+                ) : (
+                  <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                    None run yet
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleRequestDiagnostic}
+                disabled={isRequestingDiag || diagDevice.status === "REVOKED"}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#5B5CE6] hover:bg-[#4F50D6] disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+              >
+                {isRequestingDiag ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                <span>{isRequestingDiag ? "Queuing..." : "Run Remote Diagnostic"}</span>
+              </button>
+            </div>
+
+            {/* Offline queued banner */}
+            {diagDevice.status === "OFFLINE" &&
+              (diagData?.latestJobStatus === "PENDING" || diagData?.latestJobStatus === "DELIVERED") && (
+                <div className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-500/30 bg-amber-500/5 text-xs text-amber-700 dark:text-amber-300">
+                  <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Queued — waiting for next device heartbeat. The companion agent will execute{" "}
+                    <code className="font-mono">COLLECT_SYSTEM_DIAGNOSTICS</code> automatically when it reconnects.
+                  </span>
+                </div>
+              )}
+
+            {diagError && (
+              <div className="flex items-start gap-2 p-3 rounded-xl border border-rose-500/30 bg-rose-500/5 text-xs text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{diagError}</span>
+              </div>
+            )}
+
+            {/* Latest Completed Diagnostic Breakdown */}
+            {isLoadingDiag && !diagData ? (
+              <div className="py-8 flex items-center justify-center gap-2 text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+                <Loader2 className="w-4 h-4 animate-spin text-[#5B5CE6]" />
+                <span>Loading diagnostic history...</span>
+              </div>
+            ) : diagData?.latestReport?.report ? (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                    Latest Verified System Report
+                  </span>
+                  <span style={{ color: "var(--cs-text-muted)" }}>
+                    Collected{" "}
+                    {diagData.latestReport.report.collectedAt
+                      ? new Date(diagData.latestReport.report.collectedAt).toLocaleString()
+                      : "—"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* OS & Uptime */}
+                  <div className="p-3.5 rounded-xl border space-y-1.5" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--cs-text-muted)" }}>
+                      <Server className="w-3.5 h-3.5 text-[#5B5CE6]" />
+                      <span>OS & Uptime</span>
+                    </div>
+                    <div className="text-xs font-semibold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                      {diagData.latestReport.report.platform} {diagData.latestReport.report.release} ({diagData.latestReport.report.arch})
+                    </div>
+                    <div className="text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                      Uptime: {Math.floor((diagData.latestReport.report.uptimeSeconds || 0) / 3600)}h{" "}
+                      {Math.floor(((diagData.latestReport.report.uptimeSeconds || 0) % 3600) / 60)}m · Agent v
+                      {diagData.latestReport.report.agentVersion || "2.0.0"}
+                    </div>
+                  </div>
+
+                  {/* CPU */}
+                  <div className="p-3.5 rounded-xl border space-y-1.5" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--cs-text-muted)" }}>
+                      <Cpu className="w-3.5 h-3.5 text-[#5B5CE6]" />
+                      <span>Processor</span>
+                    </div>
+                    <div className="text-xs font-semibold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                      {diagData.latestReport.report.cpu?.model || "Unknown CPU"}
+                    </div>
+                    <div className="text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                      {diagData.latestReport.report.cpu?.cores ?? "—"} cores ·{" "}
+                      {diagData.latestReport.report.cpu?.speedMhz ?? "—"} MHz
+                    </div>
+                  </div>
+
+                  {/* Memory */}
+                  <div className="p-3.5 rounded-xl border space-y-1.5" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--cs-text-muted)" }}>
+                      <Activity className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Memory</span>
+                    </div>
+                    <div className="text-xs font-semibold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
+                      {diagData.latestReport.report.memory?.usedPercent?.toFixed(1) ?? "—"}% used
+                    </div>
+                    <div className="text-[11px] tabular-nums" style={{ color: "var(--cs-text-secondary)" }}>
+                      Free {formatBytes(diagData.latestReport.report.memory?.freeBytes)} / Total{" "}
+                      {formatBytes(diagData.latestReport.report.memory?.totalBytes)}
+                    </div>
+                  </div>
+
+                  {/* Disk */}
+                  <div className="p-3.5 rounded-xl border space-y-1.5" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--cs-text-muted)" }}>
+                      <HardDrive className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Storage ({diagData.latestReport.report.disk?.root || "Root"})</span>
+                    </div>
+                    <div className="text-xs font-semibold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
+                      {diagData.latestReport.report.disk
+                        ? `${diagData.latestReport.report.disk.usedPercent.toFixed(1)}% used`
+                        : "Unavailable"}
+                    </div>
+                    <div className="text-[11px] tabular-nums" style={{ color: "var(--cs-text-secondary)" }}>
+                      {diagData.latestReport.report.disk
+                        ? `Free ${formatBytes(diagData.latestReport.report.disk.freeBytes)} / ${formatBytes(
+                            diagData.latestReport.report.disk.totalBytes
+                          )}`
+                        : "Disk statfs unavailable on host"}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Network Interfaces */}
+                <div className="p-3.5 rounded-xl border space-y-2" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--cs-text-muted)" }}>
+                    <Network className="w-3.5 h-3.5 text-[#5B5CE6]" />
+                    <span>Non-Internal Network Interfaces</span>
+                  </div>
+                  {diagData.latestReport.report.networkInterfaces &&
+                  diagData.latestReport.report.networkInterfaces.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {diagData.latestReport.report.networkInterfaces.map((nic, idx) => (
+                        <div
+                          key={`${nic.name}-${nic.address}-${idx}`}
+                          className="flex items-center justify-between text-[11px] font-mono"
+                          style={{ color: "var(--cs-text-secondary)" }}
+                        >
+                          <span>
+                            {nic.name} ({nic.family})
+                          </span>
+                          <span style={{ color: "var(--cs-text-primary)" }}>{nic.address}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                      No non-internal interfaces reported.
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div
+                className="p-5 rounded-xl border text-center space-y-2"
+                style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}
+              >
+                <Activity className="w-6 h-6 mx-auto" style={{ color: "var(--cs-text-muted)" }} />
+                <div className="text-xs font-medium" style={{ color: "var(--cs-text-primary)" }}>
+                  No Diagnostic Reports Yet
+                </div>
+                <p className="text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                  Click &quot;Run Remote Diagnostic&quot; above to queue a safe, allowlisted{" "}
+                  <code className="font-mono">COLLECT_SYSTEM_DIAGNOSTICS</code> inspection for this device.
+                </p>
+              </div>
+            )}
+
+            {/* Auditable Run History */}
+            <div className="space-y-2 pt-2 border-t" style={{ borderColor: "var(--cs-border)" }}>
+              <h4 className="text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                Auditable Diagnostic Run History
+              </h4>
+              {diagData?.history && diagData.history.length > 0 ? (
+                <div className="space-y-2">
+                  {diagData.history.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs"
+                      style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono text-[11px] font-medium truncate" style={{ color: "var(--cs-text-primary)" }}>
+                          {item.action}
+                        </div>
+                        <div className="text-[10px] truncate" style={{ color: "var(--cs-text-muted)" }}>
+                          ID: {item.id.slice(0, 8)}... ·{" "}
+                          {item.requestedAt ? new Date(item.requestedAt).toLocaleString() : "—"}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 ${
+                          item.status === "COMPLETED"
+                            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                            : item.status === "FAILED"
+                            ? "bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                            : "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                        }`}
+                      >
+                        {item.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                  No diagnostic jobs recorded for this device.
+                </p>
+              )}
+            </div>
           </div>
         </div>
       )}

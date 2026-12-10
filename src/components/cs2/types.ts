@@ -169,3 +169,59 @@ export interface EnrollmentCodePayload {
   hostAddresses: string[];
   listenerRunning: boolean;
 }
+
+export interface RemoteDiagnosticReport {
+  collectedAt: string;
+  agentVersion?: string;
+  hostname: string;
+  platform: string;
+  release: string;
+  osVersion?: string;
+  arch: string;
+  uptimeSeconds: number;
+  loadavg?: number[];
+  cpu: {
+    model: string;
+    cores: number;
+    speedMhz: number;
+  };
+  memory: {
+    totalBytes: number;
+    freeBytes: number;
+    usedPercent: number;
+  };
+  disk?: {
+    root: string;
+    totalBytes: number;
+    freeBytes: number;
+    usedPercent: number;
+  } | null;
+  networkInterfaces?: Array<{
+    name: string;
+    family: string;
+    address: string;
+    netmask?: string | null;
+  }>;
+}
+
+export interface RemoteDiagnosticHistoryItem {
+  id: string;
+  action: string;
+  status: "PENDING" | "DELIVERED" | "COMPLETED" | "FAILED";
+  requestedBy: string;
+  requestedAt: string | null;
+  deliveredAt: string | null;
+  completedAt: string | null;
+  error: string | null;
+}
+
+export interface DeviceDiagnosticsPayload {
+  deviceId: string;
+  latestJobStatus: "PENDING" | "DELIVERED" | "COMPLETED" | "FAILED" | null;
+  latestReport: {
+    commandId: string;
+    completedAt: string | null;
+    report: RemoteDiagnosticReport;
+  } | null;
+  history: RemoteDiagnosticHistoryItem[];
+}
