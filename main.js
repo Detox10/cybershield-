@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session, shell, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session, shell, screen, powerMonitor } = require('electron');
 const tls = require('tls');
 const { execFile } = require('child_process');
 
@@ -1105,7 +1105,23 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('compute:submitJob', async (event, payload) => {
     validateSender(event);
-    return computePoolManager.submitJob(payload || {});
+    const req = payload || {};
+    if (req.workloadType === 'FILE_HASH_MANIFEST' && Array.isArray(req.items) && req.items[0]?.directoryPath) {
+      const targetDir = path.resolve(String(req.items[0].directoryPath));
+      try {
+        const userDataDir = path.resolve(app.getPath('userData')).toLowerCase();
+        if (targetDir.toLowerCase() === userDataDir || targetDir.toLowerCase().startsWith(userDataDir + path.sep)) {
+          return { ok: false, status: 403, error: 'Refusing to generate manifest inside internal CyberShield userData directory' };
+        }
+      } catch (_) {}
+    }
+    return computePoolManager.submitJob(req);
+  });
+
+  ipcMain.handle('compute:retryJob', async (event, payload) => {
+    validateSender(event);
+    const jobId = typeof payload === 'string' ? payload : payload?.jobId;
+    return computePoolManager.retryJob(jobId);
   });
 
   ipcMain.handle('compute:cancelJob', async (event, payload) => {
@@ -1344,6 +1360,17 @@ app.whenReady().then(async () => {
   }
   resourceGovernor.setElectronApp(app);
   try {
+    computePoolManager.setPowerProvider({
+      isOnBatteryPower: () => powerMonitor.isOnBatteryPower(),
+      getSystemIdleTime: () => powerMonitor.getSystemIdleTime(),
+    });
+    powerMonitor.on('on-battery', () => computePoolManager.onPowerStateChanged());
+    powerMonitor.on('on-ac', () => computePoolManager.onPowerStateChanged());
+    computePoolManager.startGateMonitor(3000);
+  } catch (err) {
+    console.warn('Could not bind Electron powerMonitor to ComputePoolManager:', err.message);
+  }
+  try {
     extensionBridge.start();
   } catch (err) {
     console.warn("Could not start extension bridge:", err.message);
@@ -1442,6 +1469,7 @@ app.on('window-all-closed', function () {
   try {
     extensionBridge.stop();
     fleetManager.stopListener();
+    computePoolManager.stopGateMonitor();
     computePoolManager.emergencyStop();
   } catch (_) {}
   if (process.platform !== 'darwin') app.quit();
@@ -1451,6 +1479,7 @@ app.on('will-quit', function () {
   try {
     extensionBridge.stop();
     fleetManager.stopListener();
+    computePoolManager.stopGateMonitor();
     computePoolManager.emergencyStop();
   } catch (_) {}
 });

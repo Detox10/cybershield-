@@ -108,6 +108,7 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/compute/state" && method === "GET") data = await cy.getComputeState();
             else if (url === "/api/compute/policy" && method === "POST") data = await cy.setComputePolicy(body);
             else if (url === "/api/compute/submit" && method === "POST") data = await cy.submitComputeJob(body);
+            else if (url === "/api/compute/retry" && method === "POST") data = await cy.retryComputeJob(body);
             else if (url === "/api/compute/cancel" && method === "POST") data = await cy.cancelComputeJob(body);
             else if (url === "/api/compute/emergency-stop" && method === "POST") data = await cy.emergencyStopCompute();
             else if (url.startsWith("/api/virustotal")) {

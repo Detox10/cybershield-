@@ -111,7 +111,8 @@ async function runTests() {
     assert.equal(goodJob.ok, true);
     await cp.waitForJob(goodJob.jobId);
     const state = cp.getState();
-    assert.equal(state.creditsTotal, 12);
+    assert.ok(state.creditsTotal > 0);
+    assert.ok(state.creditsLedger[0].cpuSeconds > 0);
     console.log('✓ Test 5 Passed: 9-digit PIN pairing, Compute abuse blocker, and Credits Ledger verified');
 
     console.log('\nALL 5 EXTENDED SECURITY & CO-WORKING TESTS PASSED');

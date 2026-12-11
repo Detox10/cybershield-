@@ -256,7 +256,11 @@ export interface SupportAuditEntry {
   timestamp: string;
 }
 
-export type ComputeWorkloadType = "SHA256_BATCH_VERIFY" | "ENTROPY_INDICATOR_SCAN";
+export type ComputeWorkloadType =
+  | "SHA256_BATCH_VERIFY"
+  | "ENTROPY_INDICATOR_SCAN"
+  | "FILE_HASH_MANIFEST"
+  | "LOG_PATTERN_SCAN";
 export type ComputeJobStatus = "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELLED" | "TIMED_OUT" | "FAILED";
 export type ComputePoolStatus = "DISABLED" | "PAUSED" | "THROTTLED" | "COMPUTING" | "READY";
 
@@ -267,8 +271,13 @@ export interface ComputePolicy {
   maxConcurrentJobs: number;
   acPowerOnly: boolean;
   idleOnly?: boolean;
+  idleThresholdSeconds?: number;
   maxRamMb?: number;
   bandwidthCapMbps?: number;
+  scheduleEnabled?: boolean;
+  allowedDays?: number[];
+  startHour?: number;
+  endHour?: number;
   poolScope?: "PRIVATE" | "TEAM" | "PUBLIC";
   maxJobTimeoutMs: number;
 }
@@ -277,6 +286,11 @@ export interface ComputeCapabilities {
   cpuModel: string;
   logicalCores: number;
   allowedWorkerThreads: number;
+  onBattery?: boolean;
+  systemIdleSeconds?: number;
+  withinSchedule?: boolean;
+  hostCpuPercent?: number;
+  hostMemPercent?: number;
   gpu: {
     available: boolean;
     label: string;
@@ -295,28 +309,47 @@ export interface ComputeJobRecord {
   startedAt: string | null;
   completedAt: string | null;
   durationMs: number | null;
+  cpuSeconds?: number | null;
   batchDigest: string | null;
   digestVerified: boolean;
+  canRetry?: boolean;
   result: any;
   error: string | null;
 }
 
 export interface ComputePoolStatePayload {
   poolStatus: ComputePoolStatus;
+  pauseReason?: string | null;
   policy: ComputePolicy;
   governorThrottled: boolean;
   governorMode: string;
+  bandwidthStats?: {
+    capMbps: number;
+    totalBytesTransferred: number;
+    lastThrottleDelayMs: number;
+  };
   capabilities: ComputeCapabilities;
   workers: Array<{ jobId: string; threadId: number | null; status: string }>;
   jobs: ComputeJobRecord[];
   creditsTotal?: number;
+  totalCpuSeconds?: number;
   creditsLedger?: Array<{
     id: string;
     jobId: string;
     owner: string;
     workloadType: string;
     creditsEarned: number;
+    cpuSeconds?: number;
+    threadWeight?: number;
     poolScope: string;
+    timestamp: string;
+  }>;
+  rejectedReasons?: Array<{
+    id: string;
+    workloadType: string;
+    reasonCode: string;
+    message: string;
+    details?: any;
     timestamp: string;
   }>;
   stats: {

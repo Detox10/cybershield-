@@ -89,6 +89,7 @@ contextBridge.exposeInMainWorld('cybershield', {
   getComputeState: () => ipcRenderer.invoke('compute:getState'),
   setComputePolicy: (payload) => ipcRenderer.invoke('compute:setPolicy', payload),
   submitComputeJob: (payload) => ipcRenderer.invoke('compute:submitJob', payload),
+  retryComputeJob: (payload) => ipcRenderer.invoke('compute:retryJob', payload),
   cancelComputeJob: (payload) => ipcRenderer.invoke('compute:cancelJob', payload),
   emergencyStopCompute: () => ipcRenderer.invoke('compute:emergencyStop'),
 });

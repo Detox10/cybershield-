@@ -1,10 +1,69 @@
 const { parentPort, workerData } = require('worker_threads');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 
-const ALLOWED_WORKLOADS = new Set(['SHA256_BATCH_VERIFY', 'ENTROPY_INDICATOR_SCAN']);
+const ALLOWED_WORKLOADS = new Set([
+  'SHA256_BATCH_VERIFY',
+  'ENTROPY_INDICATOR_SCAN',
+  'FILE_HASH_MANIFEST',
+  'LOG_PATTERN_SCAN',
+]);
+
+const MAX_MANIFEST_FILES = 250;
+const MAX_MANIFEST_TOTAL_BYTES = 500 * 1024 * 1024;
+const MAX_LOG_LINES = 500;
+const MAX_LOG_LINE_CHARS = 2048;
+
+// Fixed ReDoS-safe compiled indicator patterns (user-supplied regexes are never accepted)
+const LOG_SECURITY_RULES = Object.freeze([
+  {
+    id: 'AUTH_FAIL_SPIKE',
+    severity: 'HIGH',
+    pattern: /\b(failed password|authentication failure|invalid user|logon failure|event\s*id\s*:?\s*4625|unauthorized access)\b/i,
+  },
+  {
+    id: 'ENCODED_POWERSHELL',
+    severity: 'CRITICAL',
+    pattern: /\b(powershell(?:\.exe)?\b[^\r\n]{0,160}\s-(?:enc|encodedcommand|e)\s+[A-Za-z0-9+/=]{12,}|-nop\s+-w\s+hidden)\b/i,
+  },
+  {
+    id: 'SUSPICIOUS_SCRIPT_EXEC',
+    severity: 'HIGH',
+    pattern: /\b(certutil(?:\.exe)?\b[^\r\n]{0,100}-urlcache|bitsadmin(?:\.exe)?\b[^\r\n]{0,100}\/transfer|mshta(?:\.exe)?\s+https?:\/\/|invoke-expression|\biex\s*\()/i,
+  },
+  {
+    id: 'SQLI_XSS_PROBE',
+    severity: 'HIGH',
+    pattern: /(?:\bunion\s+(?:all\s+)?select\b|\bor\s+1\s*=\s*1\b|<script\b|javascript:|onerror\s*=)/i,
+  },
+  {
+    id: 'PRIV_ESC_KEYWORD',
+    severity: 'CRITICAL',
+    pattern: /\b(sudo\s+su\b|whoami\s+\/priv|secedit|mimikatz|lsass\.exe|procdump|net\s+user\s+\S+\s+\/add)\b/i,
+  },
+]);
 
 function sha256Hex(input) {
   return crypto.createHash('sha256').update(input).digest('hex');
+}
+
+function sha256FileStreamSync(filePath) {
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(filePath, 'r');
+  const chunkBuf = Buffer.allocUnsafe(64 * 1024);
+  try {
+    let bytesRead = 0;
+    do {
+      bytesRead = fs.readSync(fd, chunkBuf, 0, chunkBuf.length, null);
+      if (bytesRead > 0) {
+        hash.update(bytesRead === chunkBuf.length ? chunkBuf : chunkBuf.subarray(0, bytesRead));
+      }
+    } while (bytesRead > 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
 }
 
 function decodePayloadBuffer(data, encoding) {
@@ -97,6 +156,149 @@ function runEntropyScan(items) {
   };
 }
 
+function runFileHashManifest(items) {
+  const first = items && items[0];
+  const rawDir = first && typeof first.directoryPath === 'string' ? first.directoryPath.trim() : '';
+  if (!rawDir) {
+    throw new Error('FILE_HASH_MANIFEST requires an approved directoryPath');
+  }
+
+  const rootDir = path.resolve(rawDir);
+  const rootStat = fs.lstatSync(rootDir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error('FILE_HASH_MANIFEST target must be a real regular directory');
+  }
+
+  const results = [];
+  const stack = [rootDir];
+  let totalBytes = 0;
+  let skippedCount = 0;
+  let truncatedReason = null;
+
+  while (stack.length > 0 && !truncatedReason) {
+    const currentDir = stack.pop();
+    let entries = [];
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch (_) {
+      skippedCount += 1;
+      continue;
+    }
+
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) {
+        skippedCount += 1;
+        continue;
+      }
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+        continue;
+      }
+      if (!entry.isFile()) {
+        skippedCount += 1;
+        continue;
+      }
+
+      if (results.length >= MAX_MANIFEST_FILES) {
+        truncatedReason = `Reached ${MAX_MANIFEST_FILES}-file cap`;
+        break;
+      }
+
+      let st;
+      try {
+        st = fs.lstatSync(fullPath);
+        if (st.isSymbolicLink() || !st.isFile()) {
+          skippedCount += 1;
+          continue;
+        }
+      } catch (_) {
+        skippedCount += 1;
+        continue;
+      }
+
+      if (totalBytes + st.size > MAX_MANIFEST_TOTAL_BYTES) {
+        truncatedReason = 'Reached 500 MB cumulative size cap';
+        break;
+      }
+
+      try {
+        const digest = sha256FileStreamSync(fullPath);
+        totalBytes += st.size;
+        results.push({
+          relativePath: path.relative(rootDir, fullPath).replace(/\\/g, '/'),
+          sizeBytes: st.size,
+          sha256: digest,
+          modifiedAt: st.mtime ? st.mtime.toISOString() : null,
+        });
+      } catch (_) {
+        skippedCount += 1;
+      }
+    }
+  }
+
+  results.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+  const batchDigest = sha256Hex(Buffer.from(JSON.stringify(results), 'utf8'));
+
+  return {
+    workloadType: 'FILE_HASH_MANIFEST',
+    directoryPath: rootDir,
+    processedCount: results.length,
+    totalBytes,
+    skippedCount,
+    truncatedReason,
+    batchDigest,
+    items: results,
+  };
+}
+
+function runLogPatternScan(items) {
+  const bounded = Array.isArray(items) ? items.slice(0, MAX_LOG_LINES) : [];
+  let flaggedCount = 0;
+  let matchCount = 0;
+  const results = [];
+
+  for (let i = 0; i < bounded.length; i += 1) {
+    const entry = bounded[i];
+    const lineText = String(entry && entry.data !== undefined ? entry.data : entry ?? '').slice(0, MAX_LOG_LINE_CHARS);
+    const lineNumber = entry && Number.isInteger(entry.lineNumber) ? entry.lineNumber : i + 1;
+    const matchedRules = [];
+    let highestSeverity = 'NONE';
+
+    for (const rule of LOG_SECURITY_RULES) {
+      if (rule.pattern.test(lineText)) {
+        matchedRules.push({ ruleId: rule.id, severity: rule.severity });
+        if (rule.severity === 'CRITICAL') highestSeverity = 'CRITICAL';
+        else if (highestSeverity !== 'CRITICAL') highestSeverity = rule.severity;
+      }
+    }
+
+    if (matchedRules.length > 0) {
+      flaggedCount += 1;
+      matchCount += matchedRules.length;
+      results.push({
+        id: entry && entry.id ? String(entry.id).slice(0, 64) : `line-${lineNumber}`,
+        lineNumber,
+        linePreview: lineText.slice(0, 180),
+        severity: highestSeverity,
+        matchedRules,
+      });
+    }
+  }
+
+  const batchDigest = sha256Hex(Buffer.from(JSON.stringify(results), 'utf8'));
+  return {
+    workloadType: 'LOG_PATTERN_SCAN',
+    processedCount: bounded.length,
+    flaggedCount,
+    matchCount,
+    batchDigest,
+    items: results,
+  };
+}
+
 function executeWorkload(data) {
   const workloadType = data && data.workloadType;
   if (!ALLOWED_WORKLOADS.has(workloadType)) {
@@ -107,7 +309,13 @@ function executeWorkload(data) {
   if (workloadType === 'SHA256_BATCH_VERIFY') {
     return runSha256Batch(items);
   }
-  return runEntropyScan(items);
+  if (workloadType === 'ENTROPY_INDICATOR_SCAN') {
+    return runEntropyScan(items);
+  }
+  if (workloadType === 'FILE_HASH_MANIFEST') {
+    return runFileHashManifest(items);
+  }
+  return runLogPatternScan(items);
 }
 
 if (parentPort) {
@@ -122,5 +330,6 @@ if (parentPort) {
 module.exports = {
   executeWorkload,
   computeShannonEntropy,
+  LOG_SECURITY_RULES,
   ALLOWED_WORKLOADS
 };

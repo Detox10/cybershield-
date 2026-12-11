@@ -188,6 +188,25 @@ const MIGRATIONS = [
       )`,
     ],
   },
+  {
+    version: 2,
+    name: 'add_compute_prompt3_fields',
+    statements: [
+      `ALTER TABLE compute_jobs ADD COLUMN payload_json TEXT`,
+      `ALTER TABLE compute_jobs ADD COLUMN cpu_seconds REAL`,
+      `ALTER TABLE credit_ledger ADD COLUMN cpu_seconds REAL NOT NULL DEFAULT 0`,
+      `ALTER TABLE credit_ledger ADD COLUMN thread_weight REAL NOT NULL DEFAULT 1`,
+      `CREATE TABLE IF NOT EXISTS compute_rejected_log (
+        id TEXT PRIMARY KEY,
+        workload_type TEXT NOT NULL,
+        reason_code TEXT NOT NULL,
+        message TEXT NOT NULL,
+        details_json TEXT,
+        created_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_compute_rejected_created ON compute_rejected_log(created_at DESC)`,
+    ],
+  },
 ];
 
 class PersistenceStore {
@@ -286,12 +305,13 @@ class PersistenceStore {
   async upsertComputeJob(job) {
     if (!this.isReady() || !job || !job.id) return;
     const p = this._requireClient();
+    const payloadJson = Array.isArray(job.items) ? JSON.stringify(job.items) : null;
     await p.$executeRawUnsafe(
       `INSERT INTO compute_jobs (
         id, workload_type, owner, item_count, timeout_ms, status,
         created_at, started_at, completed_at, duration_ms,
-        batch_digest, digest_verified, result_json, error
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        batch_digest, digest_verified, result_json, error, payload_json, cpu_seconds
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         status = excluded.status,
         started_at = excluded.started_at,
@@ -300,7 +320,8 @@ class PersistenceStore {
         batch_digest = excluded.batch_digest,
         digest_verified = excluded.digest_verified,
         result_json = excluded.result_json,
-        error = excluded.error`,
+        error = excluded.error,
+        cpu_seconds = excluded.cpu_seconds`,
       String(job.id),
       String(job.workloadType),
       String(job.owner || 'local-owner'),
@@ -314,7 +335,9 @@ class PersistenceStore {
       job.batchDigest ? String(job.batchDigest) : null,
       job.digestVerified ? 1 : 0,
       job.result !== undefined && job.result !== null ? JSON.stringify(job.result) : null,
-      job.error ? String(job.error) : null
+      job.error ? String(job.error) : null,
+      payloadJson,
+      job.cpuSeconds !== null && job.cpuSeconds !== undefined ? Number(job.cpuSeconds) : null
     );
   }
 
@@ -332,6 +355,12 @@ class PersistenceStore {
           parsedResult = JSON.parse(r.result_json);
         } catch (_) {}
       }
+      let parsedItems = null;
+      if (r.payload_json) {
+        try {
+          parsedItems = JSON.parse(r.payload_json);
+        } catch (_) {}
+      }
       return {
         id: r.id,
         workloadType: r.workload_type,
@@ -343,9 +372,11 @@ class PersistenceStore {
         startedAt: r.started_at,
         completedAt: r.completed_at,
         durationMs: r.duration_ms !== null && r.duration_ms !== undefined ? Number(r.duration_ms) : null,
+        cpuSeconds: r.cpu_seconds !== null && r.cpu_seconds !== undefined ? Number(r.cpu_seconds) : null,
         batchDigest: r.batch_digest,
         digestVerified: Boolean(r.digest_verified),
         result: parsedResult,
+        items: parsedItems,
         error: r.error,
       };
     });
@@ -356,15 +387,17 @@ class PersistenceStore {
     const p = this._requireClient();
     await p.$executeRawUnsafe(
       `INSERT OR IGNORE INTO credit_ledger (
-        id, job_id, owner, workload_type, credits_earned, pool_scope, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        id, job_id, owner, workload_type, credits_earned, pool_scope, created_at, cpu_seconds, thread_weight
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       String(entry.id),
       String(entry.jobId),
       String(entry.owner || 'local-owner'),
       String(entry.workloadType),
       Number(entry.creditsEarned || 0),
       String(entry.poolScope || 'PRIVATE'),
-      String(entry.timestamp || new Date().toISOString())
+      String(entry.timestamp || new Date().toISOString()),
+      Number(entry.cpuSeconds || 0),
+      Number(entry.threadWeight || 1)
     );
   }
 
@@ -381,9 +414,50 @@ class PersistenceStore {
       owner: r.owner,
       workloadType: r.workload_type,
       creditsEarned: Number(r.credits_earned),
+      cpuSeconds: Number(r.cpu_seconds || 0),
+      threadWeight: Number(r.thread_weight || 1),
       poolScope: r.pool_scope,
       timestamp: r.created_at,
     }));
+  }
+
+  async appendComputeRejection(entry) {
+    if (!this.isReady() || !entry || !entry.id) return;
+    const p = this._requireClient();
+    await p.$executeRawUnsafe(
+      `INSERT OR IGNORE INTO compute_rejected_log (
+        id, workload_type, reason_code, message, details_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?)`,
+      String(entry.id),
+      String(entry.workloadType || 'UNKNOWN'),
+      String(entry.reasonCode || 'POLICY_REJECTED'),
+      String(entry.message || 'Rejected by policy'),
+      entry.details ? JSON.stringify(entry.details) : null,
+      String(entry.timestamp || new Date().toISOString())
+    );
+  }
+
+  async listComputeRejections(limit = 50) {
+    if (!this.isReady()) return [];
+    const p = this._requireClient();
+    const rows = await p.$queryRawUnsafe(
+      `SELECT * FROM compute_rejected_log ORDER BY created_at DESC LIMIT ?`,
+      Math.max(1, Math.min(100, Number(limit) || 50))
+    );
+    return (rows || []).map((r) => {
+      let details = null;
+      if (r.details_json) {
+        try { details = JSON.parse(r.details_json); } catch (_) {}
+      }
+      return {
+        id: r.id,
+        workloadType: r.workload_type,
+        reasonCode: r.reason_code,
+        message: r.message,
+        details,
+        timestamp: r.created_at,
+      };
+    });
   }
 
   async getCreditsTotal() {
@@ -1145,10 +1219,15 @@ class PersistenceStore {
     if (Array.isArray(t.compute_jobs)) {
       for (const r of t.compute_jobs) {
         await p.$executeRawUnsafe(
-          `INSERT OR REPLACE INTO compute_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT OR REPLACE INTO compute_jobs (
+            id, workload_type, owner, item_count, timeout_ms, status,
+            created_at, started_at, completed_at, duration_ms,
+            batch_digest, digest_verified, result_json, error, payload_json, cpu_seconds
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           r.id, r.workload_type, r.owner, r.item_count, r.timeout_ms, r.status,
           r.created_at, r.started_at, r.completed_at, r.duration_ms,
-          r.batch_digest, r.digest_verified, r.result_json, r.error
+          r.batch_digest, r.digest_verified, r.result_json, r.error,
+          r.payload_json ?? null, r.cpu_seconds ?? null
         );
       }
       restoredCounts.compute_jobs = t.compute_jobs.length;
@@ -1157,8 +1236,11 @@ class PersistenceStore {
     if (Array.isArray(t.credit_ledger)) {
       for (const r of t.credit_ledger) {
         await p.$executeRawUnsafe(
-          `INSERT OR REPLACE INTO credit_ledger VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          r.id, r.job_id, r.owner, r.workload_type, r.credits_earned, r.pool_scope, r.created_at
+          `INSERT OR REPLACE INTO credit_ledger (
+            id, job_id, owner, workload_type, credits_earned, pool_scope, created_at, cpu_seconds, thread_weight
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          r.id, r.job_id, r.owner, r.workload_type, r.credits_earned, r.pool_scope, r.created_at,
+          r.cpu_seconds ?? 0, r.thread_weight ?? 1
         );
       }
       restoredCounts.credit_ledger = t.credit_ledger.length;
@@ -1254,6 +1336,7 @@ class PersistenceStore {
     const tablesToClear = [
       'compute_jobs',
       'credit_ledger',
+      'compute_rejected_log',
       'remote_support_sessions',
       'remote_support_audit',
       'incidents',
