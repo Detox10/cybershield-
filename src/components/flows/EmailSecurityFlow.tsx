@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
+import { ConsentConfirmDialog } from "@/components/cs2/ConsentConfirmDialog";
 import {
   AlertDrawerItem,
   DataTable,
@@ -92,6 +93,15 @@ const authPillTone = (val?: string): StatusTone => {
 export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProps) {
   const policyActions = useTelemetryStore((s) => s.policyActions);
   const recordPolicyAction = useTelemetryStore((s) => s.recordPolicyAction);
+  const [emailConsent, setEmailConsent] = useState<{
+    title: string;
+    targetLabel: string;
+    effectDescription: string;
+    danger?: boolean;
+    confirmLabel: string;
+    run: () => Promise<void>;
+  } | null>(null);
+  const [isEmailRemRunning, setIsEmailRemRunning] = useState(false);
   const [activeTab, setActiveTab] = useState<"ANALYZER" | "QUEUE" | "MAILBOXES">("ANALYZER");
   const [isUploading, setIsUploading] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -513,16 +523,31 @@ export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProp
                         variant="danger"
                         size="sm"
                         onClick={() => {
+                          const sender = String(currentAnalysis.sender || (currentAnalysis as any).fromAddress || "").trim();
                           const key = `email-${currentAnalysis.id || currentAnalysis.messageId}`;
-                          recordPolicyAction(
-                            key,
-                            "QUARANTINE_QUEUED",
-                            `Blocked sender domain (${currentAnalysis.sender || "unknown"})`
-                          );
-                          glassToast.success(
-                            "Sender Blocked (Policy Logged)",
-                            `Recorded block & quarantine policy for ${currentAnalysis.sender || "sender"}`
-                          );
+                          setEmailConsent({
+                            title: "Block Email Sender",
+                            targetLabel: sender || "(Unknown sender)",
+                            effectDescription:
+                              "Saves this sender in SQLite blocked_senders so future emails analyzed by CyberShield Desktop or the Browser Extension raise HIGH_RISK alerts.",
+                            danger: true,
+                            confirmLabel: "Block Sender",
+                            run: async () => {
+                              const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                              const res = cy?.blockEmailSender
+                                ? await cy.blockEmailSender({
+                                    sender,
+                                    reason: `Blocked from Email Security (${currentAnalysis.subject || "Message"})`,
+                                  })
+                                : { ok: false, error: "Desktop IPC unavailable" };
+                              if (res?.ok) {
+                                recordPolicyAction(key, "QUARANTINE_QUEUED", `Blocked sender (${sender})`);
+                                glassToast.success("Sender Blocked", `${sender} added to SQLite blocked_senders`);
+                              } else {
+                                glassToast.error("Block Sender Failed", res?.error || "Unable to block sender");
+                              }
+                            },
+                          });
                         }}
                       >
                         Block Sender
@@ -532,15 +557,35 @@ export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProp
                         size="sm"
                         onClick={() => {
                           const key = `email-${currentAnalysis.id || currentAnalysis.messageId}`;
-                          recordPolicyAction(
-                            key,
-                            "ACKNOWLEDGED",
-                            `Flagged phishing attempt: ${currentAnalysis.subject || "Message"}`
-                          );
-                          glassToast.warning(
-                            "Phishing Reported (Policy Logged)",
-                            "Logged into local security audit policy store."
-                          );
+                          setEmailConsent({
+                            title: "Open Phishing Report Draft",
+                            targetLabel: String(currentAnalysis.sender || currentAnalysis.subject || "Email"),
+                            effectDescription:
+                              "Generates a plain-text phishing report with headers, URLs, and attachment SHA-256 hashes, and opens a mailto: draft in your default mail client (not automatically submitted).",
+                            danger: false,
+                            confirmLabel: "Open Draft",
+                            run: async () => {
+                              const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                              const res = cy?.reportPhishingEmail
+                                ? await cy.reportPhishingEmail({
+                                    subject: currentAnalysis.subject,
+                                    sender: currentAnalysis.sender,
+                                    recipient: currentAnalysis.recipient,
+                                    riskLevel: currentAnalysis.riskLevel,
+                                    riskScore: currentAnalysis.riskScore,
+                                    findings: currentAnalysis.findings || [],
+                                    urls: currentAnalysis.urls || [],
+                                    attachments: currentAnalysis.attachments || [],
+                                  })
+                                : { ok: false, error: "Desktop IPC unavailable" };
+                              if (res?.ok) {
+                                recordPolicyAction(key, "ACKNOWLEDGED", `Prepared phishing report draft`);
+                                glassToast.info("Phishing Report Draft Ready", res.notice);
+                              } else {
+                                glassToast.error("Report Failed", res?.error || "Unable to open mail draft");
+                              }
+                            },
+                          });
                         }}
                       >
                         Report Phishing
@@ -900,6 +945,27 @@ export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProp
           </GlassCard>
         </div>
       )}
+
+      <ConsentConfirmDialog
+        open={Boolean(emailConsent)}
+        title={emailConsent?.title || ""}
+        targetLabel={emailConsent?.targetLabel || ""}
+        effectDescription={emailConsent?.effectDescription || ""}
+        danger={emailConsent?.danger}
+        confirmLabel={emailConsent?.confirmLabel}
+        isSubmitting={isEmailRemRunning}
+        onConfirm={async () => {
+          if (!emailConsent) return;
+          setIsEmailRemRunning(true);
+          try {
+            await emailConsent.run();
+          } finally {
+            setIsEmailRemRunning(false);
+            setEmailConsent(null);
+          }
+        }}
+        onCancel={() => setEmailConsent(null)}
+      />
     </div>
   );
 }

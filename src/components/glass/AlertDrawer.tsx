@@ -202,7 +202,7 @@ export const AlertDrawer: React.FC<AlertDrawerProps> = ({
               className="px-2 py-0.5 rounded-full font-medium text-[10px]"
               style={{ backgroundColor: "var(--cs-accent-bg)", color: "var(--cs-accent)" }}
             >
-              Policy Logged
+              Hash-Chain Audited
             </span>
           </div>
 
@@ -253,7 +253,7 @@ export const AlertDrawer: React.FC<AlertDrawerProps> = ({
               style={{ backgroundColor: "var(--cs-healthy-bg)", color: "var(--cs-healthy-text)" }}
             >
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              <span>Audit status saved as {item.policyStatus} (Policy Logged).</span>
+              <span>Action recorded as {item.policyStatus} in SQLite audit chain.</span>
             </div>
           )}
         </div>

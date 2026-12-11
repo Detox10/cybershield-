@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session, shell, screen, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session, shell, screen, powerMonitor, Notification } = require('electron');
 const tls = require('tls');
 const { execFile } = require('child_process');
 
@@ -35,6 +35,8 @@ const { getSystemHealthMap } = require('./backend/systemHealth');
 const { fleetManager } = require('./backend/fleetManager');
 const { remoteSupportManager } = require('./backend/remoteSupportManager');
 const { computePoolManager } = require('./backend/computePoolManager');
+const { schedulerManager } = require('./backend/schedulerManager');
+const { remediationManager } = require('./backend/remediationManager');
 const { analyzePeFile } = require('./backend/peAnalyzer');
 const { verifyPinnedFingerprint } = require('./backend/tlsManager');
 const { isDangerousFilename, sha256HexBuffer } = require('./backend/coworkProtocol');
@@ -72,6 +74,60 @@ function createWindow() {
   });
 }
 
+const BLOCKED_SENSITIVE_SUFFIXES = [
+  '.env',
+  '.env.local',
+  'authtoken.json',
+  'extension_auth.json',
+  'cybershield.db',
+  '.mailbox_fallback.key',
+  'mailboxes.json'
+];
+
+function validateReadableUserFile(filePath, { maxBytes }) {
+  if (typeof filePath !== 'string' || filePath.trim() === '') {
+    return { ok: false, error: 'Invalid file path' };
+  }
+  const resolvedPath = path.resolve(filePath);
+  const lowerResolved = resolvedPath.toLowerCase();
+  const baseName = path.basename(lowerResolved);
+
+  try {
+    const userDataDir = path.resolve(app.getPath('userData')).toLowerCase();
+    if (lowerResolved === userDataDir || lowerResolved.startsWith(userDataDir + path.sep)) {
+      return { ok: false, error: 'Access denied: internal CyberShield storage path is protected' };
+    }
+  } catch (_) {}
+
+  if (BLOCKED_SENSITIVE_SUFFIXES.some((suffix) => baseName === suffix || lowerResolved.endsWith(suffix))) {
+    return { ok: false, error: 'Access denied: sensitive configuration or database file cannot be scanned' };
+  }
+
+  if (!fs.existsSync(resolvedPath)) {
+    return { ok: false, error: 'File not found' };
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(resolvedPath);
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+
+  if (!stat.isFile()) {
+    return { ok: false, error: 'Target must be a regular file' };
+  }
+
+  if (stat.size > maxBytes) {
+    return {
+      ok: false,
+      error: `File exceeds maximum allowed size (${Math.round(maxBytes / (1024 * 1024))} MB limit)`
+    };
+  }
+
+  return { ok: true, resolvedPath, size: stat.size };
+}
+
 function setupIpc() {
   const prisma = getPrisma();
 
@@ -80,60 +136,6 @@ function setupIpc() {
     if (!url.startsWith('app://')) {
       throw new Error('Unauthorized IPC sender');
     }
-  };
-
-  const BLOCKED_SENSITIVE_SUFFIXES = [
-    '.env',
-    '.env.local',
-    'authtoken.json',
-    'extension_auth.json',
-    'cybershield.db',
-    '.mailbox_fallback.key',
-    'mailboxes.json'
-  ];
-
-  const validateReadableUserFile = (filePath, { maxBytes }) => {
-    if (typeof filePath !== 'string' || filePath.trim() === '') {
-      return { ok: false, error: 'Invalid file path' };
-    }
-    const resolvedPath = path.resolve(filePath);
-    const lowerResolved = resolvedPath.toLowerCase();
-    const baseName = path.basename(lowerResolved);
-
-    try {
-      const userDataDir = path.resolve(app.getPath('userData')).toLowerCase();
-      if (lowerResolved === userDataDir || lowerResolved.startsWith(userDataDir + path.sep)) {
-        return { ok: false, error: 'Access denied: internal CyberShield storage path is protected' };
-      }
-    } catch (_) {}
-
-    if (BLOCKED_SENSITIVE_SUFFIXES.some((suffix) => baseName === suffix || lowerResolved.endsWith(suffix))) {
-      return { ok: false, error: 'Access denied: sensitive configuration or database file cannot be scanned' };
-    }
-
-    if (!fs.existsSync(resolvedPath)) {
-      return { ok: false, error: 'File not found' };
-    }
-
-    let stat;
-    try {
-      stat = fs.statSync(resolvedPath);
-    } catch (err) {
-      return { ok: false, error: String(err.message || err) };
-    }
-
-    if (!stat.isFile()) {
-      return { ok: false, error: 'Target must be a regular file' };
-    }
-
-    if (stat.size > maxBytes) {
-      return {
-        ok: false,
-        error: `File exceeds maximum allowed size (${Math.round(maxBytes / (1024 * 1024))} MB limit)`
-      };
-    }
-
-    return { ok: true, resolvedPath, size: stat.size };
   };
 
   ipcMain.handle('telemetry:getStats', async (event) => {
@@ -452,9 +454,11 @@ function setupIpc() {
       return { ok: false, error: permit.error || 'Directory scan deferred by Resource Governor' };
     }
     try {
+      const allowlistEntries = await persistenceStore.listAllowlistEntries({ activeOnly: true }).catch(() => []);
       return scanDirectory(resolvedDir, {
         maxFiles: Math.min(100, Math.max(1, Number(payload?.maxFiles) || 60)),
         validatePathFn: validateReadableUserFile,
+        allowlistEntries,
       });
     } finally {
       permit.release();
@@ -1135,6 +1139,107 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
     return computePoolManager.emergencyStop();
   });
 
+  // --- PROMPT 4: BACKGROUND SCHEDULER & RETENTION PRUNING ---
+  ipcMain.handle('scheduler:listScans', async (event) => {
+    validateSender(event);
+    return await schedulerManager.listSchedules();
+  });
+
+  ipcMain.handle('scheduler:configureScan', async (event, payload) => {
+    validateSender(event);
+    const req = payload || {};
+    if (req.folderPath) {
+      const resolvedDir = path.resolve(String(req.folderPath));
+      try {
+        const userDataDir = path.resolve(app.getPath('userData')).toLowerCase();
+        if (resolvedDir.toLowerCase().startsWith(userDataDir)) {
+          return { ok: false, error: 'Refusing to schedule scans inside internal CyberShield storage directory' };
+        }
+      } catch (_) {}
+    }
+    return await schedulerManager.configureSchedule(req);
+  });
+
+  ipcMain.handle('scheduler:deleteScan', async (event, payload) => {
+    validateSender(event);
+    const id = typeof payload === 'string' ? payload : payload?.id;
+    return await schedulerManager.deleteSchedule(id);
+  });
+
+  ipcMain.handle('scheduler:runNow', async (event, payload) => {
+    validateSender(event);
+    const id = typeof payload === 'string' ? payload : payload?.id;
+    return await schedulerManager.runScheduleNow(id);
+  });
+
+  ipcMain.handle('scheduler:runRetentionNow', async (event, payload) => {
+    validateSender(event);
+    return await schedulerManager.runRetentionNow(payload || {});
+  });
+
+  ipcMain.handle('scheduler:getRetentionHistory', async (event, limit) => {
+    validateSender(event);
+    return await persistenceStore.listRetentionHistory(limit || 30);
+  });
+
+  // --- PROMPT 4: CONSENT-GATED OS REMEDIATION ENGINE ---
+  ipcMain.handle('remediation:getState', async (event) => {
+    validateSender(event);
+    return await remediationManager.getState();
+  });
+
+  ipcMain.handle('remediation:blockIp', async (event, payload) => {
+    validateSender(event);
+    return await remediationManager.blockIp(payload || {});
+  });
+
+  ipcMain.handle('remediation:unblockIp', async (event, payload) => {
+    validateSender(event);
+    return await remediationManager.unblockIp(payload || {});
+  });
+
+  ipcMain.handle('remediation:inspectProcess', async (event, payload) => {
+    validateSender(event);
+    const pid = typeof payload === 'number' ? payload : payload?.pid;
+    return await remediationManager.inspectProcessForKill(pid);
+  });
+
+  ipcMain.handle('remediation:killProcess', async (event, payload) => {
+    validateSender(event);
+    return await remediationManager.killProcess(payload || {});
+  });
+
+  ipcMain.handle('remediation:addAllowlist', async (event, payload) => {
+    validateSender(event);
+    return await remediationManager.addAllowlist(payload || {});
+  });
+
+  ipcMain.handle('remediation:removeAllowlist', async (event, payload) => {
+    validateSender(event);
+    return await remediationManager.removeAllowlist(payload || {});
+  });
+
+  ipcMain.handle('remediation:blockSender', async (event, payload) => {
+    validateSender(event);
+    return await remediationManager.blockSender(payload || {});
+  });
+
+  ipcMain.handle('remediation:unblockSender', async (event, payload) => {
+    validateSender(event);
+    return await remediationManager.unblockSender(payload || {});
+  });
+
+  ipcMain.handle('remediation:reportPhishing', async (event, payload) => {
+    validateSender(event);
+    return await remediationManager.reportPhishing(payload || {});
+  });
+
+  ipcMain.handle('remediation:undoAction', async (event, payload) => {
+    validateSender(event);
+    const id = typeof payload === 'string' ? payload : payload?.actionId;
+    return await remediationManager.undoAction(id);
+  });
+
   ipcMain.handle('vt:analyze', async (event, hash) => {
     validateSender(event);
     // Optional integration, skip for local-only functionality.
@@ -1358,6 +1463,50 @@ app.whenReady().then(async () => {
   } catch (err) {
     console.error('PersistenceStore initialization error:', err);
   }
+  remediationManager.setOpenExternalFn((url) => shell.openExternal(url));
+  schedulerManager.setHooks({
+    validatePathFn: validateReadableUserFile,
+    getRetentionDaysFn: () => securityStore.getSettings().retentionDays || 30,
+    recordScanFn: async (item) => {
+      try {
+        const dbClient = getPrisma();
+        if (!dbClient) return;
+        await dbClient.scannedFileRecord.create({
+          data: {
+            id: `sched-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+            name: String(item.name || 'file'),
+            size: `${item.size || 0} B`,
+            type: String(item.magicType || 'Scheduled Scan'),
+            sha256: String(item.sha256 || ''),
+            entropy: Number(item.entropy || 0),
+            isMalicious: Boolean(item.suspicious),
+            severity: item.suspicious ? 'HIGH' : 'CLEAN',
+            positives: item.yaraMatches ? item.yaraMatches.length : 0,
+            totalEngines: 1,
+            verdict: item.allowlisted
+              ? 'Allowlisted'
+              : item.suspicious
+              ? `Flagged (${(item.yaraMatches || []).map((y) => y.id).join(', ') || 'High Entropy'})`
+              : 'Clean (Scheduled)',
+            quarantined: false,
+            timestamp: new Date().toISOString(),
+            originalPath: item.path ? String(item.path) : null,
+          },
+        });
+      } catch (_) {}
+    },
+    onThreatDetected: ({ schedule, summary }) => {
+      try {
+        if (Notification.isSupported()) {
+          new Notification({
+            title: 'CyberShield Scheduled Scan Alert',
+            body: `${summary.flaggedCount} suspicious file(s) detected in ${path.basename(schedule.folderPath) || schedule.folderPath}`,
+          }).show();
+        }
+      } catch (_) {}
+    },
+  });
+  schedulerManager.start({ tickIntervalMs: 60000, runCatchupNow: true });
   resourceGovernor.setElectronApp(app);
   try {
     computePoolManager.setPowerProvider({
@@ -1469,6 +1618,7 @@ app.on('window-all-closed', function () {
   try {
     extensionBridge.stop();
     fleetManager.stopListener();
+    schedulerManager.stop();
     computePoolManager.stopGateMonitor();
     computePoolManager.emergencyStop();
   } catch (_) {}
@@ -1479,6 +1629,7 @@ app.on('will-quit', function () {
   try {
     extensionBridge.stop();
     fleetManager.stopListener();
+    schedulerManager.stop();
     computePoolManager.stopGateMonitor();
     computePoolManager.emergencyStop();
   } catch (_) {}

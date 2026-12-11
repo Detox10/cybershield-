@@ -105,6 +105,13 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
   const [isScanningFolder, setIsScanningFolder] = useState(false);
   const [quarantineList, setQuarantineList] = useState<any[]>([]);
   const [scheduleMode, setScheduleMode] = useState<"OFF" | "DAILY" | "WEEKLY">("OFF");
+  const [schedFolder, setSchedFolder] = useState<string>("");
+  const [schedHour, setSchedHour] = useState<number>(2);
+  const [schedMinute, setSchedMinute] = useState<number>(0);
+  const [schedDayOfWeek, setSchedDayOfWeek] = useState<number>(0);
+  const [savedSchedule, setSavedSchedule] = useState<any>(null);
+  const [isSavingSchedule, setIsSavingSchedule] = useState(false);
+  const [isRunningScheduleNow, setIsRunningScheduleNow] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadQuarantineAndPrefs = useCallback(async () => {
@@ -114,7 +121,17 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
         const list = await cy.listQuarantine();
         if (Array.isArray(list)) setQuarantineList(list);
       }
-      if (cy?.getUserSettings) {
+      if (cy?.listScheduledScans) {
+        const scheds = await cy.listScheduledScans();
+        if (Array.isArray(scheds) && scheds[0]) {
+          setSavedSchedule(scheds[0]);
+          setScheduleMode((scheds[0].frequency as any) || "OFF");
+          setSchedFolder(scheds[0].folderPath || "");
+          setSchedHour(Number(scheds[0].runHour ?? 2));
+          setSchedMinute(Number(scheds[0].runMinute ?? 0));
+          setSchedDayOfWeek(Number(scheds[0].dayOfWeek ?? 0));
+        }
+      } else if (cy?.getUserSettings) {
         const s = await cy.getUserSettings();
         if (s?.scheduledScanInterval) setScheduleMode(s.scheduledScanInterval);
       }
@@ -125,12 +142,87 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
     loadQuarantineAndPrefs();
   }, [loadQuarantineAndPrefs]);
 
-  const handleScheduleChange = async (val: "OFF" | "DAILY" | "WEEKLY") => {
-    setScheduleMode(val);
+  const handlePickScheduledFolder = async () => {
     const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
-    if (cy?.updateUserSettings) {
-      await cy.updateUserSettings({ scheduledScanInterval: val });
-      glassToast.success("Scheduled Scan Updated", `Preference saved: ${val}`);
+    const picked = await cy?.selectDirectory?.();
+    const resolved = typeof picked === "string" ? picked : picked?.path;
+    if (resolved) setSchedFolder(resolved);
+  };
+
+  const handleSaveSchedule = async (overrideMode?: "OFF" | "DAILY" | "WEEKLY") => {
+    const freq = overrideMode || scheduleMode;
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.configureScheduledScan) {
+      if (cy?.updateUserSettings) {
+        await cy.updateUserSettings({ scheduledScanInterval: freq });
+      }
+      return;
+    }
+    if (freq !== "OFF" && !schedFolder.trim()) {
+      glassToast.warning("Choose a Folder First", "Select a target directory for scheduled folder scans.");
+      return;
+    }
+    setIsSavingSchedule(true);
+    try {
+      const res = await cy.configureScheduledScan({
+        id: savedSchedule?.id || "default-folder-scan",
+        folderPath: schedFolder.trim(),
+        frequency: freq,
+        runHour: schedHour,
+        runMinute: schedMinute,
+        dayOfWeek: schedDayOfWeek,
+        enabled: freq !== "OFF",
+      });
+      if (res?.ok && res?.schedule) {
+        setSavedSchedule(res.schedule);
+        glassToast.success(
+          "Scheduled Scan Saved",
+          res.schedule.enabled && res.schedule.nextRunAt
+            ? `Next run: ${new Date(res.schedule.nextRunAt).toLocaleString()}`
+            : "Scheduled scans paused (OFF)"
+        );
+      } else {
+        glassToast.error("Schedule Error", res?.error || "Unable to save schedule");
+      }
+    } finally {
+      setIsSavingSchedule(false);
+    }
+  };
+
+  const handleRunScheduleNow = async () => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.runScheduledScanNow) return;
+    setIsRunningScheduleNow(true);
+    try {
+      const res = await cy.runScheduledScanNow({ id: savedSchedule?.id });
+      if (res?.ok && res?.schedule) {
+        setSavedSchedule(res.schedule);
+        await fetchData();
+        glassToast.success(
+          "Scheduled Scan Completed",
+          `${res.summary?.scannedCount ?? 0} file(s) scanned • ${res.summary?.flaggedCount ?? 0} flagged`
+        );
+      } else {
+        glassToast.error("Run Now Failed", res?.error || "Configure and save a folder schedule first");
+      }
+    } finally {
+      setIsRunningScheduleNow(false);
+    }
+  };
+
+  const handleAllowlistCurrentHash = async () => {
+    if (!scanResult?.hash || !scanResult.path) return;
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.addAllowlistEntry) return;
+    const res = await cy.addAllowlistEntry({
+      kind: "HASH",
+      value: scanResult.hash,
+      reason: `Allowlisted ${scanResult.name} from File Scanner`,
+    });
+    if (res?.ok) {
+      glassToast.success("Hash Added to Allowlist", `${scanResult.name} (${scanResult.hash.slice(0, 12)}...)`);
+    } else {
+      glassToast.error("Allowlist Error", res?.error || "Failed");
     }
   };
 
@@ -369,22 +461,136 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
           ]}
         />
 
-        <div className="flex items-center gap-2 text-xs cs-glass px-3 py-1.5 rounded-full">
+        <div className="flex flex-wrap items-center gap-2 text-xs cs-glass px-3 py-1.5 rounded-2xl">
           <Clock className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
-          <span style={{ color: "var(--cs-text-secondary)" }}>Scheduled Policy:</span>
-          <select
-            aria-label="Scheduled scan cadence"
-            value={scheduleMode}
-            onChange={(e) => handleScheduleChange(e.target.value as any)}
-            className="bg-transparent font-semibold outline-none cursor-pointer"
-            style={{ color: "var(--cs-text-primary)" }}
-          >
-            <option value="OFF">Manual Only</option>
-            <option value="DAILY">Daily Check</option>
-            <option value="WEEKLY">Weekly Audit</option>
-          </select>
+          <span style={{ color: "var(--cs-text-secondary)" }}>Next Run:</span>
+          <span className="font-mono font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+            {savedSchedule?.enabled && savedSchedule?.nextRunAt
+              ? new Date(savedSchedule.nextRunAt).toLocaleString()
+              : "Manual Only (OFF)"}
+          </span>
+          {savedSchedule?.id && (
+            <GlassButton
+              variant="secondary"
+              size="sm"
+              loading={isRunningScheduleNow}
+              onClick={handleRunScheduleNow}
+            >
+              Run Now
+            </GlassButton>
+          )}
         </div>
       </div>
+
+      {/* Persisted Background Folder Scan Schedule Config */}
+      <GlassCard
+        title="Scheduled Background Folder Scan"
+        subtitle="Persisted in SQLite scheduled_scans with catch-up execution on startup and native threat notifications"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end text-xs">
+          <div className="md:col-span-4 space-y-1">
+            <label className="text-[11px] font-semibold" style={{ color: "var(--cs-text-secondary)" }}>
+              Target Folder
+            </label>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                readOnly
+                value={schedFolder}
+                placeholder="Choose folder for scheduled scans..."
+                className="flex-1 h-8 px-2.5 rounded-xl border font-mono text-[11px] cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+              <GlassButton variant="secondary" size="sm" onClick={handlePickScheduledFolder}>
+                Browse
+              </GlassButton>
+            </div>
+          </div>
+          <div className="md:col-span-2 space-y-1">
+            <label className="text-[11px] font-semibold" style={{ color: "var(--cs-text-secondary)" }}>
+              Frequency
+            </label>
+            <select
+              aria-label="Scheduled scan cadence"
+              value={scheduleMode}
+              onChange={(e) => setScheduleMode(e.target.value as any)}
+              className="w-full h-8 px-2 rounded-xl border cs-glass cursor-pointer"
+              style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+            >
+              <option value="OFF">OFF (Manual)</option>
+              <option value="DAILY">DAILY</option>
+              <option value="WEEKLY">WEEKLY</option>
+            </select>
+          </div>
+          <div className="md:col-span-2 space-y-1">
+            <label className="text-[11px] font-semibold" style={{ color: "var(--cs-text-secondary)" }}>
+              Time ({String(schedHour).padStart(2, "0")}:{String(schedMinute).padStart(2, "0")})
+            </label>
+            <div className="flex gap-1">
+              <select
+                value={schedHour}
+                onChange={(e) => setSchedHour(Number(e.target.value))}
+                className="w-full h-8 px-1.5 rounded-xl border cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              >
+                {Array.from({ length: 24 }, (_, h) => (
+                  <option key={h} value={h}>{String(h).padStart(2, "0")}h</option>
+                ))}
+              </select>
+              <select
+                value={schedMinute}
+                onChange={(e) => setSchedMinute(Number(e.target.value))}
+                className="w-full h-8 px-1.5 rounded-xl border cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              >
+                {[0, 15, 30, 45].map((m) => (
+                  <option key={m} value={m}>{String(m).padStart(2, "0")}m</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          {scheduleMode === "WEEKLY" && (
+            <div className="md:col-span-2 space-y-1">
+              <label className="text-[11px] font-semibold" style={{ color: "var(--cs-text-secondary)" }}>
+                Day
+              </label>
+              <select
+                value={schedDayOfWeek}
+                onChange={(e) => setSchedDayOfWeek(Number(e.target.value))}
+                className="w-full h-8 px-2 rounded-xl border cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              >
+                {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, idx) => (
+                  <option key={d} value={idx}>{d}</option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className="md:col-span-2 flex gap-1.5 justify-end">
+            <GlassButton variant="primary" size="sm" loading={isSavingSchedule} onClick={() => handleSaveSchedule()}>
+              Save
+            </GlassButton>
+            {savedSchedule?.id && (
+              <GlassButton variant="secondary" size="sm" loading={isRunningScheduleNow} onClick={handleRunScheduleNow}>
+                Run Now
+              </GlassButton>
+            )}
+          </div>
+        </div>
+        {savedSchedule?.lastRunAt && (
+          <div className="mt-2.5 pt-2 border-t flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-secondary)" }}>
+            <span>
+              Last Run: <strong>{new Date(savedSchedule.lastRunAt).toLocaleString()}</strong> · Status:{" "}
+              <strong>{savedSchedule.lastStatus || "RECORDED"}</strong>
+            </span>
+            {savedSchedule.lastSummary && (
+              <span className="font-mono">
+                {savedSchedule.lastSummary.scannedCount ?? 0} scanned · {savedSchedule.lastSummary.flaggedCount ?? 0} flagged · {savedSchedule.lastSummary.allowlistedCount ?? 0} allowlisted
+              </span>
+            )}
+          </div>
+        )}
+      </GlassCard>
 
       {scanTab === "FILE" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -742,7 +948,7 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
                     </div>
                   )}
 
-                  <div className="flex items-center gap-2 text-xs font-semibold">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
                     {scanResult.error ? (
                       <span className="inline-flex items-center gap-1.5" style={{ color: "var(--cs-critical-text)" }}>
                         <AlertTriangle className="w-4 h-4" />
@@ -753,6 +959,11 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
                         <CheckCircle2 className="w-4 h-4" />
                         <span>Local scan persisted to SQLite history</span>
                       </span>
+                    )}
+                    {scanResult.hash && !scanResult.error && (
+                      <GlassButton variant="secondary" size="sm" onClick={handleAllowlistCurrentHash}>
+                        Allowlist SHA-256
+                      </GlassButton>
                     )}
                   </div>
                 </div>

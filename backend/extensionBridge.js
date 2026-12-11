@@ -73,6 +73,7 @@ class ExtensionBridge {
     this.server = null;
     this.authToken = '';
     this.tokenFilePath = opts.tokenFilePath || '';
+    this.persistence = opts.persistence || null;
     this.initToken();
   }
 
@@ -187,7 +188,11 @@ class ExtensionBridge {
           try {
             const payload = JSON.parse(body);
             // Analyze through CyberShield EmailThreatEngine (supports raw EML & structured webmail payloads)
-            const analysis = await EmailThreatEngine.analyzeEmail(payload);
+            const blockedSenders =
+              this.persistence && typeof this.persistence.isReady === 'function' && this.persistence.isReady()
+                ? await this.persistence.listBlockedSenders({ activeOnly: true })
+                : undefined;
+            const analysis = await EmailThreatEngine.analyzeEmail(payload, { blockedSenders });
             // Persist to user's local database
             const saved = await EmailStorage.saveAnalysis(analysis);
             const formatted = formatExtensionAnalysis(saved, payload);

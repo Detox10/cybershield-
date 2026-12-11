@@ -147,7 +147,26 @@ function analyzeFileContent(filePath) {
   }
 }
 
-function scanDirectory(dirPath, { maxFiles = 100, validatePathFn = null } = {}) {
+function checkAllowlistMatch(filePath, sha256, allowlistEntries = []) {
+  if (!Array.isArray(allowlistEntries) || allowlistEntries.length === 0) return null;
+  const resolved = filePath ? path.resolve(String(filePath)).toLowerCase() : '';
+  const cleanHash = sha256 ? String(sha256).trim().toLowerCase() : '';
+  for (const entry of allowlistEntries) {
+    if (!entry || entry.active === false) continue;
+    const kind = String(entry.kind || '').toUpperCase();
+    const val = String(entry.value || '').trim().toLowerCase();
+    if (!val) continue;
+    if (kind === 'HASH' && cleanHash && cleanHash === val) {
+      return entry;
+    }
+    if (kind === 'PATH' && resolved && (resolved === val || resolved.startsWith(val + path.sep))) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+function scanDirectory(dirPath, { maxFiles = 100, validatePathFn = null, allowlistEntries = [] } = {}) {
   const resolvedRoot = path.resolve(dirPath);
   if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
     return { ok: false, error: 'Target must be an existing directory' };
@@ -197,8 +216,9 @@ function scanDirectory(dirPath, { maxFiles = 100, validatePathFn = null } = {}) 
           const buf = fs.readFileSync(fullPath);
           const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
           const contentAnalysis = inspectBufferContent(buf, entry.name);
+          const allowMatch = checkAllowlistMatch(fullPath, sha256, allowlistEntries);
           const suspicious =
-            contentAnalysis.yaraMatches.length > 0 || contentAnalysis.entropy >= 7.4;
+            !allowMatch && (contentAnalysis.yaraMatches.length > 0 || contentAnalysis.entropy >= 7.4);
 
           results.push({
             name: entry.name,
@@ -208,6 +228,8 @@ function scanDirectory(dirPath, { maxFiles = 100, validatePathFn = null } = {}) 
             entropy: contentAnalysis.entropy,
             magicType: contentAnalysis.magicType,
             yaraMatches: contentAnalysis.yaraMatches,
+            allowlisted: Boolean(allowMatch),
+            allowlistReason: allowMatch ? allowMatch.reason || 'Allowlisted' : null,
             suspicious,
           });
         } catch (_) {
@@ -222,6 +244,7 @@ function scanDirectory(dirPath, { maxFiles = 100, validatePathFn = null } = {}) 
     rootPath: resolvedRoot,
     scannedCount: results.length,
     skippedCount,
+    allowlistedCount: results.filter((r) => r.allowlisted).length,
     flaggedCount: results.filter((r) => r.suspicious).length,
     results,
   };
@@ -466,6 +489,7 @@ module.exports = {
   inspectBufferContent,
   analyzeFileContent,
   scanDirectory,
+  checkAllowlistMatch,
   QuarantineVault,
   quarantineVault,
   lookupVirusTotalHash,

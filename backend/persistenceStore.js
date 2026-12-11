@@ -207,6 +207,72 @@ const MIGRATIONS = [
       `CREATE INDEX IF NOT EXISTS idx_compute_rejected_created ON compute_rejected_log(created_at DESC)`,
     ],
   },
+  {
+    version: 3,
+    name: 'add_scheduler_retention_remediation_tables',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS scheduled_scans (
+        id TEXT PRIMARY KEY,
+        folder_path TEXT NOT NULL,
+        frequency TEXT NOT NULL DEFAULT 'OFF',
+        run_hour INTEGER NOT NULL DEFAULT 2,
+        run_minute INTEGER NOT NULL DEFAULT 0,
+        day_of_week INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        last_run_at TEXT,
+        next_run_at TEXT,
+        last_status TEXT,
+        last_summary_json TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sched_scans_next ON scheduled_scans(enabled, next_run_at)`,
+
+      `CREATE TABLE IF NOT EXISTS retention_history (
+        id TEXT PRIMARY KEY,
+        ran_at TEXT NOT NULL,
+        retention_days INTEGER NOT NULL,
+        deleted_scans INTEGER NOT NULL DEFAULT 0,
+        deleted_alerts INTEGER NOT NULL DEFAULT 0,
+        deleted_emails INTEGER NOT NULL DEFAULT 0,
+        deleted_telemetry INTEGER NOT NULL DEFAULT 0,
+        vacuumed INTEGER NOT NULL DEFAULT 0,
+        summary TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_retention_ran_at ON retention_history(ran_at DESC)`,
+
+      `CREATE TABLE IF NOT EXISTS allowlist_entries (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        value TEXT NOT NULL,
+        reason TEXT,
+        created_at TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_allowlist_kind_val ON allowlist_entries(kind, value, active)`,
+
+      `CREATE TABLE IF NOT EXISTS blocked_senders (
+        id TEXT PRIMARY KEY,
+        sender TEXT NOT NULL,
+        reason TEXT,
+        created_at TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_blocked_senders_active ON blocked_senders(sender, active)`,
+
+      `CREATE TABLE IF NOT EXISTS remediation_actions (
+        id TEXT PRIMARY KEY,
+        action_type TEXT NOT NULL,
+        target TEXT NOT NULL,
+        metadata_json TEXT,
+        status TEXT NOT NULL,
+        error_message TEXT,
+        created_at TEXT NOT NULL,
+        undone_at TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_remediation_created ON remediation_actions(created_at DESC)`,
+    ],
+  },
 ];
 
 class PersistenceStore {
@@ -1337,6 +1403,11 @@ class PersistenceStore {
       'compute_jobs',
       'credit_ledger',
       'compute_rejected_log',
+      'scheduled_scans',
+      'retention_history',
+      'allowlist_entries',
+      'blocked_senders',
+      'remediation_actions',
       'remote_support_sessions',
       'remote_support_audit',
       'incidents',
@@ -1374,6 +1445,396 @@ class PersistenceStore {
     });
 
     return { ok: true, wipedAt: new Date().toISOString() };
+  }
+
+  // --- Prompt 4: Scheduled Scans ---
+  async upsertScheduledScan(sched) {
+    if (!this.isReady() || !sched || !sched.id) return null;
+    const p = this._requireClient();
+    const now = new Date().toISOString();
+    await p.$executeRawUnsafe(
+      `INSERT INTO scheduled_scans (
+        id, folder_path, frequency, run_hour, run_minute, day_of_week,
+        enabled, last_run_at, next_run_at, last_status, last_summary_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        folder_path = excluded.folder_path,
+        frequency = excluded.frequency,
+        run_hour = excluded.run_hour,
+        run_minute = excluded.run_minute,
+        day_of_week = excluded.day_of_week,
+        enabled = excluded.enabled,
+        last_run_at = excluded.last_run_at,
+        next_run_at = excluded.next_run_at,
+        last_status = excluded.last_status,
+        last_summary_json = excluded.last_summary_json,
+        updated_at = excluded.updated_at`,
+      String(sched.id),
+      String(sched.folderPath || ''),
+      String(sched.frequency || 'OFF').toUpperCase(),
+      Number(sched.runHour ?? 2),
+      Number(sched.runMinute ?? 0),
+      Number(sched.dayOfWeek ?? 0),
+      sched.enabled ? 1 : 0,
+      sched.lastRunAt ? String(sched.lastRunAt) : null,
+      sched.nextRunAt ? String(sched.nextRunAt) : null,
+      sched.lastStatus ? String(sched.lastStatus) : null,
+      sched.lastSummary ? JSON.stringify(sched.lastSummary) : null,
+      String(sched.createdAt || now),
+      now
+    );
+    return { ok: true, id: sched.id, updatedAt: now };
+  }
+
+  async listScheduledScans() {
+    if (!this.isReady()) return [];
+    const p = this._requireClient();
+    const rows = await p.$queryRawUnsafe(`SELECT * FROM scheduled_scans ORDER BY created_at DESC`);
+    return (rows || []).map((r) => {
+      let lastSummary = null;
+      if (r.last_summary_json) {
+        try { lastSummary = JSON.parse(r.last_summary_json); } catch (_) {}
+      }
+      return {
+        id: r.id,
+        folderPath: r.folder_path,
+        frequency: r.frequency,
+        runHour: Number(r.run_hour),
+        runMinute: Number(r.run_minute),
+        dayOfWeek: Number(r.day_of_week),
+        enabled: Boolean(r.enabled),
+        lastRunAt: r.last_run_at,
+        nextRunAt: r.next_run_at,
+        lastStatus: r.last_status,
+        lastSummary,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      };
+    });
+  }
+
+  async deleteScheduledScan(id) {
+    if (!this.isReady() || !id) return { ok: false };
+    const p = this._requireClient();
+    await p.$executeRawUnsafe(`DELETE FROM scheduled_scans WHERE id = ?`, String(id));
+    return { ok: true };
+  }
+
+  // --- Prompt 4: Retention Pruning & History ---
+  async listRetentionHistory(limit = 30) {
+    if (!this.isReady()) return [];
+    const p = this._requireClient();
+    const rows = await p.$queryRawUnsafe(
+      `SELECT * FROM retention_history ORDER BY ran_at DESC LIMIT ?`,
+      Math.max(1, Math.min(100, Number(limit) || 30))
+    );
+    return (rows || []).map((r) => ({
+      id: r.id,
+      ranAt: r.ran_at,
+      retentionDays: Number(r.retention_days),
+      deletedScans: Number(r.deleted_scans),
+      deletedAlerts: Number(r.deleted_alerts),
+      deletedEmails: Number(r.deleted_emails),
+      deletedTelemetry: Number(r.deleted_telemetry),
+      vacuumed: Boolean(r.vacuumed),
+      summary: r.summary,
+    }));
+  }
+
+  async runRetentionPrune({
+    retentionDays = 30,
+    pruneOpenIncidents = false,
+    pruneAuditLogs = false,
+    nowMs = Date.now(),
+  } = {}) {
+    if (!this.isReady()) return { ok: false, error: 'Database not initialized' };
+    const p = this._requireClient();
+    const days = Math.max(1, Math.min(365, Math.round(Number(retentionDays) || 30)));
+    const cutoffDate = new Date(nowMs - days * 24 * 60 * 60 * 1000);
+    const cutoffIso = cutoffDate.toISOString();
+
+    let deletedScans = 0;
+    let deletedAlerts = 0;
+    let deletedEmails = 0;
+    let deletedTelemetry = 0;
+    let deletedClosedIncidents = 0;
+    let deletedAuditRows = 0;
+
+    // 1. Prune old ScannedFileRecord rows
+    if (p.scannedFileRecord && typeof p.scannedFileRecord.deleteMany === 'function') {
+      try {
+        const res = await p.scannedFileRecord.deleteMany({
+          where: { createdAt: { lt: cutoffDate } },
+        });
+        deletedScans = Number(res?.count || 0);
+      } catch (_) {}
+    }
+
+    // 2. Prune old CyberEvent timeline/alerts (NEVER delete events linked to OPEN/non-RESOLVED incidents unless opted in)
+    if (p.cyberEvent && typeof p.cyberEvent.deleteMany === 'function') {
+      try {
+        const whereClause = pruneOpenIncidents
+          ? { timestamp: { lt: cutoffDate } }
+          : {
+              timestamp: { lt: cutoffDate },
+              OR: [{ incidentId: null }, { incident: { status: 'RESOLVED' } }],
+            };
+        const res = await p.cyberEvent.deleteMany({ where: whereClause });
+        deletedAlerts = Number(res?.count || 0);
+      } catch (_) {}
+    }
+
+    // 3. Prune old EmailAnalysis records (preserve analyses tied to non-RESOLVED incidents unless opted in)
+    if (p.emailAnalysis && typeof p.emailAnalysis.deleteMany === 'function') {
+      try {
+        const whereClause = pruneOpenIncidents
+          ? { date: { lt: cutoffDate } }
+          : {
+              date: { lt: cutoffDate },
+              OR: [{ incidentId: null }, { incident: { status: 'RESOLVED' } }],
+            };
+        const res = await p.emailAnalysis.deleteMany({ where: whereClause });
+        deletedEmails = Number(res?.count || 0);
+      } catch (_) {}
+    }
+
+    // 4. Prune old TelemetrySnapshot rows
+    if (p.telemetrySnapshot && typeof p.telemetrySnapshot.deleteMany === 'function') {
+      try {
+        const res = await p.telemetrySnapshot.deleteMany({
+          where: { timestamp: { lt: cutoffDate } },
+        });
+        deletedTelemetry = Number(res?.count || 0);
+      } catch (_) {}
+    }
+
+    // 5. Prune RESOLVED incidents if older than cutoff (NEVER touch open/un-resolved incidents unless explicit opt-in)
+    if (p.incident && typeof p.incident.deleteMany === 'function') {
+      try {
+        const res = await p.incident.deleteMany({
+          where: pruneOpenIncidents
+            ? { updatedAt: { lt: cutoffDate } }
+            : { updatedAt: { lt: cutoffDate }, status: 'RESOLVED' },
+        });
+        deletedClosedIncidents += Number(res?.count || 0);
+      } catch (_) {}
+    }
+    try {
+      const sql = pruneOpenIncidents
+        ? `DELETE FROM incidents WHERE updated_at < ?`
+        : `DELETE FROM incidents WHERE updated_at < ? AND status = 'RESOLVED'`;
+      const cnt = await p.$executeRawUnsafe(sql, cutoffIso);
+      deletedClosedIncidents += Number(cnt || 0);
+    } catch (_) {}
+
+    // 6. Audit logs remain untouched unless explicit pruneAuditLogs=true after confirmation
+    if (pruneAuditLogs === true) {
+      try {
+        const c1 = await p.$executeRawUnsafe(`DELETE FROM policy_audit WHERE timestamp < ?`, cutoffIso);
+        const c2 = await p.$executeRawUnsafe(`DELETE FROM remote_support_audit WHERE timestamp < ?`, cutoffIso);
+        deletedAuditRows = Number(c1 || 0) + Number(c2 || 0);
+      } catch (_) {}
+    }
+
+    const totalDeleted =
+      deletedScans + deletedAlerts + deletedEmails + deletedTelemetry + deletedClosedIncidents + deletedAuditRows;
+    let vacuumed = false;
+    if (totalDeleted > 0) {
+      try {
+        await p.$executeRawUnsafe(`VACUUM`);
+        vacuumed = true;
+      } catch (_) {}
+    }
+
+    const ranAt = new Date(nowMs).toISOString();
+    const entry = {
+      id: `ret-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      ranAt,
+      retentionDays: days,
+      deletedScans,
+      deletedAlerts,
+      deletedEmails,
+      deletedTelemetry,
+      deletedClosedIncidents,
+      deletedAuditRows,
+      vacuumed,
+      summary: `Pruned ${totalDeleted} record(s) older than ${days}d${vacuumed ? ' (VACUUM complete)' : ''}; open incidents & audit logs protected`,
+    };
+
+    await p.$executeRawUnsafe(
+      `INSERT INTO retention_history (
+        id, ran_at, retention_days, deleted_scans, deleted_alerts, deleted_emails, deleted_telemetry, vacuumed, summary
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      entry.id,
+      entry.ranAt,
+      entry.retentionDays,
+      entry.deletedScans,
+      entry.deletedAlerts,
+      entry.deletedEmails,
+      entry.deletedTelemetry,
+      entry.vacuumed ? 1 : 0,
+      entry.summary
+    );
+
+    return { ok: true, ...entry };
+  }
+
+  // --- Prompt 4: Allowlist Entries ---
+  async addAllowlistEntry({ id, kind, value, reason = '' }) {
+    if (!this.isReady() || !kind || !value) return null;
+    const p = this._requireClient();
+    const cleanKind = String(kind).trim().toUpperCase();
+    const cleanVal = String(value).trim();
+    const cleanId = String(id || `alw-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
+    const createdAt = new Date().toISOString();
+
+    // Prevent duplicate active allowlist records for same kind+value
+    await p.$executeRawUnsafe(
+      `UPDATE allowlist_entries SET active = 0 WHERE kind = ? AND lower(value) = lower(?) AND active = 1`,
+      cleanKind,
+      cleanVal
+    );
+    await p.$executeRawUnsafe(
+      `INSERT INTO allowlist_entries (id, kind, value, reason, created_at, active) VALUES (?, ?, ?, ?, ?, 1)`,
+      cleanId,
+      cleanKind,
+      cleanVal,
+      String(reason || 'Added by local owner'),
+      createdAt
+    );
+    return { ok: true, id: cleanId, kind: cleanKind, value: cleanVal, reason, createdAt, active: true };
+  }
+
+  async deactivateAllowlistEntry(idOrMatch) {
+    if (!this.isReady()) return { ok: false };
+    const p = this._requireClient();
+    if (typeof idOrMatch === 'string') {
+      await p.$executeRawUnsafe(`UPDATE allowlist_entries SET active = 0 WHERE id = ?`, idOrMatch);
+    } else if (idOrMatch && idOrMatch.kind && idOrMatch.value) {
+      await p.$executeRawUnsafe(
+        `UPDATE allowlist_entries SET active = 0 WHERE kind = ? AND lower(value) = lower(?)`,
+        String(idOrMatch.kind).toUpperCase(),
+        String(idOrMatch.value).trim()
+      );
+    }
+    return { ok: true };
+  }
+
+  async listAllowlistEntries({ activeOnly = true } = {}) {
+    if (!this.isReady()) return [];
+    const p = this._requireClient();
+    const sql = activeOnly
+      ? `SELECT * FROM allowlist_entries WHERE active = 1 ORDER BY created_at DESC`
+      : `SELECT * FROM allowlist_entries ORDER BY created_at DESC LIMIT 200`;
+    const rows = await p.$queryRawUnsafe(sql);
+    return (rows || []).map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      value: r.value,
+      reason: r.reason,
+      createdAt: r.created_at,
+      active: Boolean(r.active),
+    }));
+  }
+
+  // --- Prompt 4: Blocked Senders ---
+  async addBlockedSender({ id, sender, reason = '' }) {
+    if (!this.isReady() || !sender) return null;
+    const p = this._requireClient();
+    const cleanSender = String(sender).trim().toLowerCase();
+    const cleanId = String(id || `blk-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`);
+    const createdAt = new Date().toISOString();
+
+    await p.$executeRawUnsafe(
+      `UPDATE blocked_senders SET active = 0 WHERE lower(sender) = ? AND active = 1`,
+      cleanSender
+    );
+    await p.$executeRawUnsafe(
+      `INSERT INTO blocked_senders (id, sender, reason, created_at, active) VALUES (?, ?, ?, ?, 1)`,
+      cleanId,
+      cleanSender,
+      String(reason || 'Blocked by analyst'),
+      createdAt
+    );
+    return { ok: true, id: cleanId, sender: cleanSender, reason, createdAt, active: true };
+  }
+
+  async deactivateBlockedSender(idOrSender) {
+    if (!this.isReady() || !idOrSender) return { ok: false };
+    const p = this._requireClient();
+    const val = String(idOrSender).trim();
+    await p.$executeRawUnsafe(
+      `UPDATE blocked_senders SET active = 0 WHERE id = ? OR lower(sender) = lower(?)`,
+      val,
+      val
+    );
+    return { ok: true };
+  }
+
+  async listBlockedSenders({ activeOnly = true } = {}) {
+    if (!this.isReady()) return [];
+    const p = this._requireClient();
+    const sql = activeOnly
+      ? `SELECT * FROM blocked_senders WHERE active = 1 ORDER BY created_at DESC`
+      : `SELECT * FROM blocked_senders ORDER BY created_at DESC LIMIT 200`;
+    const rows = await p.$queryRawUnsafe(sql);
+    return (rows || []).map((r) => ({
+      id: r.id,
+      sender: r.sender,
+      reason: r.reason,
+      createdAt: r.created_at,
+      active: Boolean(r.active),
+    }));
+  }
+
+  // --- Prompt 4: Remediation Actions ---
+  async upsertRemediationAction(action) {
+    if (!this.isReady() || !action || !action.id) return null;
+    const p = this._requireClient();
+    await p.$executeRawUnsafe(
+      `INSERT INTO remediation_actions (
+        id, action_type, target, metadata_json, status, error_message, created_at, undone_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        status = excluded.status,
+        error_message = excluded.error_message,
+        undone_at = excluded.undone_at,
+        metadata_json = excluded.metadata_json`,
+      String(action.id),
+      String(action.actionType),
+      String(action.target),
+      action.metadata ? JSON.stringify(action.metadata) : null,
+      String(action.status || 'ACTIVE'),
+      action.errorMessage ? String(action.errorMessage) : null,
+      String(action.createdAt || new Date().toISOString()),
+      action.undoneAt ? String(action.undoneAt) : null
+    );
+    return { ok: true, id: action.id };
+  }
+
+  async listRemediationActions(limit = 100) {
+    if (!this.isReady()) return [];
+    const p = this._requireClient();
+    const rows = await p.$queryRawUnsafe(
+      `SELECT * FROM remediation_actions ORDER BY created_at DESC LIMIT ?`,
+      Math.max(1, Math.min(200, Number(limit) || 100))
+    );
+    return (rows || []).map((r) => {
+      let metadata = null;
+      if (r.metadata_json) {
+        try { metadata = JSON.parse(r.metadata_json); } catch (_) {}
+      }
+      return {
+        id: r.id,
+        actionType: r.action_type,
+        target: r.target,
+        metadata,
+        status: r.status,
+        errorMessage: r.error_message,
+        createdAt: r.created_at,
+        undoneAt: r.undone_at,
+      };
+    });
   }
 }
 

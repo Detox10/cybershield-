@@ -18,6 +18,7 @@ import {
   Bookmark,
   FolderOpen,
 } from "lucide-react";
+import { ConsentConfirmDialog } from "./ConsentConfirmDialog";
 import {
   BarChart,
   Bar,
@@ -154,6 +155,16 @@ export const ThreatGraphView: React.FC<ThreatGraphViewProps> = ({ onOpenAlert })
   const [selectedTableKeys, setSelectedTableKeys] = useState<string[]>([]);
   const [savedViewsMap, setSavedViewsMap] = useState<Record<string, any>>({});
   const savedViewNames = useMemo(() => Object.keys(savedViewsMap), [savedViewsMap]);
+  const [graphConsent, setGraphConsent] = useState<{
+    title: string;
+    targetLabel: string;
+    effectDescription: string;
+    requiresUac?: boolean;
+    danger?: boolean;
+    confirmLabel: string;
+    run: () => Promise<void>;
+  } | null>(null);
+  const [isExecutingGraphRem, setIsExecutingGraphRem] = useState(false);
 
   useEffect(() => {
     const loadViews = async () => {
@@ -997,7 +1008,7 @@ export const ThreatGraphView: React.FC<ThreatGraphViewProps> = ({ onOpenAlert })
 
                 {policyActions[selectedNode.id] && (
                   <div className="p-2.5 rounded-xl cs-glass-subtle text-[11px]" style={{ color: "var(--cs-accent)" }}>
-                    Policy Logged: <strong>{policyActions[selectedNode.id].status}</strong>
+                    Remediation Status: <strong>{policyActions[selectedNode.id].actionLabel}</strong>
                   </div>
                 )}
 
@@ -1007,25 +1018,133 @@ export const ThreatGraphView: React.FC<ThreatGraphViewProps> = ({ onOpenAlert })
                     size="sm"
                     className="w-full"
                     onClick={() => {
-                      recordPolicyAction(selectedNode.id, "ACKNOWLEDGED", `Added ${selectedNode.title} to allowlist`);
-                      glassToast.success("Allowlist Logged (Policy Logged)", selectedNode.title);
+                      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                      const kind =
+                        selectedNode.type === "process"
+                          ? "PROCESS"
+                          : selectedNode.type === "endpoint"
+                          ? "IP"
+                          : selectedNode.type === "email"
+                          ? "SENDER"
+                          : "PATH";
+                      const value =
+                        selectedNode.type === "email"
+                          ? String((selectedNode.raw as any)?.sender || selectedNode.title)
+                          : selectedNode.title;
+                      setGraphConsent({
+                        title: `Add ${kind} to Allowlist`,
+                        targetLabel: `${kind}: ${value}`,
+                        effectDescription: "Persists an active allowlist exclusion in SQLite and appends a SHA-256 policy audit entry.",
+                        danger: false,
+                        confirmLabel: "Add Allowlist",
+                        run: async () => {
+                          const res = cy?.addAllowlistEntry
+                            ? await cy.addAllowlistEntry({ kind, value, reason: "Allowed from Threat Graph" })
+                            : { ok: false, error: "IPC unavailable" };
+                          if (res?.ok) {
+                            recordPolicyAction(selectedNode.id, "ACKNOWLEDGED", `Allowlisted ${value}`);
+                            glassToast.success("Allowlist Updated", value);
+                          } else {
+                            glassToast.error("Allowlist Error", res?.error || "Failed");
+                          }
+                        },
+                      });
                     }}
                     icon={<CheckCircle2 className="w-3.5 h-3.5" />}
                   >
-                    Allowlist (Policy Logged)
+                    Add to Allowlist
                   </GlassButton>
-                  <GlassButton
-                    variant="danger"
-                    size="sm"
-                    className="w-full"
-                    onClick={() => {
-                      recordPolicyAction(selectedNode.id, "QUARANTINE_QUEUED", `Flagged/blocked ${selectedNode.title}`);
-                      glassToast.warning("Isolation Queued (Policy Logged)", selectedNode.title);
-                    }}
-                    icon={<Ban className="w-3.5 h-3.5" />}
-                  >
-                    Block / Isolate (Policy Logged)
-                  </GlassButton>
+                  {selectedNode.type !== "host" && (
+                    <GlassButton
+                      variant="danger"
+                      size="sm"
+                      className="w-full"
+                      onClick={async () => {
+                        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                        if (selectedNode.type === "endpoint") {
+                          const ip = String((selectedNode.raw as any)?.remoteAddress || selectedNode.title).trim();
+                          setGraphConsent({
+                            title: "Block IP via Windows Firewall",
+                            targetLabel: ip,
+                            effectDescription: `Creates CyberShield-Block-${ip}-IN and -OUT Windows Firewall rules. Never marks blocked if UAC is cancelled.`,
+                            requiresUac: true,
+                            danger: true,
+                            confirmLabel: "Block IP (UAC)",
+                            run: async () => {
+                              const res = cy?.blockIpFirewall
+                                ? await cy.blockIpFirewall({ ip, reason: "Isolated from Threat Graph" })
+                                : { ok: false, error: "IPC unavailable" };
+                              if (res?.ok) {
+                                recordPolicyAction(selectedNode.id, "QUARANTINE_QUEUED", `Blocked IP ${ip}`);
+                                glassToast.success("IP Blocked in Windows Firewall", ip);
+                              } else {
+                                glassToast.error("Firewall Block Failed", res?.error || "UAC denied or failed");
+                              }
+                            },
+                          });
+                        } else if (selectedNode.type === "process") {
+                          const pid = Number((selectedNode.raw as any)?.pid);
+                          const inspected = cy?.inspectProcessForKill ? await cy.inspectProcessForKill(pid) : null;
+                          if (inspected && !inspected.ok) {
+                            glassToast.error("Protected / Unavailable Process", inspected.error);
+                            return;
+                          }
+                          const live = inspected?.process;
+                          setGraphConsent({
+                            title: "Terminate Process Safely",
+                            targetLabel: `${live?.name || selectedNode.title} (PID ${pid})`,
+                            effectDescription: `Terminates PID ${pid}${live?.exePath ? ` (${live.exePath})` : ""} after verifying no PID reuse occurred.`,
+                            danger: true,
+                            confirmLabel: "Terminate Process",
+                            run: async () => {
+                              const res = cy?.killProcessSafe
+                                ? await cy.killProcessSafe({
+                                    pid,
+                                    processName: live?.name || selectedNode.title,
+                                    expectedExePath: live?.exePath || "",
+                                    expectedStartTime: live?.startTime || "",
+                                    reason: "Killed from Threat Graph",
+                                  })
+                                : { ok: false, error: "IPC unavailable" };
+                              if (res?.ok) {
+                                recordPolicyAction(selectedNode.id, "QUARANTINE_QUEUED", `Terminated PID ${pid}`);
+                                glassToast.success("Process Terminated", `${live?.name || selectedNode.title} (${pid})`);
+                              } else {
+                                glassToast.error("Kill Process Refused / Failed", res?.error || "Failed");
+                              }
+                            },
+                          });
+                        } else if (selectedNode.type === "email") {
+                          const sender = String((selectedNode.raw as any)?.sender || selectedNode.title).trim();
+                          setGraphConsent({
+                            title: "Block Email Sender",
+                            targetLabel: sender,
+                            effectDescription: "Persists sender in SQLite blocked_senders so future emails trigger HIGH_RISK alerts.",
+                            danger: true,
+                            confirmLabel: "Block Sender",
+                            run: async () => {
+                              const res = cy?.blockEmailSender
+                                ? await cy.blockEmailSender({ sender, reason: "Blocked from Threat Graph" })
+                                : { ok: false, error: "IPC unavailable" };
+                              if (res?.ok) {
+                                recordPolicyAction(selectedNode.id, "QUARANTINE_QUEUED", `Blocked sender ${sender}`);
+                                glassToast.success("Sender Blocked", sender);
+                              } else {
+                                glassToast.error("Block Sender Failed", res?.error || "Failed");
+                              }
+                            },
+                          });
+                        }
+                      }}
+                      icon={<Ban className="w-3.5 h-3.5" />}
+                    >
+                      {selectedNode.type === "endpoint"
+                        ? "Block IP (Firewall)"
+                        : selectedNode.type === "process"
+                        ? "Terminate Process"
+                        : "Block Sender"}
+                    </GlassButton>
+                  )}
                   <GlassButton
                     variant="primary"
                     size="sm"
@@ -1152,6 +1271,27 @@ export const ThreatGraphView: React.FC<ThreatGraphViewProps> = ({ onOpenAlert })
           </div>
         </div>
       )}
+      <ConsentConfirmDialog
+        open={Boolean(graphConsent)}
+        title={graphConsent?.title || ""}
+        targetLabel={graphConsent?.targetLabel || ""}
+        effectDescription={graphConsent?.effectDescription || ""}
+        requiresUac={graphConsent?.requiresUac}
+        danger={graphConsent?.danger}
+        confirmLabel={graphConsent?.confirmLabel}
+        isSubmitting={isExecutingGraphRem}
+        onConfirm={async () => {
+          if (!graphConsent) return;
+          setIsExecutingGraphRem(true);
+          try {
+            await graphConsent.run();
+          } finally {
+            setIsExecutingGraphRem(false);
+            setGraphConsent(null);
+          }
+        }}
+        onCancel={() => setGraphConsent(null)}
+      />
     </div>
   );
 };

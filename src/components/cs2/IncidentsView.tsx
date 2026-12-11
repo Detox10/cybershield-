@@ -11,7 +11,12 @@ import {
   Plus,
   MessageSquarePlus,
   FileSpreadsheet,
+  ShieldBan,
+  ShieldCheck,
+  Wrench,
 } from "lucide-react";
+import { ConsentConfirmDialog } from "./ConsentConfirmDialog";
+import { RemediationCenterView } from "./RemediationCenterView";
 import { useTelemetryStore } from "@/store/telemetryStore";
 import {
   AlertDrawerItem,
@@ -66,6 +71,17 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({ onOpenAlert }) => 
   const [newSeverity, setNewSeverity] = useState<"HIGH" | "MEDIUM" | "CRITICAL">("HIGH");
   const [newDescription, setNewDescription] = useState("");
   const [isCreating, setIsCreating] = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<"BOARD" | "REMEDIATION">("BOARD");
+  const [playbookConsent, setPlaybookConsent] = useState<{
+    title: string;
+    targetLabel: string;
+    effectDescription: string;
+    requiresUac?: boolean;
+    danger?: boolean;
+    confirmLabel: string;
+    run: () => Promise<void>;
+  } | null>(null);
+  const [isRunningPlaybook, setIsRunningPlaybook] = useState(false);
 
   const loadIncidentMeta = useCallback(async () => {
     try {
@@ -336,13 +352,187 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({ onOpenAlert }) => 
     [policyActions]
   );
 
+  const executePlaybookWithConsent = async () => {
+    if (!playbookConsent) return;
+    setIsRunningPlaybook(true);
+    try {
+      await playbookConsent.run();
+      await fetchData();
+    } finally {
+      setIsRunningPlaybook(false);
+      setPlaybookConsent(null);
+    }
+  };
+
+  const triggerRowPlaybook = (item: RealIncidentRow, kind: "ALLOWLIST" | "ISOLATE" | "REPORT") => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (kind === "ALLOWLIST") {
+      const sha = typeof item.raw?.sha256 === "string" ? item.raw.sha256 : "";
+      const alKind = sha ? "HASH" : item.sourceKind === "email" ? "SENDER" : "PATH";
+      const alValue = sha || (item.sourceKind === "email" ? String(item.raw?.sender || item.vector) : item.title);
+      setPlaybookConsent({
+        title: "Add Finding to Allowlist",
+        targetLabel: `${alKind}: ${alValue}`,
+        effectDescription: "Persists an active allowlist exclusion in SQLite so matching indicators are suppressed on subsequent scans.",
+        danger: false,
+        confirmLabel: "Allowlist",
+        run: async () => {
+          const res = cy?.addAllowlistEntry
+            ? await cy.addAllowlistEntry({ kind: alKind, value: alValue, reason: `Playbook allowlist from ${item.title}` })
+            : await fetch("/api/remediation/allowlist", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ kind: alKind, value: alValue }),
+              }).then((r) => r.json());
+          if (res?.ok) {
+            recordPolicyAction(item.id, "ACKNOWLEDGED", `Allowlisted ${alValue}`);
+            glassToast.success("Allowlist Saved", alValue);
+          } else {
+            glassToast.error("Allowlist Failed", res?.error || "Unable to save allowlist");
+          }
+        },
+      });
+      return;
+    }
+
+    if (kind === "REPORT") {
+      setPlaybookConsent({
+        title: "Open Phishing Report Draft",
+        targetLabel: String(item.raw?.sender || item.title),
+        effectDescription: "Formats a structured plain-text incident summary and opens a mailto: draft in your default mail client (never auto-submitted).",
+        danger: false,
+        confirmLabel: "Open Draft",
+        run: async () => {
+          const res = cy?.reportPhishingEmail
+            ? await cy.reportPhishingEmail({
+                subject: item.title,
+                sender: String(item.raw?.sender || item.vector),
+                riskLevel: item.statusLabel,
+                riskScore: Number(item.raw?.riskScore || 75),
+                findings: Array.isArray(item.raw?.findings) ? item.raw.findings : [],
+              })
+            : { ok: false, error: "IPC unavailable" };
+          if (res?.ok) {
+            recordPolicyAction(item.id, "ACKNOWLEDGED", "Prepared phishing report draft");
+            glassToast.info("Mail Draft Ready", res.notice);
+          } else {
+            glassToast.error("Report Failed", res?.error || "Failed");
+          }
+        },
+      });
+      return;
+    }
+
+    if (item.sourceKind === "email") {
+      const sender = String(item.raw?.sender || item.vector || "").trim();
+      setPlaybookConsent({
+        title: "Block Email Sender",
+        targetLabel: sender,
+        effectDescription: "Saves this sender to SQLite blocked_senders so future emails from this sender/domain trigger HIGH_RISK alerts across CyberShield and its browser extension.",
+        danger: true,
+        confirmLabel: "Block Sender",
+        run: async () => {
+          const res = cy?.blockEmailSender
+            ? await cy.blockEmailSender({ sender, reason: `Incident playbook containment (${item.title})` })
+            : { ok: false, error: "IPC unavailable" };
+          if (res?.ok) {
+            await updateStage(item.id, "CONTAINED");
+            glassToast.success("Sender Blocked", `${sender} added to blocked_senders`);
+          } else {
+            glassToast.error("Block Sender Failed", res?.error || "Failed");
+          }
+        },
+      });
+      return;
+    }
+
+    if (item.sourceKind === "scan" && typeof item.raw?.originalPath === "string" && item.raw.originalPath) {
+      const targetPath = String(item.raw.originalPath);
+      setPlaybookConsent({
+        title: "Quarantine Flagged File",
+        targetLabel: targetPath,
+        effectDescription: "Moves and XOR-neutralizes this file into CyberShield's protected Quarantine Vault.",
+        danger: true,
+        confirmLabel: "Quarantine File",
+        run: async () => {
+          const res = cy?.quarantineFile
+            ? await cy.quarantineFile({ filePath: targetPath, reason: `Contained via Incident ${item.title}` })
+            : { ok: false, error: "IPC unavailable" };
+          if (res?.ok) {
+            await updateStage(item.id, "CONTAINED");
+            glassToast.success("File Quarantined", targetPath);
+          } else {
+            glassToast.error("Quarantine Failed", res?.error || "Failed");
+          }
+        },
+      });
+      return;
+    }
+
+    const ipMatch = `${item.title} ${item.vector} ${JSON.stringify(item.raw)}`.match(
+      /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/
+    );
+    if (ipMatch && ipMatch[0] && !ipMatch[0].startsWith("127.")) {
+      const ip = ipMatch[0];
+      setPlaybookConsent({
+        title: "Block Observed IP in Windows Firewall",
+        targetLabel: ip,
+        effectDescription: `Creates CyberShield-Block-${ip}-IN and -OUT Windows Firewall rules via UAC.`,
+        requiresUac: true,
+        danger: true,
+        confirmLabel: "Block IP (UAC)",
+        run: async () => {
+          const res = cy?.blockIpFirewall
+            ? await cy.blockIpFirewall({ ip, incidentId: item.id, reason: item.title })
+            : { ok: false, error: "IPC unavailable" };
+          if (res?.ok) {
+            await updateStage(item.id, "CONTAINED");
+            glassToast.success("Firewall Rule Created", `Blocked ${ip}`);
+          } else {
+            glassToast.error("Firewall Block Failed", res?.error || "UAC denied or failed");
+          }
+        },
+      });
+      return;
+    }
+
+    setPlaybookConsent({
+      title: "Mark Incident Contained",
+      targetLabel: item.title,
+      effectDescription: "Transitions this incident stage to CONTAINED in SQLite and appends an audit hash-chain entry.",
+      danger: false,
+      confirmLabel: "Mark Contained",
+      run: async () => {
+        await updateStage(item.id, "CONTAINED");
+      },
+    });
+  };
+
   const criticalCount = rows.filter((r) => r.severity === "CRITICAL").length;
   const warnCount = rows.filter((r) => r.severity === "WARNING").length;
   const loggedCount = rows.filter((r) => Boolean(policyActions[r.id])).length;
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* Top Workspace Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <SegmentedControl<"BOARD" | "REMEDIATION">
+          size="md"
+          ariaLabel="Incident response sections"
+          value={workspaceTab}
+          onChange={setWorkspaceTab}
+          options={[
+            { id: "BOARD", label: "Incidents & Playbooks" },
+            { id: "REMEDIATION", label: "Remediation Center" },
+          ]}
+        />
+      </div>
+
+      {workspaceTab === "REMEDIATION" ? (
+        <RemediationCenterView />
+      ) : (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <MetricCard
           label="Critical / High Alerts"
           value={criticalCount}
@@ -620,33 +810,63 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({ onOpenAlert }) => 
                                 </button>
                               </div>
                             ) : (
-                              <div className="flex flex-wrap items-center justify-between gap-1 pt-1">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setActiveNoteTarget(item.id);
-                                    setDraftNote("");
-                                  }}
-                                  className="inline-flex items-center gap-1 text-[10px] font-medium hover:underline cursor-pointer"
-                                  style={{ color: "var(--cs-accent)" }}
-                                >
-                                  <MessageSquarePlus className="w-3 h-3" />
-                                  <span>Add Note</span>
-                                </button>
+                              <div className="space-y-1.5 pt-1">
+                                <div className="flex flex-wrap items-center justify-between gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveNoteTarget(item.id);
+                                      setDraftNote("");
+                                    }}
+                                    className="inline-flex items-center gap-1 text-[10px] font-medium hover:underline cursor-pointer"
+                                    style={{ color: "var(--cs-accent)" }}
+                                  >
+                                    <MessageSquarePlus className="w-3 h-3" />
+                                    <span>Add Note</span>
+                                  </button>
 
-                                <select
-                                  aria-label={`Change stage for ${item.title}`}
-                                  value={item.stage}
-                                  onChange={(e) => updateStage(item.id, e.target.value as WorkflowStage)}
-                                  className="text-[10px] font-semibold rounded-lg px-1.5 py-0.5 cs-glass border cursor-pointer"
-                                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
-                                >
-                                  {STAGES.map((st) => (
-                                    <option key={st.id} value={st.id}>
-                                      {st.label}
-                                    </option>
-                                  ))}
-                                </select>
+                                  <select
+                                    aria-label={`Change stage for ${item.title}`}
+                                    value={item.stage}
+                                    onChange={(e) => updateStage(item.id, e.target.value as WorkflowStage)}
+                                    className="text-[10px] font-semibold rounded-lg px-1.5 py-0.5 cs-glass border cursor-pointer"
+                                    style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                                  >
+                                    {STAGES.map((st) => (
+                                      <option key={st.id} value={st.id}>
+                                        {st.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div className="flex flex-wrap gap-1 pt-1 border-t" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => triggerRowPlaybook(item, "ISOLATE")}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+                                  >
+                                    <ShieldBan className="w-2.5 h-2.5" />
+                                    <span>{item.sourceKind === "email" ? "Block Sender" : "Contain"}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => triggerRowPlaybook(item, "ALLOWLIST")}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 cursor-pointer"
+                                  >
+                                    <ShieldCheck className="w-2.5 h-2.5" />
+                                    <span>Allowlist</span>
+                                  </button>
+                                  {item.sourceKind === "email" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => triggerRowPlaybook(item, "REPORT")}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#2F5BFF]/10 text-[#2F5BFF] hover:bg-[#2F5BFF]/20 cursor-pointer"
+                                    >
+                                      <Wrench className="w-2.5 h-2.5" />
+                                      <span>Report</span>
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             )}
                           </div>
@@ -660,6 +880,21 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({ onOpenAlert }) => 
           </div>
         )}
       </GlassCard>
+        </>
+      )}
+
+      <ConsentConfirmDialog
+        open={Boolean(playbookConsent)}
+        title={playbookConsent?.title || ""}
+        targetLabel={playbookConsent?.targetLabel || ""}
+        effectDescription={playbookConsent?.effectDescription || ""}
+        requiresUac={playbookConsent?.requiresUac}
+        danger={playbookConsent?.danger}
+        confirmLabel={playbookConsent?.confirmLabel}
+        isSubmitting={isRunningPlaybook}
+        onConfirm={executePlaybookWithConsent}
+        onCancel={() => setPlaybookConsent(null)}
+      />
     </div>
   );
 };

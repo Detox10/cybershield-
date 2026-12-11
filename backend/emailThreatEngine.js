@@ -129,6 +129,50 @@ function detectMagicType(buffer) {
 }
 
 class EmailThreatEngine {
+  static async evaluateSenderPolicies(senderAddress, messageId, options = {}) {
+    const clean = String(senderAddress || '').trim().toLowerCase();
+    if (!clean) return { blockedFinding: null, allowlisted: false };
+
+    let blockedList = Array.isArray(options.blockedSenders) ? options.blockedSenders : null;
+    if (!blockedList) {
+      try {
+        const { persistenceStore } = require('./persistenceStore');
+        if (persistenceStore && typeof persistenceStore.isReady === 'function' && persistenceStore.isReady()) {
+          blockedList = await persistenceStore.listBlockedSenders({ activeOnly: true });
+        }
+      } catch (_) {}
+    }
+
+    const senderDomain = clean.includes('@') ? clean.split('@')[1] : '';
+    for (const entry of blockedList || []) {
+      if (!entry || entry.active === false) continue;
+      const target = String(entry.sender || entry || '').trim().toLowerCase();
+      if (!target) continue;
+      const matched =
+        clean === target ||
+        (target.startsWith('@') && senderDomain && senderDomain === target.slice(1)) ||
+        (!target.includes('@') && senderDomain && senderDomain === target);
+      if (matched) {
+        return {
+          blockedFinding: {
+            findingId: `fnd-${crypto.randomUUID()}`,
+            messageId,
+            timestamp: new Date().toISOString(),
+            severity: 'CRITICAL',
+            rule: 'BLOCKED_SENDER',
+            evidence: `Sender '${senderAddress}' matched user Blocked Senders list ('${target}')`,
+            explanation: entry.reason || 'This sender or domain was explicitly blocked via CyberShield Remediation.',
+            source: 'POLICY_BLOCKLIST',
+            recommendedAction: 'Quarantine message and do not reply or open attachments.',
+            confidenceMethod: 'EXPLICIT_BLOCKLIST',
+          },
+          allowlisted: false,
+        };
+      }
+    }
+    return { blockedFinding: null, allowlisted: false };
+  }
+
   /**
    * Parse and analyze an EML string or Buffer
    */
@@ -150,7 +194,7 @@ class EmailThreatEngine {
         parsed = await simpleParser(emlInput);
       } else if (emlInput && typeof emlInput === 'object') {
         if (!(emlInput.headers instanceof Map)) {
-          return await this.analyzeStructuredEmail(emlInput);
+          return await this.analyzeStructuredEmail(emlInput, options);
         }
         parsed = emlInput;
       } else {
@@ -222,6 +266,9 @@ class EmailThreatEngine {
     const contentAnalysis = this.analyzeContentHeuristics(subject, parsed.text || '', senderAddress, messageId);
     findings.push(...contentAnalysis.findings);
 
+    const senderPolicy = await this.evaluateSenderPolicies(senderAddress, messageId, options);
+    if (senderPolicy.blockedFinding) findings.push(senderPolicy.blockedFinding);
+
     // 5. Calculate Final Risk Score and Classification
     let riskScore = 0;
     for (const f of findings) {
@@ -267,7 +314,7 @@ class EmailThreatEngine {
    * Analyze a structured webmail DOM payload (from browser extension)
    * safely without requiring raw MIME headers.
    */
-  static async analyzeStructuredEmail(payload = {}) {
+  static async analyzeStructuredEmail(payload = {}, options = {}) {
     if (!payload || typeof payload !== 'object') {
       throw new Error('Invalid structured email payload');
     }
@@ -342,6 +389,9 @@ class EmailThreatEngine {
 
     const contentAnalysis = this.analyzeContentHeuristics(subject, bodyText, senderAddress, messageId);
     findings.push(...contentAnalysis.findings);
+
+    const senderPolicy = await this.evaluateSenderPolicies(senderAddress, messageId, options);
+    if (senderPolicy.blockedFinding) findings.push(senderPolicy.blockedFinding);
 
     let riskScore = 0;
     for (const f of findings) {

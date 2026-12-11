@@ -111,6 +111,21 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/compute/retry" && method === "POST") data = await cy.retryComputeJob(body);
             else if (url === "/api/compute/cancel" && method === "POST") data = await cy.cancelComputeJob(body);
             else if (url === "/api/compute/emergency-stop" && method === "POST") data = await cy.emergencyStopCompute();
+            else if (url === "/api/scheduler/scans" && method === "GET") data = await cy.listScheduledScans();
+            else if (url === "/api/scheduler/scans" && method === "POST") data = await cy.configureScheduledScan(body);
+            else if (url === "/api/scheduler/run-now" && method === "POST") data = await cy.runScheduledScanNow(body);
+            else if (url === "/api/scheduler/retention" && method === "GET") data = await cy.getRetentionHistory();
+            else if (url === "/api/scheduler/retention" && method === "POST") data = await cy.runRetentionPruneNow(body);
+            else if (url === "/api/remediation/state" && method === "GET") data = await cy.getRemediationState();
+            else if (url === "/api/remediation/block-ip" && method === "POST") data = await cy.blockIpFirewall(body);
+            else if (url === "/api/remediation/unblock-ip" && method === "POST") data = await cy.unblockIpFirewall(body);
+            else if (url === "/api/remediation/kill-process" && method === "POST") data = await cy.killProcessSafe(body);
+            else if (url === "/api/remediation/allowlist" && method === "POST") data = await cy.addAllowlistEntry(body);
+            else if (url === "/api/remediation/allowlist/remove" && method === "POST") data = await cy.removeAllowlistEntry(body);
+            else if (url === "/api/remediation/block-sender" && method === "POST") data = await cy.blockEmailSender(body);
+            else if (url === "/api/remediation/unblock-sender" && method === "POST") data = await cy.unblockEmailSender(body);
+            else if (url === "/api/remediation/report-phishing" && method === "POST") data = await cy.reportPhishingEmail(body);
+            else if (url === "/api/remediation/undo" && method === "POST") data = await cy.undoRemediationAction(body);
             else if (url.startsWith("/api/virustotal")) {
                 data = await cy.analyzeFile(url);
             }

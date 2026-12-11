@@ -154,9 +154,10 @@ export const ComputePoolView: React.FC = () => {
       setActionError("Directory picker is available in the Electron desktop app.");
       return;
     }
-    const dir = await cy.selectDirectory();
-    if (dir && typeof dir === "string") {
-      setManifestDirPath(dir);
+    const picked = await cy.selectDirectory();
+    const resolved = typeof picked === "string" ? picked : picked?.path;
+    if (resolved && typeof resolved === "string") {
+      setManifestDirPath(resolved);
     }
   };
 

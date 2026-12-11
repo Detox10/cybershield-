@@ -213,10 +213,33 @@ export const AppShell: React.FC = () => {
   };
 
   const handlePolicyAction = useCallback(
-    (item: AlertDrawerItem, status: PolicyActionStatus, actionLabel: string) => {
+    async (item: AlertDrawerItem, status: PolicyActionStatus, actionLabel: string) => {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const ev = item.evidence && !Array.isArray(item.evidence) ? (item.evidence as Record<string, any>) : null;
+      if (actionLabel === "Block Sender" && cy?.blockEmailSender) {
+        const sender = String(ev?.sender || ev?.fromAddress || item.subtitle || "").trim();
+        if (sender && sender.includes("@")) {
+          const res = await cy.blockEmailSender({ sender, reason: `Alert Drawer action for ${item.title}` });
+          if (res?.ok) {
+            recordPolicyAction(item.id, "QUARANTINE_QUEUED", `Blocked sender ${sender}`);
+            setActiveAlert((prev) => (prev && prev.id === item.id ? { ...prev, policyStatus: "QUARANTINE_QUEUED" } : prev));
+            glassToast.success("Sender Blocked in SQLite", `${sender} enforced by Email & Extension detectors`);
+            return;
+          }
+        }
+      }
+      if (actionLabel === "Quarantine" && cy?.quarantineFile && typeof ev?.originalPath === "string") {
+        const res = await cy.quarantineFile({ filePath: ev.originalPath, reason: item.title });
+        if (res?.ok) {
+          recordPolicyAction(item.id, "QUARANTINE_QUEUED", `Quarantined ${item.title}`);
+          setActiveAlert((prev) => (prev && prev.id === item.id ? { ...prev, policyStatus: "QUARANTINE_QUEUED" } : prev));
+          glassToast.success("File Quarantined", String(ev.originalPath));
+          return;
+        }
+      }
       recordPolicyAction(item.id, status, actionLabel);
       setActiveAlert((prev) => (prev && prev.id === item.id ? { ...prev, policyStatus: status } : prev));
-      glassToast.success(`Policy Logged: ${status}`, `${actionLabel} recorded for "${item.title}"`);
+      glassToast.success(`Action Recorded: ${status}`, `${actionLabel} saved to tamper-evident audit chain`);
     },
     [recordPolicyAction]
   );

@@ -80,6 +80,13 @@ export const SettingsFlow: React.FC = () => {
   const [wipeConfirmText, setWipeConfirmText] = useState("");
   const [isWiping, setIsWiping] = useState(false);
 
+  // Prompt 4: Scheduled Scans, Retention History, Allowlist & Blocked Senders
+  const [retentionHistory, setRetentionHistory] = useState<any[]>([]);
+  const [isPruning, setIsPruning] = useState(false);
+  const [scheduledScans, setScheduledScans] = useState<any[]>([]);
+  const [allowlistEntries, setAllowlistEntries] = useState<any[]>([]);
+  const [blockedSenders, setBlockedSenders] = useState<any[]>([]);
+
   const handleVerifyIntegrity = async () => {
     setIsVerifyingIntegrity(true);
     try {
@@ -195,6 +202,21 @@ export const SettingsFlow: React.FC = () => {
       if (cy?.getAuditLogs) {
         const logs = await cy.getAuditLogs(25);
         if (Array.isArray(logs)) setAuditLogs(logs);
+      }
+      if (cy?.getRetentionHistory) {
+        const hist = await cy.getRetentionHistory(15);
+        if (Array.isArray(hist)) setRetentionHistory(hist);
+      }
+      if (cy?.listScheduledScans) {
+        const sc = await cy.listScheduledScans();
+        if (Array.isArray(sc)) setScheduledScans(sc);
+      }
+      if (cy?.getRemediationState) {
+        const rem = await cy.getRemediationState();
+        if (rem) {
+          setAllowlistEntries(Array.isArray(rem.allowlist) ? rem.allowlist : []);
+          setBlockedSenders(Array.isArray(rem.blockedSenders) ? rem.blockedSenders : []);
+        }
       }
     } catch (_) {}
   };
@@ -721,6 +743,58 @@ export const SettingsFlow: React.FC = () => {
               </label>
 
               <div className="p-3 rounded-2xl cs-glass-subtle space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                      SQLite Auto-Pruning &amp; Scheduled Scans
+                    </div>
+                    <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                      Prunes scans, alerts, emails &amp; telemetry &gt; {retentionDays}d; open incidents &amp; audit chains preserved.
+                    </div>
+                  </div>
+                  <GlassButton
+                    variant="secondary"
+                    size="sm"
+                    loading={isPruning}
+                    onClick={async () => {
+                      setIsPruning(true);
+                      try {
+                        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                        const res = cy?.runRetentionPruneNow
+                          ? await cy.runRetentionPruneNow({ retentionDays })
+                          : await fetch("/api/scheduler/retention", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ retentionDays }),
+                            }).then((r) => r.json());
+                        if (res?.ok) {
+                          glassToast.success("Retention Prune Complete", res.summary);
+                          await loadKeychainAndAudit();
+                        } else {
+                          glassToast.error("Retention Prune Failed", res?.error || "Failed");
+                        }
+                      } finally {
+                        setIsPruning(false);
+                      }
+                    }}
+                  >
+                    Run Retention Prune Now
+                  </GlassButton>
+                </div>
+                {scheduledScans[0] && (
+                  <div className="text-[11px] font-mono pt-1 border-t" style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-secondary)" }}>
+                    Scheduled Folder ({scheduledScans[0].frequency}): {scheduledScans[0].nextRunAt ? `Next run ${new Date(scheduledScans[0].nextRunAt).toLocaleString()}` : "Paused"}
+                  </div>
+                )}
+                {retentionHistory.length > 0 && (
+                  <div className="text-[10px] font-mono space-y-1 pt-1 border-t" style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-muted)" }}>
+                    <div>Last Prune: {new Date(retentionHistory[0].ranAt).toLocaleString()}</div>
+                    <div>{retentionHistory[0].summary}</div>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 rounded-2xl cs-glass-subtle space-y-2 text-xs">
                 <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
                   WebRTC STUN/TURN &amp; Co-Work Transfer Cap
                 </div>
@@ -870,6 +944,79 @@ export const SettingsFlow: React.FC = () => {
           </GlassCard>
         </div>
       </div>
+
+      {/* Active Allowlist & Blocked Senders Management */}
+      <GlassCard
+        title={`Active Exclusions (${allowlistEntries.length}) & Blocked Senders (${blockedSenders.length})`}
+        subtitle="SQLite exclusions honored by scanners and email threat detectors"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-2">
+            <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+              Allowlist Entries
+            </div>
+            {allowlistEntries.length === 0 ? (
+              <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>No allowlist entries active.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {allowlistEntries.map((al) => (
+                  <div key={al.id} className="p-2 rounded-xl cs-glass-subtle flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <StatusPill tone="accent" label={al.kind} size="sm" />
+                      <div className="font-mono text-[10px] truncate mt-0.5">{al.value}</div>
+                    </div>
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={async () => {
+                        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                        if (cy?.removeAllowlistEntry) {
+                          await cy.removeAllowlistEntry({ id: al.id });
+                          glassToast.success("Allowlist Entry Removed", al.value);
+                          await loadKeychainAndAudit();
+                        }
+                      }}
+                    >
+                      Remove
+                    </GlassButton>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+              Blocked Email Senders
+            </div>
+            {blockedSenders.length === 0 ? (
+              <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>No blocked senders active.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {blockedSenders.map((bs) => (
+                  <div key={bs.id} className="p-2 rounded-xl cs-glass-subtle flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] truncate">{bs.sender}</span>
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={async () => {
+                        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                        if (cy?.unblockEmailSender) {
+                          await cy.unblockEmailSender({ id: bs.id, sender: bs.sender });
+                          glassToast.success("Sender Unblocked", bs.sender);
+                          await loadKeychainAndAudit();
+                        }
+                      }}
+                    >
+                      Unblock
+                    </GlassButton>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </GlassCard>
 
       {/* Tamper-Evident Audit Hash Chain & Local Audit Trail */}
       <GlassCard
