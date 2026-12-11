@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { persistenceStore } = require('./persistenceStore');
 
 const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_INVITE_EXPIRY_MS = 10 * 60 * 1000;
@@ -46,9 +47,42 @@ function sanitizeLabel(input, fallback, maxLen = 64) {
 }
 
 class RemoteSupportManager {
-  constructor() {
+  constructor(options = {}) {
+    this.persistence = options.persistence !== undefined ? options.persistence : persistenceStore;
     this.sessions = new Map();
     this.sessionsByCode = new Map();
+    this.auditLog = [];
+  }
+
+  _persistSession(session) {
+    if (this.persistence && typeof this.persistence.isReady === 'function' && this.persistence.isReady()) {
+      this.persistence.upsertRemoteSupportSession(session).catch((err) => {
+        console.warn('[RemoteSupportManager] Session persist error:', err.message);
+      });
+    }
+  }
+
+  async loadFromPersistence() {
+    if (!this.persistence || !this.persistence.isReady()) return;
+    const savedAudit = await this.persistence.listRemoteSupportAudit(MAX_AUDIT_ENTRIES);
+    const savedSessions = await this.persistence.listRemoteSupportSessions(50);
+
+    for (const s of savedSessions) {
+      if (s.state !== 'ENDED') {
+        s.state = 'ENDED';
+        s.endedAt = new Date().toISOString();
+        s.endReason = 'Host application restarted';
+        await this.persistence.upsertRemoteSupportSession(s);
+      }
+      this.sessions.set(s.sessionId, s);
+    }
+
+    this.auditLog = savedAudit;
+  }
+
+  clearInMemoryState() {
+    this.sessions.clear();
+    this.sessionsByCode.clear();
     this.auditLog = [];
   }
 
@@ -60,14 +94,19 @@ class RemoteSupportManager {
       operatorName: session.operatorName,
       targetName: session.targetName || null,
       state: session.state,
-      viewOnly: true,
-      remoteControlAllowed: false,
+      viewOnly: session.viewOnly !== false,
+      remoteControlAllowed: Boolean(session.remoteControlAllowed),
       reason: extra.reason || null,
       timestamp: new Date().toISOString()
     };
     this.auditLog.unshift(entry);
     if (this.auditLog.length > MAX_AUDIT_ENTRIES) {
       this.auditLog.length = MAX_AUDIT_ENTRIES;
+    }
+    if (this.persistence && typeof this.persistence.isReady === 'function' && this.persistence.isReady()) {
+      this.persistence.appendRemoteSupportAudit(entry).catch((err) => {
+        console.warn('[RemoteSupportManager] Audit persist error:', err.message);
+      });
     }
     return entry;
   }
@@ -125,6 +164,7 @@ class RemoteSupportManager {
     this.sessions.set(sessionId, session);
     this.sessionsByCode.set(code, sessionId);
     this.sessionsByCode.set(numericId, sessionId);
+    this._persistSession(session);
     this.recordAudit('INVITE_CREATED', session);
 
     return {
@@ -227,6 +267,7 @@ class RemoteSupportManager {
     session.state = 'ACTIVE_VIEW_ONLY';
     session.approvedAt = new Date().toISOString();
 
+    this._persistSession(session);
     this.recordAudit('SESSION_APPROVED', session);
 
     return {
@@ -435,6 +476,7 @@ class RemoteSupportManager {
       session.state = 'ENDED';
       session.endedAt = new Date().toISOString();
       session.endReason = cleanReason;
+      this._persistSession(session);
       this.recordAudit('SESSION_ENDED', session, { reason: cleanReason });
     }
 
@@ -465,6 +507,7 @@ class RemoteSupportManager {
     session.targetToken = null;
     session.hostSignals = [];
     session.targetSignals = [];
+    this._persistSession(session);
     this.recordAudit('INVITE_EXPIRED', session, { reason });
   }
 

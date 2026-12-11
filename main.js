@@ -23,6 +23,7 @@ const {
   explainAlertWithAi,
 } = require('./backend/securityTools');
 const { initDb, getPrisma } = require('./backend/db');
+const { persistenceStore } = require('./backend/persistenceStore');
 const { EmailThreatEngine } = require('./backend/emailThreatEngine');
 const { EmailStorage } = require('./backend/emailStorage');
 const { getMailboxManager } = require('./backend/mailboxManager');
@@ -347,6 +348,17 @@ function setupIpc() {
           aiEvidence: incident.aiEvidence ? String(incident.aiEvidence) : null
         }
       });
+      await persistenceStore.upsertIncident({
+        id: res.id,
+        title: res.title,
+        severity: res.severity,
+        status: res.status,
+        stage: 'NEW',
+        vector: res.vector,
+        targetHost: res.targetHost,
+        description: res.aiSummary,
+        sourceKind: 'incident',
+      }).catch(() => {});
       return { success: true, data: res };
     } catch (e) {
       return { success: false, error: String(e) };
@@ -949,10 +961,135 @@ function setupIpc() {
       return { success: false, error: String(e.message || e) };
     }
   });
+
+  // --- VERSIONED SQLITE PERSISTENCE, TAMPER-EVIDENT AUDIT & ENCRYPTED BACKUP ---
+  ipcMain.handle('persistence:migrateLocalStorage', async (event, payload) => {
+    validateSender(event);
+    return await persistenceStore.migrateLocalStoragePayload(payload || {});
+  });
+
+  ipcMain.handle('persistence:verifyAuditIntegrity', async (event) => {
+    validateSender(event);
+    return await persistenceStore.verifyAuditIntegrity();
+  });
+
+  ipcMain.handle('persistence:getPolicyAudit', async (event, limit) => {
+    validateSender(event);
+    return await persistenceStore.listPolicyAuditMapAndHistory(limit || 100);
+  });
+
+  ipcMain.handle('persistence:recordPolicyAction', async (event, payload) => {
+    validateSender(event);
+    if (!payload || typeof payload !== 'object') return { ok: false, error: 'Invalid policy payload' };
+    return await persistenceStore.appendPolicyAudit(payload);
+  });
+
+  ipcMain.handle('persistence:getIncidentMeta', async (event) => {
+    validateSender(event);
+    const [stagesMap, stageHistory, notesMap] = await Promise.all([
+      persistenceStore.getIncidentStagesMap(),
+      persistenceStore.listIncidentStageHistory(100),
+      persistenceStore.getIncidentNotesMap(),
+    ]);
+    return { stagesMap, stageHistory, notesMap };
+  });
+
+  ipcMain.handle('persistence:setIncidentStage', async (event, payload) => {
+    validateSender(event);
+    return await persistenceStore.setIncidentStage(payload || {});
+  });
+
+  ipcMain.handle('persistence:addIncidentNote', async (event, payload) => {
+    validateSender(event);
+    return await persistenceStore.addIncidentNote(payload || {});
+  });
+
+  ipcMain.handle('persistence:getDeviceTags', async (event) => {
+    validateSender(event);
+    return await persistenceStore.getDeviceTagsMap();
+  });
+
+  ipcMain.handle('persistence:setDeviceTag', async (event, payload) => {
+    validateSender(event);
+    return await persistenceStore.setDeviceTag(payload || {});
+  });
+
+  ipcMain.handle('persistence:getGraphViews', async (event) => {
+    validateSender(event);
+    return await persistenceStore.listGraphViewsMap();
+  });
+
+  ipcMain.handle('persistence:saveGraphView', async (event, payload) => {
+    validateSender(event);
+    return await persistenceStore.saveGraphView(payload || {});
+  });
+
+  ipcMain.handle('persistence:exportCsBackup', async (event, payload) => {
+    validateSender(event);
+    const passphrase = typeof payload === 'string' ? payload : payload?.passphrase;
+    const enc = await persistenceStore.exportEncryptedBackup(passphrase);
+    if (!enc.ok) return enc;
+
+    const { dialog } = require('electron');
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save Encrypted CyberShield Backup',
+      defaultPath: `cybershield-backup-${new Date().toISOString().slice(0, 10)}.csbackup`,
+      filters: [{ name: 'CyberShield Encrypted Backup', extensions: ['csbackup'] }],
+    });
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true };
+    fs.writeFileSync(result.filePath, enc.content, { encoding: 'utf8', mode: 0o600 });
+    await persistenceStore.appendPolicyAudit({
+      itemId: 'system-backup',
+      status: 'ACKNOWLEDGED',
+      actionLabel: 'Exported encrypted .csbackup archive',
+      details: { fileName: path.basename(result.filePath) },
+    });
+    return { ok: true, filePath: result.filePath };
+  });
+
+  ipcMain.handle('persistence:importCsBackup', async (event, payload) => {
+    validateSender(event);
+    const passphrase = typeof payload === 'string' ? payload : payload?.passphrase;
+    if (!passphrase) return { ok: false, error: 'Passphrase is required' };
+
+    const { dialog } = require('electron');
+    const pick = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Encrypted CyberShield Backup (.csbackup)',
+      properties: ['openFile'],
+      filters: [{ name: 'CyberShield Encrypted Backup', extensions: ['csbackup', 'json'] }],
+    });
+    if (pick.canceled || !pick.filePaths?.[0]) return { ok: false, canceled: true };
+
+    const check = validateReadableUserFile(pick.filePaths[0], { maxBytes: 25 * 1024 * 1024 });
+    if (!check.ok) return { ok: false, error: check.error };
+
+    const raw = fs.readFileSync(check.resolvedPath, 'utf8');
+    const res = await persistenceStore.restoreEncryptedBackup(raw, passphrase);
+    if (res.ok) {
+      await computePoolManager.loadFromPersistence().catch(() => {});
+      await remoteSupportManager.loadFromPersistence().catch(() => {});
+    }
+    return res;
+  });
+
+  ipcMain.handle('persistence:deleteAllData', async (event) => {
+    validateSender(event);
+    const res = await persistenceStore.deleteAllUserData();
+    computePoolManager.clearInMemoryHistory();
+    remoteSupportManager.clearInMemoryState();
+    return res;
+  });
 }
 
 app.whenReady().then(async () => {
-  initDb();
+  const prismaInstance = initDb();
+  try {
+    await persistenceStore.init(prismaInstance);
+    await computePoolManager.loadFromPersistence();
+    await remoteSupportManager.loadFromPersistence();
+  } catch (err) {
+    console.error('PersistenceStore initialization error:', err);
+  }
   resourceGovernor.setElectronApp(app);
   try {
     extensionBridge.start();

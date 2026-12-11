@@ -84,7 +84,6 @@ interface OverviewTableRow {
 const NODE_WIDTH = 204;
 const CANVAS_W = 1080;
 const CANVAS_H = 560;
-const GRAPH_VIEWS_KEY = "cybershield_saved_graph_views_v1";
 
 const STATUS_TO_TONE: Record<GraphStatus, StatusTone> = {
   HEALTHY: "healthy",
@@ -153,15 +152,21 @@ export const ThreatGraphView: React.FC<ThreatGraphViewProps> = ({ onOpenAlert })
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [bottomDockOpen, setBottomDockOpen] = useState<boolean>(true);
   const [selectedTableKeys, setSelectedTableKeys] = useState<string[]>([]);
-  const [savedViewNames, setSavedViewNames] = useState<string[]>(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      const parsed = JSON.parse(localStorage.getItem(GRAPH_VIEWS_KEY) || "{}");
-      return Object.keys(parsed);
-    } catch (_) {
-      return [];
-    }
-  });
+  const [savedViewsMap, setSavedViewsMap] = useState<Record<string, any>>({});
+  const savedViewNames = useMemo(() => Object.keys(savedViewsMap), [savedViewsMap]);
+
+  useEffect(() => {
+    const loadViews = async () => {
+      try {
+        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+        const map = cy?.getGraphViews
+          ? await cy.getGraphViews()
+          : await fetch("/api/persistence/graph-views").then((r) => (r.ok ? r.json() : {}));
+        if (map && typeof map === "object") setSavedViewsMap(map);
+      } catch (_) {}
+    };
+    loadViews();
+  }, []);
 
   const dragStateRef = useRef<{
     kind: "pan" | "node" | null;
@@ -437,28 +442,35 @@ export const ThreatGraphView: React.FC<ThreatGraphViewProps> = ({ onOpenAlert })
     setCollapsedGroups({});
   };
 
-  const handleSavePresetView = () => {
-    const label = `Graph-${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  const handleSavePresetView = async () => {
+    const label = `Graph-${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+    const preset = { customPositions, collapsedGroups, zoom, pan };
+    setSavedViewsMap((prev) => ({ ...prev, [label]: preset }));
     try {
-      const existing = JSON.parse(localStorage.getItem(GRAPH_VIEWS_KEY) || "{}");
-      existing[label] = { customPositions, collapsedGroups, zoom, pan };
-      localStorage.setItem(GRAPH_VIEWS_KEY, JSON.stringify(existing));
-      setSavedViewNames(Object.keys(existing));
-      glassToast.success("Graph Layout Saved", `Stored preset "${label}" locally.`);
-    } catch (_) {}
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.saveGraphView) {
+        await cy.saveGraphView({ name: label, preset });
+      } else {
+        await fetch("/api/persistence/graph-views", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: label, preset }),
+        });
+      }
+      glassToast.success("Graph Layout Saved to SQLite", `Preset "${label}" persisted.`);
+    } catch (err: any) {
+      glassToast.error("Failed to Save Graph Preset", String(err));
+    }
   };
 
   const handleLoadPresetView = (label: string) => {
-    try {
-      const existing = JSON.parse(localStorage.getItem(GRAPH_VIEWS_KEY) || "{}");
-      const preset = existing[label];
-      if (!preset) return;
-      if (preset.customPositions) setCustomPositions(preset.customPositions);
-      if (preset.collapsedGroups) setCollapsedGroups(preset.collapsedGroups);
-      if (typeof preset.zoom === "number") setZoom(preset.zoom);
-      if (preset.pan) setPan(preset.pan);
-      glassToast.info("Loaded Graph Preset", label);
-    } catch (_) {}
+    const preset = savedViewsMap[label];
+    if (!preset) return;
+    if (preset.customPositions) setCustomPositions(preset.customPositions);
+    if (preset.collapsedGroups) setCollapsedGroups(preset.collapsedGroups);
+    if (typeof preset.zoom === "number") setZoom(preset.zoom);
+    if (preset.pan) setPan(preset.pan);
+    glassToast.info("Loaded Graph Preset", label);
   };
 
   const handleSaveSnapshot = useCallback(() => {

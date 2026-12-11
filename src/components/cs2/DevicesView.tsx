@@ -32,18 +32,6 @@ import {
 } from "./types";
 import { QrCodeSvg } from "./QrCodeSvg";
 
-const DEVICE_TAGS_KEY = "cybershield_device_tags_v1";
-
-function loadDeviceTags(): Record<string, string> {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = localStorage.getItem(DEVICE_TAGS_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch (_) {
-    return {};
-  }
-}
-
 export const DevicesView: React.FC = () => {
   const {
     telemetryStatus,
@@ -82,17 +70,40 @@ export const DevicesView: React.FC = () => {
   const [isLoadingDiag, setIsLoadingDiag] = useState<boolean>(false);
   const [isRequestingDiag, setIsRequestingDiag] = useState<boolean>(false);
   const [diagError, setDiagError] = useState<string | null>(null);
-  const [deviceTags, setDeviceTags] = useState<Record<string, string>>(() => loadDeviceTags());
+  const [deviceTags, setDeviceTags] = useState<Record<string, string>>({});
   const [editingTagId, setEditingTagId] = useState<string | null>(null);
   const [draftTag, setDraftTag] = useState<string>("");
 
-  const saveDeviceTag = (deviceId: string) => {
-    const next = { ...deviceTags, [deviceId]: draftTag.trim() || "Endpoint" };
-    setDeviceTags(next);
+  const loadTagsFromDb = useCallback(async () => {
     try {
-      localStorage.setItem(DEVICE_TAGS_KEY, JSON.stringify(next));
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const tags = cy?.getDeviceTags
+        ? await cy.getDeviceTags()
+        : await fetch("/api/persistence/device-tags").then((r) => (r.ok ? r.json() : {}));
+      if (tags && typeof tags === "object") setDeviceTags(tags);
     } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    loadTagsFromDb();
+  }, [loadTagsFromDb]);
+
+  const saveDeviceTag = async (deviceId: string) => {
+    const cleanTag = draftTag.trim() || "Endpoint";
+    setDeviceTags((prev) => ({ ...prev, [deviceId]: cleanTag }));
     setEditingTagId(null);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.setDeviceTag) {
+        await cy.setDeviceTag({ deviceId, tag: cleanTag });
+      } else {
+        await fetch("/api/persistence/device-tags", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deviceId, tag: cleanTag }),
+        });
+      }
+    } catch (_) {}
   };
 
   const loadFleetData = useCallback(async () => {

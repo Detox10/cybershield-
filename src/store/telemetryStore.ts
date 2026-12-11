@@ -19,15 +19,57 @@ export interface PolicyAuditEntry {
 }
 
 const MAX_RING_SAMPLES = 60;
-const POLICY_AUDIT_KEY = 'cybershield_policy_audit_v1';
+const LEGACY_KEYS = [
+  'cybershield_incident_stages_v1',
+  'cybershield_incident_notes_v1',
+  'cybershield_device_tags_v1',
+  'cybershield_saved_graph_views_v1',
+  'cybershield_policy_audit_v1',
+] as const;
 
-function loadPolicyAudit(): Record<string, PolicyAuditEntry> {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = localStorage.getItem(POLICY_AUDIT_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch (_) {
-    return {};
+let legacyMigrationAttempted = false;
+
+async function migrateLegacyLocalStorageOnce() {
+  if (typeof window === 'undefined' || legacyMigrationAttempted) return;
+  legacyMigrationAttempted = true;
+  const cy = (window as any).cybershield;
+  if (!cy?.migrateLocalStorage) return;
+
+  const parseKey = (k: string) => {
+    try {
+      const raw = localStorage.getItem(k);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const incidentStages = parseKey('cybershield_incident_stages_v1');
+  const incidentNotes = parseKey('cybershield_incident_notes_v1');
+  const deviceTags = parseKey('cybershield_device_tags_v1');
+  const graphViews = parseKey('cybershield_saved_graph_views_v1');
+  const policyAudit = parseKey('cybershield_policy_audit_v1');
+
+  const hasAny = Boolean(incidentStages || incidentNotes || deviceTags || graphViews || policyAudit);
+  if (hasAny) {
+    try {
+      const res = await cy.migrateLocalStorage({
+        incidentStages,
+        incidentNotes,
+        deviceTags,
+        graphViews,
+        policyAudit,
+      });
+      if (res?.ok) {
+        LEGACY_KEYS.forEach((k) => {
+          try {
+            localStorage.removeItem(k);
+          } catch (_) {}
+        });
+      }
+    } catch (err) {
+      console.error('Legacy localStorage migration error:', err);
+    }
   }
 }
 
@@ -164,7 +206,7 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
   selectedWindow: "live",
   scans: [],
   emails: [],
-  policyActions: loadPolicyAudit(),
+  policyActions: {},
 
   setScrubTimestamp: (ts) => set({ scrubTimestamp: ts }),
   setSelectedWindow: (windowId) => set({ selectedWindow: windowId }),
@@ -175,12 +217,24 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
       timestamp: new Date().toISOString(),
     };
     const updated = { ...get().policyActions, [itemId]: nextEntry };
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem(POLICY_AUDIT_KEY, JSON.stringify(updated));
-      } catch (_) {}
-    }
     set({ policyActions: updated });
+    if (typeof window !== 'undefined') {
+      const cy = (window as any).cybershield;
+      if (cy?.recordPolicyAction) {
+        cy.recordPolicyAction({
+          itemId,
+          status,
+          actionLabel,
+          timestamp: nextEntry.timestamp,
+        }).catch((err: any) => console.error('Failed to persist policy audit:', err));
+      } else {
+        fetch('/api/persistence/policy-audit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ itemId, status, actionLabel, timestamp: nextEntry.timestamp }),
+        }).catch(() => {});
+      }
+    }
   },
   
   monthDataThreats: [],
@@ -289,17 +343,24 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
 
   fetchData: async () => {
     try {
-      const [incRes, evtRes, scanRes, emailRes] = await Promise.all([
+      await migrateLegacyLocalStorageOnce();
+      const [incRes, evtRes, scanRes, emailRes, policyRes] = await Promise.all([
         fetch('/api/db/incidents'),
         fetch('/api/db/timeline'),
         fetch('/api/db/scans'),
-        fetch('/api/email/history').catch(() => null)
+        fetch('/api/email/history').catch(() => null),
+        fetch('/api/persistence/policy-audit').catch(() => null),
       ]);
 
       const rawIncidents = await incRes.json();
       const rawTimelineEvents = await evtRes.json();
       const rawScans = await scanRes.json();
       const rawEmails = emailRes?.ok ? await emailRes.json().catch(() => []) : [];
+      const rawPolicy = policyRes?.ok ? await policyRes.json().catch(() => null) : null;
+      const persistedPolicyMap =
+        rawPolicy && rawPolicy.latestByItem && typeof rawPolicy.latestByItem === 'object'
+          ? rawPolicy.latestByItem
+          : get().policyActions;
 
       const incidents = (Array.isArray(rawIncidents) ? rawIncidents : []).map((inc: any) => ({
         ...inc,
@@ -377,6 +438,7 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
         timelineEvents,
         scans,
         emails,
+        policyActions: persistedPolicyMap,
         threatsNeutralized,
         quarantinedPayloads,
         aiRemediationRate,

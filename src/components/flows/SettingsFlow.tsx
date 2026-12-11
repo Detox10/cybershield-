@@ -19,7 +19,12 @@ import {
   Shield,
   Keyboard,
   History,
+  ShieldCheck,
+  AlertTriangle,
+  Trash2,
+  Lock,
 } from "lucide-react";
+import { useTelemetryStore } from "@/store/telemetryStore";
 import {
   ThemeManager,
   ThemeMode,
@@ -59,6 +64,115 @@ export const SettingsFlow: React.FC = () => {
   const [privacyMasking, setPrivacyMasking] = useState(false);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [savingKeyProvider, setSavingKeyProvider] = useState<string | null>(null);
+
+  // Tamper-Evident Audit Integrity, Encrypted .csbackup & Wipe Data State
+  const fetchTelemetryData = useTelemetryStore((s) => s.fetchData);
+  const [integrityReport, setIntegrityReport] = useState<any>(null);
+  const [isVerifyingIntegrity, setIsVerifyingIntegrity] = useState(false);
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [isProcessingBackup, setIsProcessingBackup] = useState(false);
+  const [showWipeModal, setShowWipeModal] = useState(false);
+  const [wipeConfirmText, setWipeConfirmText] = useState("");
+  const [isWiping, setIsWiping] = useState(false);
+
+  const handleVerifyIntegrity = async () => {
+    setIsVerifyingIntegrity(true);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const res = cy?.verifyAuditIntegrity
+        ? await cy.verifyAuditIntegrity()
+        : await fetch("/api/persistence/verify-integrity").then((r) => r.json());
+      setIntegrityReport(res);
+      if (res?.valid) {
+        glassToast.success(
+          "Audit Log Integrity Verified",
+          `Policy (${res.policyAudit?.count ?? 0}) & Support (${res.remoteSupportAudit?.count ?? 0}) hash chains intact.`
+        );
+      } else {
+        glassToast.error("Audit Tamper / Integrity Break Detected", res?.policyAudit?.reason || res?.remoteSupportAudit?.reason || "Chain verification failed");
+      }
+    } catch (err: any) {
+      glassToast.error("Integrity Check Failed", String(err));
+    } finally {
+      setIsVerifyingIntegrity(false);
+    }
+  };
+
+  const handleEncryptedBackup = async () => {
+    if (backupPassphrase.length < 6) {
+      glassToast.warning("Passphrase Too Short", "Enter at least 6 characters to encrypt the .csbackup archive.");
+      return;
+    }
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.exportCsBackup) {
+      glassToast.error("Desktop Required", "Encrypted .csbackup export requires Electron desktop runtime.");
+      return;
+    }
+    setIsProcessingBackup(true);
+    try {
+      const res = await cy.exportCsBackup({ passphrase: backupPassphrase });
+      if (res?.canceled) return;
+      if (res?.ok) {
+        setBackupPassphrase("");
+        glassToast.success("Encrypted .csbackup Exported", `Saved AES-256-GCM archive cleanly.`);
+        await loadKeychainAndAudit();
+      } else {
+        glassToast.error("Backup Export Failed", res?.error || "Failed");
+      }
+    } finally {
+      setIsProcessingBackup(false);
+    }
+  };
+
+  const handleEncryptedRestore = async () => {
+    if (!backupPassphrase) {
+      glassToast.warning("Passphrase Required", "Enter the passphrase used when creating the .csbackup file.");
+      return;
+    }
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.importCsBackup) {
+      glassToast.error("Desktop Required", "Encrypted .csbackup restore requires Electron desktop runtime.");
+      return;
+    }
+    setIsProcessingBackup(true);
+    try {
+      const res = await cy.importCsBackup({ passphrase: backupPassphrase });
+      if (res?.canceled) return;
+      if (res?.ok) {
+        setBackupPassphrase("");
+        await fetchTelemetryData();
+        await loadKeychainAndAudit();
+        glassToast.success("Encrypted .csbackup Restored", "SQLite records restored and integrity audited.");
+      } else {
+        glassToast.error("Restore Rejected", res?.error || "Invalid passphrase or tampered file");
+      }
+    } finally {
+      setIsProcessingBackup(false);
+    }
+  };
+
+  const handleWipeAllData = async () => {
+    if (wipeConfirmText.trim().toUpperCase() !== "DELETE") return;
+    setIsWiping(true);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const res = cy?.deleteAllUserData
+        ? await cy.deleteAllUserData()
+        : await fetch("/api/persistence/wipe", { method: "POST" }).then((r) => r.json());
+      if (res?.ok) {
+        setShowWipeModal(false);
+        setWipeConfirmText("");
+        setIntegrityReport(null);
+        await fetchTelemetryData();
+        await loadKeychainAndAudit();
+        glassToast.success("All Local Data Deleted", "SQLite tables cleared and fresh genesis audit record written.");
+      } else {
+        glassToast.error("Delete Failed", res?.error || "Unable to wipe local database");
+      }
+    } finally {
+      setIsWiping(false);
+    }
+  };
 
   const loadKeychainAndAudit = async () => {
     try {
@@ -603,20 +717,67 @@ export const SettingsFlow: React.FC = () => {
                 />
               </div>
 
-              <div className="flex flex-wrap gap-2 pt-1">
+              <div className="space-y-2.5 pt-2 border-t" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                <div className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                  <Lock className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
+                  <span>Encrypted Full Data Backup (.csbackup · AES-256-GCM)</span>
+                </div>
+                <input
+                  type="password"
+                  value={backupPassphrase}
+                  onChange={(e) => setBackupPassphrase(e.target.value)}
+                  placeholder="Enter backup passphrase (min 6 chars)..."
+                  className="w-full h-8 px-3 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <div className="flex flex-wrap gap-2">
+                  <GlassButton
+                    variant="primary"
+                    size="sm"
+                    loading={isProcessingBackup}
+                    onClick={handleEncryptedBackup}
+                    icon={<Download className="w-3.5 h-3.5" />}
+                  >
+                    Export .csbackup
+                  </GlassButton>
+                  <GlassButton
+                    variant="secondary"
+                    size="sm"
+                    loading={isProcessingBackup}
+                    onClick={handleEncryptedRestore}
+                    icon={<Upload className="w-3.5 h-3.5" />}
+                  >
+                    Restore .csbackup
+                  </GlassButton>
+                  <GlassButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleDownloadBackup}
+                  >
+                    Config JSON
+                  </GlassButton>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium cs-glass-elevated cursor-pointer">
+                    <span>Import Config</span>
+                    <input type="file" accept=".json" onChange={handleImportBackup} className="hidden" />
+                  </label>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t flex items-center justify-between gap-2" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                  Erase SQLite telemetry, incidents, scans &amp; credits
+                </span>
                 <GlassButton
-                  variant="secondary"
+                  variant="danger"
                   size="sm"
-                  onClick={handleDownloadBackup}
-                  icon={<Download className="w-3.5 h-3.5" />}
+                  onClick={() => {
+                    setWipeConfirmText("");
+                    setShowWipeModal(true);
+                  }}
+                  icon={<Trash2 className="w-3.5 h-3.5" />}
                 >
-                  Backup Config JSON
+                  Delete all my data
                 </GlassButton>
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium cs-glass-elevated cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Restore Backup</span>
-                  <input type="file" accept=".json" onChange={handleImportBackup} className="hidden" />
-                </label>
               </div>
             </div>
           </GlassCard>
@@ -642,11 +803,55 @@ export const SettingsFlow: React.FC = () => {
         </div>
       </div>
 
-      {/* Settings & Security Audit Log */}
+      {/* Tamper-Evident Audit Hash Chain & Local Audit Trail */}
       <GlassCard
-        title="Local Settings &amp; Remediation Audit Trail"
-        subtitle="Chronological log of saved keys, policy updates &amp; safe remediations (zero raw JSON)"
+        title="Tamper-Evident Audit Log Integrity &amp; Trail"
+        subtitle="SHA-256 chained SQLite audit verification for Policy Actions &amp; Remote Support"
+        headerActions={
+          <GlassButton
+            variant="primary"
+            size="sm"
+            loading={isVerifyingIntegrity}
+            onClick={handleVerifyIntegrity}
+            icon={<ShieldCheck className="w-3.5 h-3.5" />}
+          >
+            Verify audit log integrity
+          </GlassButton>
+        }
       >
+        {integrityReport && (
+          <div
+            className="mb-3 p-3.5 rounded-2xl border text-xs space-y-2"
+            style={{
+              backgroundColor: integrityReport.valid ? "var(--cs-healthy-bg)" : "var(--cs-critical-bg)",
+              borderColor: integrityReport.valid ? "var(--cs-healthy)" : "var(--cs-critical)",
+              color: integrityReport.valid ? "var(--cs-healthy-text)" : "var(--cs-critical-text)",
+            }}
+          >
+            <div className="font-bold flex items-center gap-2">
+              {integrityReport.valid ? (
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {integrityReport.valid
+                  ? "SHA-256 Audit Chain Verified — No Tampering Detected"
+                  : "Audit Chain Tampering / Break Detected"}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
+              <div>
+                policy_audit: {integrityReport.policyAudit?.count ?? 0} row(s) ·{" "}
+                {integrityReport.policyAudit?.valid ? "VALID" : integrityReport.policyAudit?.reason}
+              </div>
+              <div>
+                remote_support_audit: {integrityReport.remoteSupportAudit?.count ?? 0} row(s) ·{" "}
+                {integrityReport.remoteSupportAudit?.valid ? "VALID" : integrityReport.remoteSupportAudit?.reason}
+              </div>
+            </div>
+          </div>
+        )}
         {auditLogs.length === 0 ? (
           <div className="py-6 text-center text-xs" style={{ color: "var(--cs-text-muted)" }}>
             <History className="w-5 h-5 mx-auto mb-1 opacity-50" />
@@ -701,6 +906,47 @@ export const SettingsFlow: React.FC = () => {
           </GlassButton>
         </div>
       </GlassCard>
+
+      {/* Explicit Consent Modal for "Delete all my data" */}
+      {showWipeModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(15, 23, 42, 0.45)", backdropFilter: "blur(6px)" }}
+        >
+          <div className="w-full max-w-md cs-glass-elevated rounded-3xl p-6 space-y-4">
+            <div className="flex items-center gap-2.5" style={{ color: "var(--cs-critical-text)" }}>
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h3 className="text-base font-bold">Confirm Permanent Data Deletion</h3>
+            </div>
+            <p className="text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+              This will permanently erase persisted SQLite records across incidents, notes, file scans, email analyses, compute jobs/credits, remote support sessions, device tags, and saved graph views, then record a fresh genesis audit event. Type <strong>DELETE</strong> to proceed.
+            </p>
+            <input
+              type="text"
+              value={wipeConfirmText}
+              onChange={(e) => setWipeConfirmText(e.target.value)}
+              placeholder="Type DELETE to confirm"
+              className="w-full h-9 px-3 rounded-xl border text-xs font-mono cs-glass"
+              style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+            />
+            <div className="flex justify-end gap-2">
+              <GlassButton variant="secondary" size="sm" onClick={() => setShowWipeModal(false)}>
+                Cancel
+              </GlassButton>
+              <GlassButton
+                variant="danger"
+                size="sm"
+                loading={isWiping}
+                disabled={wipeConfirmText.trim().toUpperCase() !== "DELETE"}
+                onClick={handleWipeAllData}
+                icon={<Trash2 className="w-3.5 h-3.5" />}
+              >
+                Delete All Data
+              </GlassButton>
+            </div>
+          </div>
+        </div>
+      )}
     </form>
   );
 };

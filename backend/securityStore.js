@@ -3,6 +3,8 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 
+const { persistenceStore } = require('./persistenceStore');
+
 const ALLOWED_KEY_NAMES = new Set(['virustotal', 'gemini', 'openai']);
 const DEFAULT_SETTINGS = {
   retentionDays: 30,
@@ -10,7 +12,6 @@ const DEFAULT_SETTINGS = {
   ramAlertThreshold: 90,
   scheduledScanInterval: 'OFF',
   privacyMasking: false,
-  demoMode: false,
 };
 
 class SecurityStore {
@@ -240,11 +241,11 @@ class SecurityStore {
       if (typeof partial.privacyMasking === 'boolean') {
         next.privacyMasking = partial.privacyMasking;
       }
-      if (typeof partial.demoMode === 'boolean') {
-        next.demoMode = partial.demoMode;
-      }
     }
     fs.writeFileSync(this._getSettingsFilePath(), JSON.stringify(next, null, 2));
+    if (persistenceStore && persistenceStore.isReady()) {
+      persistenceStore.setSetting('user_settings', next).catch(() => {});
+    }
     this.appendAuditLog({
       category: 'SETTINGS',
       action: 'SETTINGS_UPDATED',

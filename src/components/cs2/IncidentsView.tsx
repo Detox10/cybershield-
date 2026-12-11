@@ -51,26 +51,14 @@ const STAGES: Array<{ id: WorkflowStage; label: string; tone: "critical" | "warn
   { id: "RESOLVED", label: "Resolved", tone: "healthy" },
 ];
 
-const STAGES_KEY = "cybershield_incident_stages_v1";
-const NOTES_KEY = "cybershield_incident_notes_v1";
-
-function loadMap<T>(key: string): Record<string, T> {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : {};
-  } catch (_) {
-    return {};
-  }
-}
-
 export const IncidentsView: React.FC<IncidentsViewProps> = ({ onOpenAlert }) => {
   const { incidents, scans, emails, policyActions, recordPolicyAction, fetchData } = useTelemetryStore();
   const [viewMode, setViewMode] = useState<"KANBAN" | "LIST">("KANBAN");
   const [sevFilter, setSevFilter] = useState<string[]>([]);
   const [sourceFilter, setSourceFilter] = useState<string[]>([]);
-  const [stageMap, setStageMap] = useState<Record<string, WorkflowStage>>(() => loadMap<WorkflowStage>(STAGES_KEY));
-  const [notesMap, setNotesMap] = useState<Record<string, string[]>>(() => loadMap<string[]>(NOTES_KEY));
+  const [stageMap, setStageMap] = useState<Record<string, WorkflowStage>>({});
+  const [notesMap, setNotesMap] = useState<Record<string, string[]>>({});
+  const [metaError, setMetaError] = useState<string | null>(null);
   const [activeNoteTarget, setActiveNoteTarget] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState("");
   const [showNewForm, setShowNewForm] = useState(false);
@@ -79,38 +67,75 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({ onOpenAlert }) => 
   const [newDescription, setNewDescription] = useState("");
   const [isCreating, setIsCreating] = useState(false);
 
-  const updateStage = (id: string, nextStage: WorkflowStage) => {
-    setStageMap((prev) => {
-      const updated = { ...prev, [id]: nextStage };
-      try {
-        localStorage.setItem(STAGES_KEY, JSON.stringify(updated));
-      } catch (_) {}
-      return updated;
-    });
-    const policyStatus =
-      nextStage === "CONTAINED"
-        ? "QUARANTINE_QUEUED"
-        : nextStage === "RESOLVED"
-        ? "IGNORED"
-        : "ACKNOWLEDGED";
-    recordPolicyAction(id, policyStatus, `Moved incident stage to ${nextStage}`);
-    glassToast.success("Incident Stage Updated", `${nextStage} (Policy Logged)`);
+  const loadIncidentMeta = useCallback(async () => {
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const meta = cy?.getIncidentMeta
+        ? await cy.getIncidentMeta()
+        : await fetch("/api/persistence/incident-meta").then((r) => (r.ok ? r.json() : null));
+      if (meta) {
+        if (meta.stagesMap && typeof meta.stagesMap === "object") setStageMap(meta.stagesMap);
+        if (meta.notesMap && typeof meta.notesMap === "object") setNotesMap(meta.notesMap);
+        setMetaError(null);
+      }
+    } catch (err: any) {
+      setMetaError(String(err?.message || err));
+    }
+  }, []);
+
+  useEffect(() => {
+    loadIncidentMeta();
+  }, [loadIncidentMeta]);
+
+  const updateStage = async (id: string, nextStage: WorkflowStage) => {
+    const prevStage = stageMap[id] || null;
+    setStageMap((prev) => ({ ...prev, [id]: nextStage }));
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.setIncidentStage) {
+        await cy.setIncidentStage({ incidentId: id, fromStage: prevStage, toStage: nextStage });
+      } else {
+        await fetch("/api/persistence/incident-stage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ incidentId: id, fromStage: prevStage, toStage: nextStage }),
+        });
+      }
+      const policyStatus =
+        nextStage === "CONTAINED"
+          ? "QUARANTINE_QUEUED"
+          : nextStage === "RESOLVED"
+          ? "IGNORED"
+          : "ACKNOWLEDGED";
+      recordPolicyAction(id, policyStatus, `Moved incident stage to ${nextStage}`);
+      glassToast.success("Incident Stage Saved to SQLite", nextStage);
+    } catch (err: any) {
+      glassToast.error("Stage Persistence Failed", String(err));
+    }
   };
 
-  const addNoteToIncident = (id: string) => {
+  const addNoteToIncident = async (id: string) => {
     const clean = draftNote.trim();
     if (!clean) return;
     const stamped = `[${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}] ${clean}`;
-    setNotesMap((prev) => {
-      const next = { ...prev, [id]: [...(prev[id] || []), stamped] };
-      try {
-        localStorage.setItem(NOTES_KEY, JSON.stringify(next));
-      } catch (_) {}
-      return next;
-    });
+    setNotesMap((prev) => ({ ...prev, [id]: [...(prev[id] || []), stamped] }));
     setDraftNote("");
     setActiveNoteTarget(null);
-    glassToast.success("Analyst Note Added", "Attached timestamped evidence note locally.");
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.addIncidentNote) {
+        await cy.addIncidentNote({ incidentId: id, noteText: stamped });
+      } else {
+        await fetch("/api/persistence/incident-note", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ incidentId: id, noteText: stamped }),
+        });
+      }
+      glassToast.success("Analyst Note Persisted", "Saved timestamped note to SQLite.");
+    } catch (err: any) {
+      glassToast.error("Note Save Failed", String(err));
+    }
   };
 
   const handleCreateIncident = async (e: React.FormEvent) => {
@@ -410,6 +435,11 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({ onOpenAlert }) => 
           </div>
         }
       >
+        {metaError && (
+          <div className="mb-3 p-2.5 rounded-xl text-xs" style={{ backgroundColor: "var(--cs-critical-bg)", color: "var(--cs-critical-text)" }}>
+            Persistence sync warning: {metaError}
+          </div>
+        )}
         {showNewForm && (
           <form
             onSubmit={handleCreateIncident}

@@ -3,6 +3,7 @@ const crypto = require('crypto');
 const os = require('os');
 const path = require('path');
 const { resourceGovernor } = require('./resourceGovernor');
+const { persistenceStore } = require('./persistenceStore');
 
 const ALLOWED_COMPUTE_WORKLOADS = Object.freeze(
   new Set(['SHA256_BATCH_VERIFY', 'ENTROPY_INDICATOR_SCAN'])
@@ -22,6 +23,7 @@ function clampInt(val, min, max, fallback) {
 class ComputePoolManager {
   constructor(options = {}) {
     this.governor = options.governor || resourceGovernor;
+    this.persistence = options.persistence !== undefined ? options.persistence : persistenceStore;
     this.workerScriptPath = options.workerScriptPath || WORKER_SCRIPT_PATH;
     this.minTimeoutMs = Number.isFinite(Number(options.minTimeoutMs))
       ? Math.max(1, Number(options.minTimeoutMs))
@@ -45,6 +47,46 @@ class ComputePoolManager {
     this.creditsLedger = [];
     this.activeWorkers = new Map(); // jobId -> { worker, timer, settled }
     this.jobWaiters = new Map(); // jobId -> Array<resolve>
+  }
+
+  _persistJob(job) {
+    if (this.persistence && typeof this.persistence.isReady === 'function' && this.persistence.isReady()) {
+      this.persistence.upsertComputeJob(job).catch((err) => {
+        console.warn('[ComputePoolManager] Job persist failed:', err.message);
+      });
+    }
+  }
+
+  _persistCredit(entry) {
+    if (this.persistence && typeof this.persistence.isReady === 'function' && this.persistence.isReady()) {
+      this.persistence.appendCreditEntry(entry).catch((err) => {
+        console.warn('[ComputePoolManager] Credit persist failed:', err.message);
+      });
+    }
+  }
+
+  async loadFromPersistence() {
+    if (!this.persistence || !this.persistence.isReady()) return;
+    const savedJobs = await this.persistence.listComputeJobs(MAX_JOB_HISTORY);
+    const savedCredits = await this.persistence.listCreditLedger(MAX_JOB_HISTORY);
+
+    for (const job of savedJobs) {
+      if (job.status === 'QUEUED' || job.status === 'RUNNING') {
+        job.status = 'CANCELLED';
+        job.completedAt = new Date().toISOString();
+        job.error = 'Interrupted by host restart';
+        await this.persistence.upsertComputeJob(job);
+      }
+    }
+
+    this.jobs = savedJobs;
+    this.creditsLedger = savedCredits;
+  }
+
+  clearInMemoryHistory() {
+    this.terminateAllActive('Cleared by user data wipe');
+    this.jobs = [];
+    this.creditsLedger = [];
   }
 
   detectCapabilities() {
@@ -227,6 +269,7 @@ class ComputePoolManager {
       this.jobs.length = MAX_JOB_HISTORY;
     }
 
+    this._persistJob(job);
     this.scheduleNext();
 
     return {
@@ -297,6 +340,7 @@ class ComputePoolManager {
       if (payload.digestVerified !== undefined) job.digestVerified = payload.digestVerified;
       if (payload.error !== undefined) job.error = payload.error;
 
+      this._persistJob(job);
       this.resolveWaiters(job);
       this.scheduleNext();
     };
@@ -337,7 +381,7 @@ class ComputePoolManager {
         digestVerified: true,
         error: null
       });
-      this.creditsLedger.unshift({
+      const creditEntry = {
         id: crypto.randomUUID(),
         jobId: job.id,
         owner: job.owner,
@@ -345,10 +389,12 @@ class ComputePoolManager {
         creditsEarned: 10 + job.itemCount * 2,
         poolScope: this.policy.poolScope || 'PRIVATE',
         timestamp: new Date().toISOString()
-      });
+      };
+      this.creditsLedger.unshift(creditEntry);
       if (this.creditsLedger.length > MAX_JOB_HISTORY) {
         this.creditsLedger.length = MAX_JOB_HISTORY;
       }
+      this._persistCredit(creditEntry);
     });
 
     worker.on('error', (err) => {
@@ -405,6 +451,7 @@ class ComputePoolManager {
           job.completedAt = new Date().toISOString();
           job.durationMs = job.startedAt ? Date.now() - new Date(job.startedAt).getTime() : 0;
           job.error = reason;
+          this._persistJob(job);
           this.resolveWaiters(job);
         }
         entry.worker.terminate().catch(() => {});
@@ -417,6 +464,7 @@ class ComputePoolManager {
         job.status = 'CANCELLED';
         job.completedAt = new Date().toISOString();
         job.error = reason;
+        this._persistJob(job);
         this.resolveWaiters(job);
         terminatedCount += 1;
       }
@@ -436,6 +484,7 @@ class ComputePoolManager {
       job.status = 'CANCELLED';
       job.completedAt = new Date().toISOString();
       job.error = 'Cancelled by user';
+      this._persistJob(job);
       this.resolveWaiters(job);
       return { ok: true, status: 200, job: this.sanitizeJob(job), state: this.getState() };
     }
@@ -452,6 +501,7 @@ class ComputePoolManager {
       job.completedAt = new Date().toISOString();
       job.durationMs = job.startedAt ? Date.now() - new Date(job.startedAt).getTime() : 0;
       job.error = 'Cancelled by user';
+      this._persistJob(job);
       activeEntry.worker.terminate().catch(() => {});
       this.resolveWaiters(job);
       this.scheduleNext();

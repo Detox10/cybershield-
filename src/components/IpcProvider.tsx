@@ -62,6 +62,17 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/settings/user" && method === "GET") data = await cy.getUserSettings();
             else if (url === "/api/settings/user" && method === "POST") data = await cy.updateUserSettings(body);
             else if (url === "/api/settings/audit-logs" && method === "GET") data = await cy.getAuditLogs();
+            else if (url === "/api/persistence/verify-integrity" && method === "GET") data = await cy.verifyAuditIntegrity();
+            else if (url === "/api/persistence/policy-audit" && method === "GET") data = await cy.getPolicyAudit();
+            else if (url === "/api/persistence/policy-audit" && method === "POST") data = await cy.recordPolicyAction(body);
+            else if (url === "/api/persistence/incident-meta" && method === "GET") data = await cy.getIncidentMeta();
+            else if (url === "/api/persistence/incident-stage" && method === "POST") data = await cy.setIncidentStage(body);
+            else if (url === "/api/persistence/incident-note" && method === "POST") data = await cy.addIncidentNote(body);
+            else if (url === "/api/persistence/device-tags" && method === "GET") data = await cy.getDeviceTags();
+            else if (url === "/api/persistence/device-tags" && method === "POST") data = await cy.setDeviceTag(body);
+            else if (url === "/api/persistence/graph-views" && method === "GET") data = await cy.getGraphViews();
+            else if (url === "/api/persistence/graph-views" && method === "POST") data = await cy.saveGraphView(body);
+            else if (url === "/api/persistence/wipe" && method === "POST") data = await cy.deleteAllUserData();
             else if (url === "/api/email/analyze" && method === "POST") data = await cy.analyzeEmail(body);
             else if (url === "/api/email/history" && method === "GET") data = await cy.getEmailAnalyses();
             else if (url === "/api/email/mailboxes" && method === "GET") data = await cy.getMailboxAccounts();
