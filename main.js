@@ -1,4 +1,6 @@
-const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session, shell, screen } = require('electron');
+const tls = require('tls');
+const { execFile } = require('child_process');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }
@@ -34,6 +36,8 @@ const { fleetManager } = require('./backend/fleetManager');
 const { remoteSupportManager } = require('./backend/remoteSupportManager');
 const { computePoolManager } = require('./backend/computePoolManager');
 const { analyzePeFile } = require('./backend/peAnalyzer');
+const { verifyPinnedFingerprint } = require('./backend/tlsManager');
+const { isDangerousFilename, sha256HexBuffer } = require('./backend/coworkProtocol');
 const crypto = require('crypto');
 
 let mainWindow;
@@ -664,7 +668,217 @@ function setupIpc() {
 
   ipcMain.handle('support:createInvite', async (event, payload) => {
     validateSender(event);
-    return remoteSupportManager.createInvite(payload || {});
+    const res = remoteSupportManager.createInvite(payload || {});
+    if (res && res.ok) {
+      res.tlsFingerprint = fleetManager.getTlsFingerprint();
+    }
+    return res;
+  });
+
+  ipcMain.handle('support:setControlConsent', async (event, payload) => {
+    validateSender(event);
+    return remoteSupportManager.setControlConsent({
+      ...(payload || {}),
+      allowLocalOwner: true,
+    });
+  });
+
+  ipcMain.handle('support:injectInput', async (event, payload) => {
+    validateSender(event);
+    const gate = remoteSupportManager.canInjectInput({
+      sessionId: payload?.sessionId,
+      targetToken: payload?.targetToken,
+    });
+    if (!gate.allowed) {
+      return { ok: false, status: 403, error: gate.reason || 'Input consent disabled' };
+    }
+    if (process.platform !== 'win32') {
+      return { ok: false, error: 'Remote input injection requires Windows desktop host' };
+    }
+
+    const kind = String(payload?.kind || '').trim();
+    const nx = Number(payload?.nx);
+    const ny = Number(payload?.ny);
+    const disp = screen.getPrimaryDisplay();
+    const px = Number.isFinite(nx) ? Math.round(Math.max(0, Math.min(1, nx)) * (disp.bounds.width || 1920)) : 0;
+    const py = Number.isFinite(ny) ? Math.round(Math.max(0, Math.min(1, ny)) * (disp.bounds.height || 1080)) : 0;
+    const vk = Number.isInteger(Number(payload?.vk)) ? Math.max(0, Math.min(255, Number(payload.vk))) : 0;
+    const delta = Number.isFinite(Number(payload?.deltaY)) ? Math.round(Math.max(-600, Math.min(600, Number(payload.deltaY)))) : 0;
+
+    if (!['move', 'click', 'dblclick', 'rightclick', 'wheel', 'key'].includes(kind)) {
+      return { ok: false, error: 'Unsupported input event kind' };
+    }
+
+    const psCode = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class CSInput {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+}
+"@
+$k = $env:CS_INP_KIND
+$x = [int]$env:CS_INP_X
+$y = [int]$env:CS_INP_Y
+if ($k -eq 'move') { [CSInput]::SetCursorPos($x, $y) | Out-Null }
+elseif ($k -eq 'click') { [CSInput]::SetCursorPos($x, $y) | Out-Null; [CSInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [CSInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
+elseif ($k -eq 'dblclick') { [CSInput]::SetCursorPos($x, $y) | Out-Null; [CSInput]::mouse_event(6, 0, 0, 0, [UIntPtr]::Zero); [CSInput]::mouse_event(6, 0, 0, 0, [UIntPtr]::Zero) }
+elseif ($k -eq 'rightclick') { [CSInput]::SetCursorPos($x, $y) | Out-Null; [CSInput]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); [CSInput]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero) }
+elseif ($k -eq 'wheel') { [CSInput]::mouse_event(2048, 0, 0, [int]$env:CS_INP_DELTA, [UIntPtr]::Zero) }
+elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($v, 0, 0, [UIntPtr]::Zero); [CSInput]::keybd_event($v, 0, 2, [UIntPtr]::Zero) }
+`;
+    return await new Promise((resolve) => {
+      execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', psCode],
+        {
+          timeout: 2500,
+          env: {
+            ...process.env,
+            CS_INP_KIND: kind,
+            CS_INP_X: String(px),
+            CS_INP_Y: String(py),
+            CS_INP_VK: String(vk),
+            CS_INP_DELTA: String(delta),
+          },
+        },
+        (err) => {
+          if (err) resolve({ ok: false, error: String(err.message || err) });
+          else resolve({ ok: true });
+        }
+      );
+    });
+  });
+
+  ipcMain.handle('support:pickSavePath', async (event, payload) => {
+    validateSender(event);
+    const { dialog } = require('electron');
+    const cleanName = path.basename(String(payload?.fileName || 'received-file.bin')).replace(/[<>:"/\\|?*]/g, '_');
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Choose Safe Destination for Received File',
+      defaultPath: cleanName,
+    });
+    if (result.canceled || !result.filePath) return { canceled: true };
+    return { canceled: false, savePath: result.filePath };
+  });
+
+  ipcMain.handle('support:writeAndScanReceivedFile', async (event, payload) => {
+    validateSender(event);
+    const savePath = typeof payload?.savePath === 'string' ? path.resolve(payload.savePath) : '';
+    if (!savePath) return { ok: false, error: 'Save path is required' };
+    try {
+      const userDataDir = path.resolve(app.getPath('userData')).toLowerCase();
+      if (savePath.toLowerCase().startsWith(userDataDir)) {
+        return { ok: false, error: 'Refusing to write transferred file inside CyberShield internal userData directory' };
+      }
+    } catch (_) {}
+
+    const base64 = typeof payload?.bytesBase64 === 'string' ? payload.bytesBase64 : '';
+    const buf = Buffer.from(base64, 'base64');
+    const maxBytes = (Number(payload?.maxTransferMb) || securityStore.getSettings().maxTransferMb || 50) * 1024 * 1024;
+    if (buf.length > maxBytes) {
+      return { ok: false, error: `Transferred payload exceeds configured ${Math.round(maxBytes / (1024 * 1024))} MB limit` };
+    }
+
+    const actualSha256 = sha256HexBuffer(buf);
+    const expectedSha256 = String(payload?.expectedSha256 || '').trim().toLowerCase();
+    if (!expectedSha256 || actualSha256 !== expectedSha256) {
+      return {
+        ok: false,
+        actualSha256,
+        expectedSha256,
+        error: 'SHA-256 verification failed: refusing to write corrupted file',
+      };
+    }
+
+    fs.writeFileSync(savePath, buf);
+    const dangerous = isDangerousFilename(savePath);
+    const [peInfo, contentInfo] = await Promise.all([
+      analyzePeFile(savePath).catch(() => null),
+      Promise.resolve().then(() => analyzeFileContent(savePath)).catch(() => null),
+    ]);
+
+    await persistenceStore.appendPolicyAudit({
+      itemId: `support-xfer-${actualSha256.slice(0, 12)}`,
+      status: dangerous || (peInfo?.classification === 'SUSPICIOUS_PE') || (contentInfo?.yaraMatches?.length > 0) ? 'QUARANTINE_QUEUED' : 'ACKNOWLEDGED',
+      actionLabel: `Received & scanned remote support file (${path.basename(savePath)})`,
+      details: { savePath, sha256: actualSha256, dangerousExtension: dangerous, peClass: peInfo?.classification || 'NON_PE' },
+    }).catch(() => {});
+
+    return {
+      ok: true,
+      savePath,
+      sha256: actualSha256,
+      sizeBytes: buf.length,
+      dangerousExtension: dangerous,
+      peInfo,
+      contentInfo,
+    };
+  });
+
+  ipcMain.handle('support:revealInFolder', async (event, payload) => {
+    validateSender(event);
+    const target = typeof payload === 'string' ? payload : payload?.filePath;
+    if (!target || typeof target !== 'string') return { ok: false, error: 'Missing path' };
+    const resolved = path.resolve(target);
+    if (!fs.existsSync(resolved)) return { ok: false, error: 'File does not exist' };
+    if (isDangerousFilename(resolved) && !payload?.allowDangerousReveal) {
+      return { ok: false, blockedDangerous: true, error: 'Dangerous executable extension blocked from quick-open. Inspect or quarantine first.' };
+    }
+    shell.showItemInFolder(resolved);
+    return { ok: true };
+  });
+
+  ipcMain.handle('support:exportPdfReport', async (event, payload) => {
+    validateSender(event);
+    const { dialog } = require('electron');
+    const [sessions, auditRows, integrity] = await Promise.all([
+      persistenceStore.listRemoteSupportSessions(50),
+      persistenceStore.listRemoteSupportAudit(100),
+      persistenceStore.verifyAuditIntegrity(),
+    ]);
+    const pick = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export Remote Support Audit Report (PDF)',
+      defaultPath: `cybershield-support-report-${new Date().toISOString().slice(0, 10)}.pdf`,
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+    });
+    if (pick.canceled || !pick.filePath) return { ok: false, canceled: true };
+
+    const esc = (s) => String(s ?? '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+      body{font-family:Segoe UI,sans-serif;padding:28px;color:#0f172a;font-size:12px}
+      h1{font-size:18px;margin-bottom:4px} .meta{color:#475569;margin-bottom:16px}
+      table{width:100%;border-collapse:collapse;margin-top:12px} th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;font-size:10px}
+      th{background:#f1f5f9} code{font-family:Consolas,monospace;font-size:9px}
+    </style></head><body>
+      <h1>CyberShield Remote Support Session & Audit Report</h1>
+      <div class="meta">Generated: ${esc(new Date().toISOString())} · Sessions: ${sessions.length} · Audit Hash Chain Valid: <strong>${integrity.valid ? 'VERIFIED' : 'TAMPER DETECTED'}</strong></div>
+      <h2>Sessions (${sessions.length})</h2>
+      <table><thead><tr><th>Session</th><th>Operator</th><th>Target</th><th>State</th><th>Scope</th><th>Created</th></tr></thead><tbody>
+      ${sessions.map((s) => `<tr><td><code>${esc(s.sessionId.slice(0, 12))}</code></td><td>${esc(s.operatorName)}</td><td>${esc(s.targetName || '—')}</td><td>${esc(s.state)}</td><td>${s.remoteControlAllowed ? 'View + Input' : 'View-Only'}</td><td>${esc(s.createdAt)}</td></tr>`).join('')}
+      </tbody></table>
+      <h2>Tamper-Evident Audit Chain (${auditRows.length} entries)</h2>
+      <table><thead><tr><th>Seq</th><th>Event</th><th>Session</th><th>Time</th><th>Row SHA-256 Hash</th></tr></thead><tbody>
+      ${auditRows.map((a) => `<tr><td>${a.seq}</td><td>${esc(a.event)}</td><td><code>${esc(a.sessionId.slice(0, 10))}</code></td><td>${esc(a.timestamp)}</td><td><code>${esc(a.rowHash)}</code></td></tr>`).join('')}
+      </tbody></table>
+    </body></html>`;
+
+    const pdfWin = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: false, contextIsolation: true } });
+    try {
+      await pdfWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+      const pdfBuf = await pdfWin.webContents.printToPDF({ printBackground: true });
+      fs.writeFileSync(pick.filePath, pdfBuf);
+      return { ok: true, filePath: pick.filePath };
+    } finally {
+      if (!pdfWin.isDestroyed()) pdfWin.destroy();
+    }
+  });
+
+  ipcMain.handle('security:getIceConfig', async (event) => {
+    validateSender(event);
+    return securityStore.getIceServersConfig();
   });
 
   ipcMain.handle('support:inspectInvite', async (event, payload) => {
@@ -766,25 +980,63 @@ function setupIpc() {
     }
 
     const transport = targetUrl.protocol === 'https:' ? https : http;
+    const isHttps = targetUrl.protocol === 'https:';
+    const pinnedFp = typeof payload?.tlsFingerprint === 'string' ? payload.tlsFingerprint.trim() : '';
+    if (isHttps && !pinnedFp) {
+      return {
+        ok: false,
+        status: 400,
+        data: { ok: false, error: 'TLS_PIN_REQUIRED: Host SHA-256 TLS fingerprint is required for HTTPS LAN connection' },
+      };
+    }
     const fullPath = `${endpoint}${targetUrl.search || ''}`;
 
     return await new Promise((resolve) => {
-      const req = transport.request(
-        {
-          hostname: targetUrl.hostname,
-          port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
-          path: fullPath,
-          method,
-          headers: {
-            ...(method === 'POST'
-              ? {
-                  'Content-Type': 'application/json',
-                  'Content-Length': Buffer.byteLength(jsonBody, 'utf8')
+      const reqOpts = {
+        hostname: targetUrl.hostname,
+        port: targetUrl.port || (isHttps ? 443 : 80),
+        path: fullPath,
+        method,
+        headers: {
+          ...(method === 'POST'
+            ? {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(jsonBody, 'utf8')
+              }
+            : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        }
+      };
+
+      if (isHttps) {
+        reqOpts.createConnection = (opts, onConnect) => {
+          const sock = tls.connect(
+            {
+              host: opts.host,
+              port: opts.port,
+              servername: /^\d{1,3}(\.\d{1,3}){3}$/.test(opts.host) ? undefined : opts.host,
+              rejectUnauthorized: false,
+            },
+            () => {
+              try {
+                const peerCert = sock.getPeerCertificate(true);
+                if (!verifyPinnedFingerprint(peerCert, pinnedFp)) {
+                  const err = new Error('TLS_PIN_MISMATCH: Remote host certificate fingerprint did not match pinned key');
+                  sock.destroy(err);
+                  return;
                 }
-              : {}),
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          }
-        },
+                onConnect(null, sock);
+              } catch (err) {
+                sock.destroy(err);
+              }
+            }
+          );
+          return sock;
+        };
+      }
+
+      const req = transport.request(
+        reqOpts,
         (res) => {
           const MAX_RESP_BYTES = 64 * 1024;
           let raw = '';

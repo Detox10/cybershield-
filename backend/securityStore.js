@@ -5,13 +5,17 @@ const crypto = require('crypto');
 
 const { persistenceStore } = require('./persistenceStore');
 
-const ALLOWED_KEY_NAMES = new Set(['virustotal', 'gemini', 'openai']);
+const ALLOWED_KEY_NAMES = new Set(['virustotal', 'gemini', 'openai', 'turn']);
 const DEFAULT_SETTINGS = {
   retentionDays: 30,
   cpuAlertThreshold: 88,
   ramAlertThreshold: 90,
   scheduledScanInterval: 'OFF',
   privacyMasking: false,
+  stunUrl: '',
+  turnUrl: '',
+  turnUsername: '',
+  maxTransferMb: 50,
 };
 
 class SecurityStore {
@@ -241,6 +245,18 @@ class SecurityStore {
       if (typeof partial.privacyMasking === 'boolean') {
         next.privacyMasking = partial.privacyMasking;
       }
+      if (typeof partial.stunUrl === 'string') {
+        next.stunUrl = partial.stunUrl.trim().slice(0, 256);
+      }
+      if (typeof partial.turnUrl === 'string') {
+        next.turnUrl = partial.turnUrl.trim().slice(0, 256);
+      }
+      if (typeof partial.turnUsername === 'string') {
+        next.turnUsername = partial.turnUsername.trim().slice(0, 128);
+      }
+      if (partial.maxTransferMb !== undefined) {
+        next.maxTransferMb = Math.min(250, Math.max(1, Number(partial.maxTransferMb) || 50));
+      }
     }
     fs.writeFileSync(this._getSettingsFilePath(), JSON.stringify(next, null, 2));
     if (persistenceStore && persistenceStore.isReady()) {
@@ -252,6 +268,29 @@ class SecurityStore {
       details: next,
     });
     return next;
+  }
+
+  getIceServersConfig() {
+    const s = this.getSettings();
+    const iceServers = [];
+    if (s.stunUrl) {
+      iceServers.push({ urls: s.stunUrl });
+    }
+    if (s.turnUrl) {
+      const turnCred = this.getDecryptedApiKey('turn');
+      const turnEntry = { urls: s.turnUrl };
+      if (s.turnUsername) turnEntry.username = s.turnUsername;
+      if (turnCred) turnEntry.credential = turnCred;
+      iceServers.push(turnEntry);
+    }
+    return {
+      iceServers,
+      maxTransferMb: s.maxTransferMb || 50,
+      stunUrl: s.stunUrl || '',
+      turnUrl: s.turnUrl || '',
+      turnUsername: s.turnUsername || '',
+      turnCredentialConfigured: Boolean(this.getDecryptedApiKey('turn')),
+    };
   }
 
   _getAuditLogPath() {

@@ -6,9 +6,11 @@
 
 const http = require('http');
 const https = require('https');
+const tls = require('tls');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const AGENT_VERSION = '2.0.0';
 const DEFAULT_CONFIG_PATH = path.join(os.homedir(), '.cybershield-agent', 'credentials.json');
@@ -17,7 +19,7 @@ const MAX_BACKOFF_MS = 60000;
 function printUsage() {
   console.log(`CyberShield Companion Agent v${AGENT_VERSION}
 Usage:
-  node agent/cybershield-agent.js enroll --server <http(s)://host:port> --code <CS-XXXX-XXXX> [--config <path>]
+  node agent/cybershield-agent.js enroll --server <https://host:port> --code <CS-XXXX-XXXX> [--fingerprint <SHA256>] [--config <path>]
   node agent/cybershield-agent.js run [--config <path>] [--interval <ms>] [--once]`);
 }
 
@@ -56,24 +58,73 @@ function validateServerUrl(rawUrl) {
   return parsed.origin;
 }
 
-function postJson(baseUrl, reqPath, payload, headers = {}, timeoutMs = 5000) {
+function normalizeFingerprint(fp) {
+  return typeof fp === 'string' ? fp.replace(/[^a-fA-F0-9]/g, '').toUpperCase() : '';
+}
+
+function netHostForSni(host) {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ? undefined : host;
+}
+
+function postJson(baseUrl, reqPath, payload, headers = {}, timeoutMs = 5000, pinnedFingerprint = null) {
   return new Promise((resolve, reject) => {
     const target = new URL(reqPath, baseUrl);
-    const transport = target.protocol === 'https:' ? https : http;
+    const isHttps = target.protocol === 'https:';
+    const transport = isHttps ? https : http;
     const bodyStr = JSON.stringify(payload);
+    const expectedFp = normalizeFingerprint(pinnedFingerprint);
+
+    if (isHttps && (!expectedFp || expectedFp.length !== 64)) {
+      reject(new Error('TLS_PIN_REQUIRED: Provide host SHA-256 --fingerprint for HTTPS LAN verification'));
+      return;
+    }
+
+    const reqOpts = {
+      hostname: target.hostname,
+      port: target.port || (isHttps ? 443 : 80),
+      path: target.pathname + target.search,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(bodyStr),
+        ...headers
+      }
+    };
+
+    if (isHttps) {
+      reqOpts.createConnection = (opts, onConnect) => {
+        const sock = tls.connect(
+          {
+            host: opts.host,
+            port: opts.port,
+            servername: netHostForSni(opts.host),
+            rejectUnauthorized: false,
+          },
+          () => {
+            try {
+              const peerCert = sock.getPeerCertificate(true);
+              const actualFp = normalizeFingerprint(peerCert?.fingerprint256 || '');
+              if (
+                actualFp.length !== 64 ||
+                !crypto.timingSafeEqual(Buffer.from(actualFp, 'hex'), Buffer.from(expectedFp, 'hex'))
+              ) {
+                const err = new Error('TLS_PIN_MISMATCH: Server certificate SHA-256 fingerprint mismatch');
+                err.code = 'TLS_PIN_MISMATCH';
+                sock.destroy(err);
+                return;
+              }
+              onConnect(null, sock);
+            } catch (err) {
+              sock.destroy(err);
+            }
+          }
+        );
+        return sock;
+      };
+    }
 
     const req = transport.request(
-      {
-        hostname: target.hostname,
-        port: target.port || (target.protocol === 'https:' ? 443 : 80),
-        path: target.pathname + target.search,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(bodyStr),
-          ...headers
-        }
-      },
+      reqOpts,
       (res) => {
         let data = '';
         res.on('data', (chunk) => { data += chunk; });
@@ -266,6 +317,7 @@ async function handleEnroll(flags) {
   }
 
   const configPath = flags.config ? path.resolve(String(flags.config)) : DEFAULT_CONFIG_PATH;
+  const fingerprint = flags.fingerprint ? String(flags.fingerprint).trim() : null;
   const payload = {
     code,
     hostname: os.hostname(),
@@ -275,7 +327,7 @@ async function handleEnroll(flags) {
   };
 
   try {
-    const res = await postJson(serverUrl, '/api/fleet/enroll', payload);
+    const res = await postJson(serverUrl, '/api/fleet/enroll', payload, {}, 5000, fingerprint);
     if (res.status !== 200 || !res.body || !res.body.ok || !res.body.deviceId || !res.body.deviceToken) {
       const reason = res.body?.error || `HTTP ${res.status}`;
       console.error(`[-] Enrollment rejected: ${reason}`);
@@ -284,6 +336,7 @@ async function handleEnroll(flags) {
 
     saveCredentials(configPath, {
       serverUrl,
+      tlsFingerprint: fingerprint || res.body.tlsFingerprint || null,
       deviceId: res.body.deviceId,
       deviceToken: res.body.deviceToken,
       enrolledAt: res.body.enrolledAt || new Date().toISOString()
@@ -339,7 +392,9 @@ async function handleRun(flags) {
         creds.serverUrl,
         '/api/fleet/heartbeat',
         { deviceId: creds.deviceId, telemetry },
-        { Authorization: `Bearer ${creds.deviceToken}` }
+        { Authorization: `Bearer ${creds.deviceToken}` },
+        5000,
+        creds.tlsFingerprint
       );
 
       if (res.status === 401) {
@@ -367,7 +422,9 @@ async function handleRun(flags) {
                 status: 'COMPLETED',
                 report
               },
-              { Authorization: `Bearer ${creds.deviceToken}` }
+              { Authorization: `Bearer ${creds.deviceToken}` },
+              5000,
+              creds.tlsFingerprint
             );
             if (submitRes.status === 200 && submitRes.body?.ok) {
               console.log(`[+] Diagnostic report submitted for command ${cmd.id}`);
@@ -385,7 +442,9 @@ async function handleRun(flags) {
                 status: 'FAILED',
                 report: { error: 'Action rejected: not in agent diagnostic allowlist' }
               },
-              { Authorization: `Bearer ${creds.deviceToken}` }
+              { Authorization: `Bearer ${creds.deviceToken}` },
+              5000,
+              creds.tlsFingerprint
             ).catch(() => {});
           }
         }

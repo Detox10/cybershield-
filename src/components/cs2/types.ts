@@ -155,6 +155,8 @@ export interface FleetDevice {
 export interface FleetListenerStatus {
   running: boolean;
   port: number;
+  protocol?: string;
+  tlsFingerprint?: string | null;
   hostAddresses: string[];
   lastError: string | null;
   deviceCounts: {
@@ -171,6 +173,8 @@ export interface EnrollmentCodePayload {
   expiresAt: string;
   expiresInMs: number;
   listenPort: number;
+  protocol?: string;
+  tlsFingerprint?: string | null;
   hostAddresses: string[];
   listenerRunning: boolean;
 }

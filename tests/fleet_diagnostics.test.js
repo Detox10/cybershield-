@@ -3,6 +3,7 @@ const { spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
 const os = require('os');
 const path = require('path');
 const { FleetManager, ALLOWED_DIAGNOSTIC_ACTIONS } = require('../backend/fleetManager');
@@ -107,13 +108,15 @@ function runAgentCli(args) {
 function httpPostJson(urlString, body, token) {
   return new Promise((resolve, reject) => {
     const target = new URL(urlString);
+    const transport = target.protocol === 'https:' ? https : http;
     const payload = JSON.stringify(body);
-    const req = http.request(
+    const req = transport.request(
       {
         hostname: target.hostname,
         port: target.port,
         path: target.pathname,
         method: 'POST',
+        ...(target.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(payload),
@@ -150,16 +153,16 @@ async function runTests() {
   const manager = new FleetManager({ port: 0, getPrisma: () => store.prismaMock, onlineWindowMs: 60000 });
   const startRes = await manager.startListener(0);
   assert.strictEqual(startRes.success, true);
-  const serverUrl = `http://127.0.0.1:${startRes.port}`;
+  const serverUrl = `https://127.0.0.1:${startRes.port}`;
 
   try {
     // Enroll Device A and Device B
     const codeA = manager.generateEnrollmentCode({ label: 'Device-A' });
     const codeB = manager.generateEnrollmentCode({ label: 'Device-B' });
 
-    const enrollA = await runAgentCli(['enroll', '--server', serverUrl, '--code', codeA.code, '--config', configA]);
+    const enrollA = await runAgentCli(['enroll', '--server', serverUrl, '--code', codeA.code, '--fingerprint', startRes.tlsFingerprint, '--config', configA]);
     assert.strictEqual(enrollA.code, 0, enrollA.stderr);
-    const enrollB = await runAgentCli(['enroll', '--server', serverUrl, '--code', codeB.code, '--config', configB]);
+    const enrollB = await runAgentCli(['enroll', '--server', serverUrl, '--code', codeB.code, '--fingerprint', startRes.tlsFingerprint, '--config', configB]);
     assert.strictEqual(enrollB.code, 0, enrollB.stderr);
 
     const credsA = JSON.parse(fs.readFileSync(configA, 'utf8'));

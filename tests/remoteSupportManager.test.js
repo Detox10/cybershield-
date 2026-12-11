@@ -1,5 +1,5 @@
 const assert = require('assert');
-const http = require('http');
+const https = require('https');
 const { FleetManager } = require('../backend/fleetManager');
 const { RemoteSupportManager } = require('../backend/remoteSupportManager');
 
@@ -7,12 +7,13 @@ function httpRequest(urlString, { method = 'POST', body = null, headers = {} } =
   return new Promise((resolve, reject) => {
     const target = new URL(urlString);
     const payload = body === null ? '' : typeof body === 'string' ? body : JSON.stringify(body);
-    const req = http.request(
+    const req = https.request(
       {
         hostname: target.hostname,
         port: target.port,
         path: target.pathname,
         method,
+        rejectUnauthorized: false,
         headers: {
           ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
           ...headers
@@ -46,7 +47,7 @@ async function runTests() {
 
   const startRes = await fleetMgr.startListener(0);
   assert.strictEqual(startRes.success, true);
-  const baseUrl = `http://127.0.0.1:${startRes.port}`;
+  const baseUrl = `https://127.0.0.1:${startRes.port}`;
 
   try {
     // 1. Create invite and verify AWAITING_APPROVAL consent gate blocks all signaling

@@ -1,6 +1,7 @@
 const assert = require('assert');
-const http = require('http');
+const https = require('https');
 const { FleetManager } = require('../backend/fleetManager');
+const { verifyPinnedFingerprint } = require('../backend/tlsManager');
 
 function createInMemoryAgentStore() {
   const rows = new Map();
@@ -58,11 +59,12 @@ function createInMemoryAgentStore() {
 function postJson(port, reqPath, payload, headers = {}) {
   return new Promise((resolve, reject) => {
     const raw = typeof payload === 'string' ? payload : JSON.stringify(payload);
-    const req = http.request({
+    const req = https.request({
       hostname: '127.0.0.1',
       port,
       path: reqPath,
       method: 'POST',
+      rejectUnauthorized: false,
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(raw),
@@ -179,6 +181,8 @@ async function runTests() {
   const startRes = await manager.startListener(0);
   assert.strictEqual(startRes.success, true);
   assert.strictEqual(startRes.running, true);
+  assert.strictEqual(startRes.protocol, 'https');
+  assert.ok(startRes.tlsFingerprint && startRes.tlsFingerprint.includes(':'));
   const listenPort = startRes.port;
 
   try {

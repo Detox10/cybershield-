@@ -361,9 +361,11 @@ export const DevicesView: React.FC = () => {
 
   const primaryLanIp = fleetStatus?.hostAddresses?.[0] || "127.0.0.1";
   const activeModalIp = selectedHostIp || enrollmentData?.hostAddresses?.[0] || primaryLanIp;
-  const serverBaseUrl = `http://${activeModalIp}:${enrollmentData?.listenPort || fleetStatus?.port || 18495}`;
+  const activeProtocol = enrollmentData?.protocol || fleetStatus?.protocol || "https";
+  const activeTlsFp = enrollmentData?.tlsFingerprint || fleetStatus?.tlsFingerprint || "";
+  const serverBaseUrl = `${activeProtocol}://${activeModalIp}:${enrollmentData?.listenPort || fleetStatus?.port || 18495}`;
   const enrollCmd = enrollmentData
-    ? `node agent/cybershield-agent.js enroll --server ${serverBaseUrl} --code ${enrollmentData.code}`
+    ? `node agent/cybershield-agent.js enroll --server ${serverBaseUrl} --code ${enrollmentData.code}${activeTlsFp ? ` --fingerprint ${activeTlsFp}` : ""}`
     : "";
   const runCmd = "node agent/cybershield-agent.js run";
 
@@ -797,7 +799,7 @@ export const DevicesView: React.FC = () => {
                   </div>
                   <div className="shrink-0 flex flex-col items-center gap-1">
                     <QrCodeSvg
-                      value={`cybershield://enroll?s=${encodeURIComponent(activeModalIp)}:${enrollmentData.listenPort}&c=${enrollmentData.code}`}
+                      value={`cybershield://enroll?s=${encodeURIComponent(activeModalIp)}:${enrollmentData.listenPort}&c=${enrollmentData.code}&fp=${encodeURIComponent(activeTlsFp.slice(0, 16))}`}
                       size={112}
                     />
                     <span className="text-[10px]" style={{ color: "var(--cs-text-muted)" }}>

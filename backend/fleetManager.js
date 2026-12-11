@@ -1,8 +1,13 @@
 const http = require('http');
+const https = require('https');
 const os = require('os');
 const crypto = require('crypto');
 const { getPrisma } = require('./db');
 const { remoteSupportManager } = require('./remoteSupportManager');
+const { getOrCreateLanCertificate } = require('./tlsManager');
+
+const RATE_LIMIT_WINDOW_MS = 15000;
+const RATE_LIMIT_MAX_REQS = 90;
 
 const MAX_BODY_BYTES = 64 * 1024; // 64 KB strict limit
 const ALLOWED_DIAGNOSTIC_ACTIONS = Object.freeze(new Set(['COLLECT_SYSTEM_DIAGNOSTICS']));
@@ -32,10 +37,39 @@ class FleetManager {
     this.getPrisma = options.getPrisma || getPrisma;
     this.onlineWindowMs = Number(options.onlineWindowMs) || 60000;
     this.remoteSupportManager = options.remoteSupportManager || remoteSupportManager;
+    this.useTls = options.useTls !== false;
+    this.tlsDir = options.tlsDir || null;
+    this.tlsInfo = null;
+    this.rateLimitBuckets = new Map();
     this.server = null;
     this.isListening = false;
     this.lastListenerError = null;
     this.enrollmentCodes = new Map();
+  }
+
+  getTlsFingerprint() {
+    if (!this.useTls) return null;
+    if (!this.tlsInfo) {
+      this.tlsInfo = getOrCreateLanCertificate(this.tlsDir);
+    }
+    return this.tlsInfo.fingerprint256;
+  }
+
+  _checkRateLimit(clientIp) {
+    const ip = String(clientIp || 'unknown');
+    const now = Date.now();
+    let bucket = this.rateLimitBuckets.get(ip);
+    if (!bucket || now - bucket.windowStart > RATE_LIMIT_WINDOW_MS) {
+      bucket = { windowStart: now, count: 0 };
+      this.rateLimitBuckets.set(ip, bucket);
+    }
+    bucket.count += 1;
+    if (this.rateLimitBuckets.size > 500) {
+      for (const [k, b] of this.rateLimitBuckets.entries()) {
+        if (now - b.windowStart > RATE_LIMIT_WINDOW_MS) this.rateLimitBuckets.delete(k);
+      }
+    }
+    return bucket.count <= RATE_LIMIT_MAX_REQS;
   }
 
   getLanAddresses() {
@@ -90,6 +124,8 @@ class FleetManager {
       expiresAt: new Date(expiresAt).toISOString(),
       expiresInMs: ttl,
       listenPort: this.port,
+      protocol: this.useTls ? 'https' : 'http',
+      tlsFingerprint: this.getTlsFingerprint(),
       hostAddresses: this.getLanAddresses(),
       listenerRunning: this.isListening
     };
@@ -628,7 +664,15 @@ class FleetManager {
   }
 
   async handleHttpRequest(req, res) {
-    const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
+    const clientIp = req.socket?.remoteAddress || '127.0.0.1';
+    if (!this._checkRateLimit(clientIp)) {
+      res.writeHead(429, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Too many requests; rate limit exceeded' }));
+      return;
+    }
+
+    const proto = this.useTls ? 'https' : 'http';
+    const url = new URL(req.url, `${proto}://${req.headers.host || '127.0.0.1'}`);
 
     if (url.pathname.startsWith('/api/support/')) {
       const cors = this.resolveSupportCors(req.headers.origin);
@@ -647,7 +691,8 @@ class FleetManager {
         res,
         url,
         (r) => this.readJsonBody(r),
-        cors.headers
+        cors.headers,
+        clientIp
       );
       return;
     }
@@ -727,6 +772,8 @@ class FleetManager {
         success: true,
         running: true,
         port: this.port,
+        protocol: this.useTls ? 'https' : 'http',
+        tlsFingerprint: this.getTlsFingerprint(),
         hostAddresses: this.getLanAddresses(),
         error: null
       });
@@ -734,11 +781,18 @@ class FleetManager {
 
     this.port = Number(port) || this.port;
     this.lastListenerError = null;
+    if (this.useTls && !this.tlsInfo) {
+      this.tlsInfo = getOrCreateLanCertificate(this.tlsDir);
+    }
 
     return new Promise((resolve) => {
-      const srv = http.createServer((req, res) => {
-        this.handleHttpRequest(req, res);
-      });
+      const srv = this.useTls
+        ? https.createServer({ key: this.tlsInfo.key, cert: this.tlsInfo.cert }, (req, res) => {
+            this.handleHttpRequest(req, res);
+          })
+        : http.createServer((req, res) => {
+            this.handleHttpRequest(req, res);
+          });
 
       const onStartupError = (err) => {
         this.isListening = false;
@@ -751,6 +805,8 @@ class FleetManager {
           success: false,
           running: false,
           port: this.port,
+          protocol: this.useTls ? 'https' : 'http',
+          tlsFingerprint: this.getTlsFingerprint(),
           hostAddresses: this.getLanAddresses(),
           error: this.lastListenerError
         });
@@ -773,6 +829,8 @@ class FleetManager {
           success: true,
           running: true,
           port: this.port,
+          protocol: this.useTls ? 'https' : 'http',
+          tlsFingerprint: this.getTlsFingerprint(),
           hostAddresses: this.getLanAddresses(),
           error: null
         });
@@ -823,6 +881,8 @@ class FleetManager {
     return {
       running: this.isListening,
       port: this.port,
+      protocol: this.useTls ? 'https' : 'http',
+      tlsFingerprint: this.getTlsFingerprint(),
       hostAddresses: this.getLanAddresses(),
       lastError: this.lastListenerError,
       deviceCounts

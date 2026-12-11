@@ -71,15 +71,17 @@ async function runTests() {
 
   const startRes = await manager.startListener(0);
   assert.strictEqual(startRes.success, true);
-  const serverUrl = `http://127.0.0.1:${startRes.port}`;
+  assert.strictEqual(startRes.protocol, 'https');
+  const serverUrl = `https://127.0.0.1:${startRes.port}`;
 
   try {
-    // 1. Generate real one-time code and enroll via CLI
+    // 1. Generate real one-time code and enroll via CLI with TLS fingerprint pinning
     const codePayload = manager.generateEnrollmentCode({ label: 'E2E-Companion', expiresInMs: 60000 });
     const enrollRun = await runAgentCli([
       'enroll',
       '--server', serverUrl,
       '--code', codePayload.code,
+      '--fingerprint', startRes.tlsFingerprint,
       '--config', configPath
     ]);
     assert.strictEqual(enrollRun.code, 0, `Enroll failed: ${enrollRun.stderr}`);
@@ -101,6 +103,7 @@ async function runTests() {
       'enroll',
       '--server', serverUrl,
       '--code', codePayload.code,
+      '--fingerprint', startRes.tlsFingerprint,
       '--config', badConfig
     ]);
     assert.notStrictEqual(reuseRun.code, 0);

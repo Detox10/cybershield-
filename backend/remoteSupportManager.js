@@ -7,6 +7,8 @@ const MAX_SIGNAL_PAYLOAD_BYTES = 32 * 1024;
 const MAX_SIGNALS_PER_SESSION = 100;
 const MAX_AUDIT_ENTRIES = 100;
 const ALLOWED_SIGNAL_TYPES = new Set(['offer', 'answer', 'ice-candidate']);
+const MAX_FAILED_PIN_ATTEMPTS = 5;
+const PIN_LOCKOUT_MS = 5 * 60 * 1000;
 
 function generateSupportCode() {
   const bytes = crypto.randomBytes(8);
@@ -52,6 +54,42 @@ class RemoteSupportManager {
     this.sessions = new Map();
     this.sessionsByCode = new Map();
     this.auditLog = [];
+    this.failedAttemptsByIp = new Map();
+  }
+
+  _checkIpLockout(clientIp) {
+    const ip = String(clientIp || 'local');
+    const rec = this.failedAttemptsByIp.get(ip);
+    if (!rec) return { locked: false };
+    if (rec.lockedUntil && Date.now() < rec.lockedUntil) {
+      const retrySec = Math.ceil((rec.lockedUntil - Date.now()) / 1000);
+      return { locked: true, retryAfterSec: retrySec };
+    }
+    if (rec.lockedUntil && Date.now() >= rec.lockedUntil) {
+      this.failedAttemptsByIp.delete(ip);
+    }
+    return { locked: false };
+  }
+
+  _recordFailedAttempt(clientIp) {
+    const ip = String(clientIp || 'local');
+    const now = Date.now();
+    const rec = this.failedAttemptsByIp.get(ip) || { count: 0, firstAt: now, lockedUntil: null };
+    if (now - rec.firstAt > PIN_LOCKOUT_MS) {
+      rec.count = 0;
+      rec.firstAt = now;
+      rec.lockedUntil = null;
+    }
+    rec.count += 1;
+    if (rec.count >= MAX_FAILED_PIN_ATTEMPTS) {
+      rec.lockedUntil = now + PIN_LOCKOUT_MS;
+    }
+    this.failedAttemptsByIp.set(ip, rec);
+  }
+
+  _clearFailedAttempts(clientIp) {
+    const ip = String(clientIp || 'local');
+    this.failedAttemptsByIp.delete(ip);
   }
 
   _persistSession(session) {
@@ -188,7 +226,16 @@ class RemoteSupportManager {
   /**
    * Inspect an invite code without consuming it so the recipient can verify helper identity.
    */
-  inspectInvite({ code } = {}) {
+  inspectInvite({ code, clientIp = 'local' } = {}) {
+    const lock = this._checkIpLockout(clientIp);
+    if (lock.locked) {
+      return {
+        ok: false,
+        status: 429,
+        error: `Too many failed PIN/code attempts. Locked for ${lock.retryAfterSec}s.`
+      };
+    }
+
     const cleanCode = normalizeLookupCode(code);
     if (!cleanCode) {
       return { ok: false, status: 400, error: 'Support invite code or 9-digit Session ID is required' };
@@ -197,6 +244,7 @@ class RemoteSupportManager {
     const sessionId = this.sessionsByCode.get(cleanCode);
     const session = sessionId ? this.sessions.get(sessionId) : null;
     if (!session) {
+      this._recordFailedAttempt(clientIp);
       return { ok: false, status: 401, error: 'Invalid or already used support invite code' };
     }
 
@@ -206,6 +254,7 @@ class RemoteSupportManager {
     }
 
     if (session.state !== 'AWAITING_APPROVAL') {
+      this._recordFailedAttempt(clientIp);
       return { ok: false, status: 401, error: 'Support invite code is no longer active' };
     }
 
@@ -226,7 +275,16 @@ class RemoteSupportManager {
   /**
    * Explicitly approve an attended support session with user-granted scopes and consume the invite code.
    */
-  approveSession({ code, targetName, grantedScopes = null } = {}) {
+  approveSession({ code, targetName, grantedScopes = null, clientIp = 'local' } = {}) {
+    const lock = this._checkIpLockout(clientIp);
+    if (lock.locked) {
+      return {
+        ok: false,
+        status: 429,
+        error: `Too many failed PIN/code attempts. Locked for ${lock.retryAfterSec}s.`
+      };
+    }
+
     const cleanCode = normalizeLookupCode(code);
     if (!cleanCode) {
       return { ok: false, status: 400, error: 'Support invite code or 9-digit Session ID is required' };
@@ -235,6 +293,7 @@ class RemoteSupportManager {
     const sessionId = this.sessionsByCode.get(cleanCode);
     const session = sessionId ? this.sessions.get(sessionId) : null;
     if (!session) {
+      this._recordFailedAttempt(clientIp);
       return { ok: false, status: 401, error: 'Invalid or already used support invite code' };
     }
 
@@ -244,8 +303,11 @@ class RemoteSupportManager {
     }
 
     if (session.state !== 'AWAITING_APPROVAL') {
+      this._recordFailedAttempt(clientIp);
       return { ok: false, status: 401, error: 'Support invite code cannot be reused' };
     }
+
+    this._clearFailedAttempts(clientIp);
 
     // Consume BOTH single-use codes immediately
     if (session.code) this.sessionsByCode.delete(session.code);
@@ -333,12 +395,60 @@ class RemoteSupportManager {
       operatorName: session.operatorName,
       targetName: session.targetName,
       state: session.state,
-      viewOnly: true,
-      remoteControlAllowed: false,
+      viewOnly: session.viewOnly,
+      remoteControlAllowed: session.remoteControlAllowed,
       approvedAt: session.approvedAt,
       endedAt: session.endedAt,
       endReason: session.endReason
     };
+  }
+
+  setControlConsent({ sessionId, token, remoteControlAllowed, allowLocalOwner = false } = {}) {
+    const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const session = cleanId ? this.sessions.get(cleanId) : null;
+    if (!session || session.state !== 'ACTIVE_VIEW_ONLY') {
+      return { ok: false, status: 403, error: 'Active approved session required to toggle input control' };
+    }
+    const role = this.authenticatePeer(session, token);
+    if (role !== 'target' && !allowLocalOwner) {
+      return { ok: false, status: 401, error: 'Only the recipient can grant or revoke remote input control' };
+    }
+    const nextAllow = Boolean(remoteControlAllowed);
+    session.remoteControlAllowed = nextAllow;
+    session.viewOnly = !nextAllow;
+    if (session.grantedScopes) {
+      session.grantedScopes.remoteControl = nextAllow;
+    }
+    this._persistSession(session);
+    this.recordAudit('CONTROL_CONSENT_CHANGED', session, {
+      reason: nextAllow ? 'Recipient enabled mouse/keyboard control' : 'Recipient revoked remote control (view-only)',
+    });
+    return {
+      ok: true,
+      status: 200,
+      sessionId: session.sessionId,
+      remoteControlAllowed: session.remoteControlAllowed,
+      viewOnly: session.viewOnly,
+    };
+  }
+
+  canInjectInput({ sessionId, targetToken } = {}) {
+    const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const session = cleanId ? this.sessions.get(cleanId) : null;
+    if (!session || session.state !== 'ACTIVE_VIEW_ONLY') {
+      return { allowed: false, reason: 'No active remote support session' };
+    }
+    if (Date.now() > session.expiresAtMs) {
+      this.expireSession(session, 'Session expired');
+      return { allowed: false, reason: 'Support session expired' };
+    }
+    if (!session.remoteControlAllowed) {
+      return { allowed: false, reason: 'Remote input control is OFF (View-Only mode active)' };
+    }
+    if (targetToken && !timingSafeHexEqual(session.targetToken, targetToken)) {
+      return { allowed: false, reason: 'Unauthorized session control token' };
+    }
+    return { allowed: true };
   }
 
   /**
@@ -531,7 +641,7 @@ class RemoteSupportManager {
   /**
    * Handle delegated `/api/support/*` HTTP requests from FleetManager's opt-in LAN receiver.
    */
-  async handleHttpRequest(req, res, url, readJsonBodyFn, corsHeaders = {}) {
+  async handleHttpRequest(req, res, url, readJsonBodyFn, corsHeaders = {}, clientIp = 'local') {
     const respond = (status, data) => {
       res.writeHead(status, {
         'Content-Type': 'application/json',
@@ -557,10 +667,22 @@ class RemoteSupportManager {
       let result;
       switch (url.pathname) {
         case '/api/support/inspect':
-          result = this.inspectInvite({ code: payload.code });
+          result = this.inspectInvite({ code: payload.code, clientIp });
           break;
         case '/api/support/approve':
-          result = this.approveSession({ code: payload.code, targetName: payload.targetName });
+          result = this.approveSession({
+            code: payload.code,
+            targetName: payload.targetName,
+            grantedScopes: payload.grantedScopes,
+            clientIp,
+          });
+          break;
+        case '/api/support/control':
+          result = this.setControlConsent({
+            sessionId: payload.sessionId,
+            token,
+            remoteControlAllowed: payload.remoteControlAllowed,
+          });
           break;
         case '/api/support/status':
           result = this.getSessionState({ sessionId: payload.sessionId, token });

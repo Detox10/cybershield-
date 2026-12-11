@@ -62,6 +62,11 @@ export const SettingsFlow: React.FC = () => {
   const [openaiKeyInput, setOpenaiKeyInput] = useState("");
   const [retentionDays, setRetentionDays] = useState(30);
   const [privacyMasking, setPrivacyMasking] = useState(false);
+  const [stunUrl, setStunUrl] = useState("");
+  const [turnUrl, setTurnUrl] = useState("");
+  const [turnUsername, setTurnUsername] = useState("");
+  const [turnCredInput, setTurnCredInput] = useState("");
+  const [maxTransferMb, setMaxTransferMb] = useState(50);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [savingKeyProvider, setSavingKeyProvider] = useState<string | null>(null);
 
@@ -182,6 +187,10 @@ export const SettingsFlow: React.FC = () => {
         const s = await cy.getUserSettings();
         if (s?.retentionDays) setRetentionDays(s.retentionDays);
         if (typeof s?.privacyMasking === "boolean") setPrivacyMasking(s.privacyMasking);
+        if (typeof s?.stunUrl === "string") setStunUrl(s.stunUrl);
+        if (typeof s?.turnUrl === "string") setTurnUrl(s.turnUrl);
+        if (typeof s?.turnUsername === "string") setTurnUsername(s.turnUsername);
+        if (s?.maxTransferMb) setMaxTransferMb(s.maxTransferMb);
       }
       if (cy?.getAuditLogs) {
         const logs = await cy.getAuditLogs(25);
@@ -194,7 +203,7 @@ export const SettingsFlow: React.FC = () => {
     loadKeychainAndAudit();
   }, []);
 
-  const handleSaveApiKey = async (provider: "virustotal" | "gemini" | "openai", value: string) => {
+  const handleSaveApiKey = async (provider: "virustotal" | "gemini" | "openai" | "turn", value: string) => {
     const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
     if (!cy?.saveApiKey) return;
     setSavingKeyProvider(provider);
@@ -208,6 +217,7 @@ export const SettingsFlow: React.FC = () => {
         if (provider === "virustotal") setVtKeyInput("");
         if (provider === "gemini") setGeminiKeyInput("");
         if (provider === "openai") setOpenaiKeyInput("");
+        if (provider === "turn") setTurnCredInput("");
         await loadKeychainAndAudit();
       } else {
         glassToast.error("Key Storage Error", res?.error || "Failed");
@@ -373,6 +383,10 @@ export const SettingsFlow: React.FC = () => {
         await cy.updateUserSettings({
           retentionDays,
           privacyMasking,
+          stunUrl,
+          turnUrl,
+          turnUsername,
+          maxTransferMb,
           cpuAlertThreshold: cpuThreshold,
           ramAlertThreshold: memThreshold,
         });
@@ -633,6 +647,13 @@ export const SettingsFlow: React.FC = () => {
                   setVal: setOpenaiKeyInput,
                   placeholder: "Paste OpenAI API key (optional)",
                 },
+                {
+                  id: "turn" as const,
+                  label: "TURN Server Credential (Keychain Protected)",
+                  val: turnCredInput,
+                  setVal: setTurnCredInput,
+                  placeholder: "TURN password / HMAC secret (encrypted via safeStorage)",
+                },
               ].map((item) => {
                 const info = apiKeysSummary?.keys?.[item.id];
                 return (
@@ -698,6 +719,53 @@ export const SettingsFlow: React.FC = () => {
                   className="w-full accent-[#2F5BFF] cursor-pointer"
                 />
               </label>
+
+              <div className="p-3 rounded-2xl cs-glass-subtle space-y-2 text-xs">
+                <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                  WebRTC STUN/TURN &amp; Co-Work Transfer Cap
+                </div>
+                <input
+                  type="text"
+                  value={stunUrl}
+                  onChange={(e) => setStunUrl(e.target.value)}
+                  placeholder="Optional STUN URL (e.g. stun:turn.example.com:3478)"
+                  className="w-full h-8 px-2.5 rounded-xl border text-xs font-mono cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={turnUrl}
+                    onChange={(e) => setTurnUrl(e.target.value)}
+                    placeholder="Optional TURN URL (turns:...:5349)"
+                    className="h-8 px-2.5 rounded-xl border text-xs font-mono cs-glass"
+                    style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                  />
+                  <input
+                    type="text"
+                    value={turnUsername}
+                    onChange={(e) => setTurnUsername(e.target.value)}
+                    placeholder="TURN Username"
+                    className="h-8 px-2.5 rounded-xl border text-xs font-mono cs-glass"
+                    style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                  />
+                </div>
+                <label className="block space-y-1">
+                  <div className="flex justify-between">
+                    <span style={{ color: "var(--cs-text-secondary)" }}>Max Support File Transfer Size</span>
+                    <span className="font-mono font-bold">{maxTransferMb} MB</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={250}
+                    step={5}
+                    value={maxTransferMb}
+                    onChange={(e) => setMaxTransferMb(Number(e.target.value))}
+                    className="w-full accent-[#2F5BFF] cursor-pointer"
+                  />
+                </label>
+              </div>
 
               <div className="p-3 rounded-2xl cs-glass-subtle flex items-center justify-between gap-2">
                 <div>
