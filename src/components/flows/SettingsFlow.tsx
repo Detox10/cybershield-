@@ -60,6 +60,7 @@ export const SettingsFlow: React.FC = () => {
   const [vtKeyInput, setVtKeyInput] = useState("");
   const [geminiKeyInput, setGeminiKeyInput] = useState("");
   const [openaiKeyInput, setOpenaiKeyInput] = useState("");
+  const [hibpKeyInput, setHibpKeyInput] = useState("");
   const [retentionDays, setRetentionDays] = useState(30);
   const [privacyMasking, setPrivacyMasking] = useState(false);
   const [stunUrl, setStunUrl] = useState("");
@@ -86,6 +87,7 @@ export const SettingsFlow: React.FC = () => {
   const [scheduledScans, setScheduledScans] = useState<any[]>([]);
   const [allowlistEntries, setAllowlistEntries] = useState<any[]>([]);
   const [blockedSenders, setBlockedSenders] = useState<any[]>([]);
+  const [updateStatus, setUpdateStatus] = useState<any>(null);
 
   const handleVerifyIntegrity = async () => {
     setIsVerifyingIntegrity(true);
@@ -218,6 +220,9 @@ export const SettingsFlow: React.FC = () => {
           setBlockedSenders(Array.isArray(rem.blockedSenders) ? rem.blockedSenders : []);
         }
       }
+      if (cy?.getUpdateStatus) {
+        setUpdateStatus(await cy.getUpdateStatus());
+      }
     } catch (_) {}
   };
 
@@ -225,7 +230,7 @@ export const SettingsFlow: React.FC = () => {
     loadKeychainAndAudit();
   }, []);
 
-  const handleSaveApiKey = async (provider: "virustotal" | "gemini" | "openai" | "turn", value: string) => {
+  const handleSaveApiKey = async (provider: "virustotal" | "gemini" | "openai" | "hibp" | "turn", value: string) => {
     const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
     if (!cy?.saveApiKey) return;
     setSavingKeyProvider(provider);
@@ -239,6 +244,7 @@ export const SettingsFlow: React.FC = () => {
         if (provider === "virustotal") setVtKeyInput("");
         if (provider === "gemini") setGeminiKeyInput("");
         if (provider === "openai") setOpenaiKeyInput("");
+        if (provider === "hibp") setHibpKeyInput("");
         if (provider === "turn") setTurnCredInput("");
         await loadKeychainAndAudit();
       } else {
@@ -670,6 +676,13 @@ export const SettingsFlow: React.FC = () => {
                   placeholder: "Paste OpenAI API key (optional)",
                 },
                 {
+                  id: "hibp" as const,
+                  label: "HaveIBeenPwned API Key (Optional Email Breach Check)",
+                  val: hibpKeyInput,
+                  setVal: setHibpKeyInput,
+                  placeholder: "Paste HIBP API key (optional; k-anonymity password check is keyless)",
+                },
+                {
                   id: "turn" as const,
                   label: "TURN Server Credential (Keychain Protected)",
                   val: turnCredInput,
@@ -921,6 +934,15 @@ export const SettingsFlow: React.FC = () => {
                   Delete all my data
                 </GlassButton>
               </div>
+              {updateStatus && (
+                <div className="p-2.5 rounded-xl cs-glass-subtle flex items-center justify-between gap-2 text-[11px]">
+                  <span style={{ color: "var(--cs-text-secondary)" }}>Auto-Update &amp; Code Signing:</span>
+                  <StatusPill
+                    tone={updateStatus.autoUpdateEnabled ? "healthy" : "warn"}
+                    label={updateStatus.notice || "Auto-update disabled: installer is unsigned"}
+                  />
+                </div>
+              )}
             </div>
           </GlassCard>
 

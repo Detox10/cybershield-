@@ -60,9 +60,12 @@ node tests/extendedSecurityAndTools.test.js
 # Live Electron CSP & boot smoke check
 node tests/electron_runtime_smoke.js
 
-# Package Windows installer & Chrome extension zip
+# Package Windows installer, extension zip & verify SHA-256 checksums / signing
 npm run dist
 node scripts/package_extension.js
+npm run dist:checksums
 ```
 
+> **Windows SmartScreen & Code Signing Notice:** Uncertified local builds (`npm run dist`) are **unsigned** and will trigger a Windows SmartScreen *"Unknown publisher"* warning; automatic updates remain disabled unless running a validly signed binary. See [docs/SIGNING.md](docs/SIGNING.md) for EV/OV certificate, Azure Trusted Signing, and SignPath configuration (`npm run dist:release`).
+>
 > Architectural details and STRIDE Threat Model for Remote Support and Bounded Compute are documented in [docs/CO_WORKING_ARCHITECTURE.md](docs/CO_WORKING_ARCHITECTURE.md).

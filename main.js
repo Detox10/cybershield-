@@ -40,10 +40,54 @@ const { remediationManager } = require('./backend/remediationManager');
 const { analyzePeFile } = require('./backend/peAnalyzer');
 const { verifyPinnedFingerprint } = require('./backend/tlsManager');
 const { isDangerousFilename, sha256HexBuffer } = require('./backend/coworkProtocol');
+const { updateManager } = require('./backend/updateManager');
+const {
+  filePathSchema,
+  dirScanSchema,
+  blockIpSchema,
+  killProcessSchema,
+  allowlistSchema,
+  blockSenderSchema,
+  computeJobSchema,
+  remoteSupportRequestSchema,
+  backupPassphraseSchema,
+  scheduleScanSchema,
+  userSettingsSchema,
+  validateIpcPayload,
+} = require('./backend/ipcValidation');
 const crypto = require('crypto');
 
 let mainWindow;
 let pendingCaptureSelection = null;
+
+function buildStrictCspHeader(outDir = path.join(__dirname, 'out')) {
+  let scriptHashes = [];
+  try {
+    const manifestPath = path.join(outDir, 'csp-hashes.json');
+    if (fs.existsSync(manifestPath)) {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (Array.isArray(parsed?.hashes)) {
+        scriptHashes = parsed.hashes.filter((h) => /^'sha256-[A-Za-z0-9+/=]+'$/.test(String(h)));
+      }
+    }
+  } catch (_) {}
+
+  const scriptSrc = scriptHashes.length > 0
+    ? `'self' app: ${scriptHashes.join(' ')}`
+    : `'self' app:`;
+
+  return [
+    "default-src 'self' app:",
+    `script-src ${scriptSrc}`,
+    "style-src 'self' app: 'unsafe-inline'",
+    "img-src 'self' data: blob: app:",
+    "font-src 'self' data: app:",
+    "connect-src 'self' http://127.0.0.1:* http://localhost:*",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -53,9 +97,19 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
       preload: path.join(__dirname, 'preload.js')
     },
     autoHideMenuBar: true,
+  });
+
+  // Strict renderer containment: deny popups and block navigation outside app://-/
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    if (!String(targetUrl || '').startsWith('app://-/')) {
+      event.preventDefault();
+    }
   });
 
   mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
@@ -182,6 +236,11 @@ function setupIpc() {
       isRendererActive: Boolean(mainWindow && !mainWindow.isDestroyed()),
       isIpcReady: true
     });
+  });
+
+  ipcMain.handle('system:getUpdateStatus', async (event) => {
+    validateSender(event);
+    return await updateManager.getStatus();
   });
 
   ipcMain.handle('system:getProcesses', async (event) => {
@@ -373,7 +432,9 @@ function setupIpc() {
 
   ipcMain.handle('scanner:hashFile', async (event, filePath) => {
     validateSender(event);
-    const check = validateReadableUserFile(filePath, { maxBytes: 250 * 1024 * 1024 });
+    const vPath = validateIpcPayload(filePathSchema, filePath);
+    if (!vPath.ok) return { error: vPath.error };
+    const check = validateReadableUserFile(vPath.data, { maxBytes: 250 * 1024 * 1024 });
     if (!check.ok) {
       return { error: check.error };
     }
@@ -400,7 +461,9 @@ function setupIpc() {
 
   ipcMain.handle('scanner:inspectPe', async (event, filePath) => {
     validateSender(event);
-    const check = validateReadableUserFile(filePath, { maxBytes: 100 * 1024 * 1024 });
+    const vPath = validateIpcPayload(filePathSchema, filePath);
+    if (!vPath.ok) return { isPe: false, error: vPath.error };
+    const check = validateReadableUserFile(vPath.data, { maxBytes: 100 * 1024 * 1024 });
     if (!check.ok) {
       return { isPe: false, error: check.error };
     }
@@ -419,7 +482,9 @@ function setupIpc() {
 
   ipcMain.handle('scanner:inspectContent', async (event, filePath) => {
     validateSender(event);
-    const check = validateReadableUserFile(filePath, { maxBytes: 25 * 1024 * 1024 });
+    const vPath = validateIpcPayload(filePathSchema, filePath);
+    if (!vPath.ok) return { ok: false, error: vPath.error };
+    const check = validateReadableUserFile(vPath.data, { maxBytes: 25 * 1024 * 1024 });
     if (!check.ok) {
       return { ok: false, error: check.error };
     }
@@ -438,10 +503,11 @@ function setupIpc() {
 
   ipcMain.handle('scanner:scanDirectory', async (event, payload) => {
     validateSender(event);
-    const dirPath = typeof payload === 'string' ? payload : payload?.dirPath;
-    if (typeof dirPath !== 'string' || !dirPath.trim()) {
-      return { ok: false, error: 'Invalid directory path' };
+    const vDir = validateIpcPayload(dirScanSchema, payload);
+    if (!vDir.ok) {
+      return { ok: false, error: vDir.error };
     }
+    const dirPath = vDir.data.dirPath;
     const resolvedDir = path.resolve(dirPath);
     try {
       const userDataDir = path.resolve(app.getPath('userData')).toLowerCase();
@@ -551,7 +617,9 @@ function setupIpc() {
 
   ipcMain.handle('settings:updateSettings', async (event, payload) => {
     validateSender(event);
-    return securityStore.updateSettings(payload);
+    const v = validateIpcPayload(userSettingsSchema, payload || {});
+    if (!v.ok) return { ok: false, error: v.error };
+    return securityStore.updateSettings(v.data);
   });
 
   ipcMain.handle('settings:getAuditLogs', async (event, limit) => {
@@ -926,6 +994,10 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('support:remoteRequest', async (event, payload) => {
     validateSender(event);
+    const vReq = validateIpcPayload(remoteSupportRequestSchema, payload || {});
+    if (!vReq.ok) {
+      return { ok: false, status: 400, data: { ok: false, error: vReq.error } };
+    }
 
     const isPrivateOrLoopbackHost = (hostname) => {
       if (!hostname || typeof hostname !== 'string') return false;
@@ -1109,7 +1181,11 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('compute:submitJob', async (event, payload) => {
     validateSender(event);
-    const req = payload || {};
+    const vJob = validateIpcPayload(computeJobSchema, payload || {});
+    if (!vJob.ok) {
+      return { ok: false, status: 400, error: vJob.error };
+    }
+    const req = vJob.data;
     if (req.workloadType === 'FILE_HASH_MANIFEST' && Array.isArray(req.items) && req.items[0]?.directoryPath) {
       const targetDir = path.resolve(String(req.items[0].directoryPath));
       try {
@@ -1147,7 +1223,9 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('scheduler:configureScan', async (event, payload) => {
     validateSender(event);
-    const req = payload || {};
+    const vSched = validateIpcPayload(scheduleScanSchema, payload || {});
+    if (!vSched.ok) return { ok: false, error: vSched.error };
+    const req = vSched.data;
     if (req.folderPath) {
       const resolvedDir = path.resolve(String(req.folderPath));
       try {
@@ -1190,7 +1268,9 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('remediation:blockIp', async (event, payload) => {
     validateSender(event);
-    return await remediationManager.blockIp(payload || {});
+    const v = validateIpcPayload(blockIpSchema, payload || {});
+    if (!v.ok) return { ok: false, statusCode: 400, error: v.error };
+    return await remediationManager.blockIp(v.data);
   });
 
   ipcMain.handle('remediation:unblockIp', async (event, payload) => {
@@ -1206,12 +1286,16 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('remediation:killProcess', async (event, payload) => {
     validateSender(event);
-    return await remediationManager.killProcess(payload || {});
+    const v = validateIpcPayload(killProcessSchema, payload || {});
+    if (!v.ok) return { ok: false, statusCode: 400, error: v.error };
+    return await remediationManager.killProcess(v.data);
   });
 
   ipcMain.handle('remediation:addAllowlist', async (event, payload) => {
     validateSender(event);
-    return await remediationManager.addAllowlist(payload || {});
+    const v = validateIpcPayload(allowlistSchema, payload || {});
+    if (!v.ok) return { ok: false, statusCode: 400, error: v.error };
+    return await remediationManager.addAllowlist(v.data);
   });
 
   ipcMain.handle('remediation:removeAllowlist', async (event, payload) => {
@@ -1221,7 +1305,9 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('remediation:blockSender', async (event, payload) => {
     validateSender(event);
-    return await remediationManager.blockSender(payload || {});
+    const v = validateIpcPayload(blockSenderSchema, payload || {});
+    if (!v.ok) return { ok: false, statusCode: 400, error: v.error };
+    return await remediationManager.blockSender(v.data);
   });
 
   ipcMain.handle('remediation:unblockSender', async (event, payload) => {
@@ -1399,7 +1485,9 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('persistence:exportCsBackup', async (event, payload) => {
     validateSender(event);
-    const passphrase = typeof payload === 'string' ? payload : payload?.passphrase;
+    const vPass = validateIpcPayload(backupPassphraseSchema, payload);
+    if (!vPass.ok) return { ok: false, error: vPass.error };
+    const passphrase = vPass.data;
     const enc = await persistenceStore.exportEncryptedBackup(passphrase);
     if (!enc.ok) return enc;
 
@@ -1422,8 +1510,9 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('persistence:importCsBackup', async (event, payload) => {
     validateSender(event);
-    const passphrase = typeof payload === 'string' ? payload : payload?.passphrase;
-    if (!passphrase) return { ok: false, error: 'Passphrase is required' };
+    const vPass = validateIpcPayload(backupPassphraseSchema, payload);
+    if (!vPass.ok) return { ok: false, error: vPass.error };
+    const passphrase = vPass.data;
 
     const { dialog } = require('electron');
     const pick = await dialog.showOpenDialog(mainWindow, {
@@ -1571,14 +1660,13 @@ app.whenReady().then(async () => {
 
   setupIpc();
 
-  // Enforce strict Content-Security-Policy on app:// static export responses
+  // Enforce hash-locked Content-Security-Policy on app:// static export responses (ZERO 'unsafe-inline' in script-src)
+  const strictCsp = buildStrictCspHeader(path.join(__dirname, 'out'));
   session.defaultSession.webRequest.onHeadersReceived(
     { urls: ['app://*/*'] },
     (details, callback) => {
       const responseHeaders = { ...(details.responseHeaders || {}) };
-      responseHeaders['Content-Security-Policy'] = [
-        "default-src 'self' app:; script-src 'self' 'unsafe-inline' app:; style-src 'self' 'unsafe-inline' app:; img-src 'self' data: blob: app:; font-src 'self' data: app:; connect-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'"
-      ];
+      responseHeaders['Content-Security-Policy'] = [strictCsp];
       callback({ responseHeaders });
     }
   );

@@ -5,7 +5,7 @@ const crypto = require('crypto');
 
 const { persistenceStore } = require('./persistenceStore');
 
-const ALLOWED_KEY_NAMES = new Set(['virustotal', 'gemini', 'openai', 'turn']);
+const ALLOWED_KEY_NAMES = new Set(['virustotal', 'gemini', 'openai', 'hibp', 'turn']);
 const DEFAULT_SETTINGS = {
   retentionDays: 30,
   cpuAlertThreshold: 88,

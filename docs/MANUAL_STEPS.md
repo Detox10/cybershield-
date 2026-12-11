@@ -21,7 +21,7 @@ The features in this repository are implemented honestly without mocked external
   - **Gemini / OpenAI Key**: Optional for cloud AI Alert Explainer (offline deterministic analyzer runs automatically when unconfigured).
 
 ## 4. Windows Installer Code-Signing (Flaw #12)
-- `dist/CyberShield Setup 0.1.0.exe` is currently `NotSigned`. Obtaining an EV/OV Authenticode certificate (or Azure Trusted Signing / SignPath) is required before public distribution so Windows SmartScreen trusts the binary cleanly.
+- `dist/CyberShield Setup 0.1.0.exe` is currently `NotSigned`. Obtaining an EV/OV Authenticode certificate (or Azure Trusted Signing / SignPath) is required before public distribution so Windows SmartScreen trusts the binary cleanly and auto-updates (`backend/updateManager.js`) can be enabled. Follow [docs/SIGNING.md](SIGNING.md) (`CSC_LINK`, `CSC_KEY_PASSWORD`, `npm run dist:release`, and `dist/SHA256SUMS.txt` verification).
 
 ## 5. Live Windows UAC Firewall Block / Unblock Verification (Flaw #8)
 - **Why manual step needed**: Automated unit tests mock `netsh.exe` / UAC prompts so CI never mutates your live host firewall or stalls on Windows UAC overlays.

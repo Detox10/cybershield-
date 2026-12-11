@@ -6,9 +6,12 @@
   "scripts": {
     "dev": "next dev",
     "gateway": "tsx src/gateway/server.ts",
-    "build": "prisma generate && next build",
+    "build": "prisma generate && next build && node scripts/generate_csp_hashes.js",
     "pack": "node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js --dir",
     "dist": "node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js",
+    "dist:checksums": "node scripts/release_verify.js",
+    "dist:release": "npm run build && node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js --win && node scripts/package_extension.js && node scripts/release_verify.js --require-signed",
+    "sbom": "node scripts/generate_sbom.js",
     "build:agent": "cd agent && npm install && npm run build",
     "start": "next start",
     "lint": "next lint"
@@ -124,7 +127,8 @@
       }
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "rfc3161TimeStampServer": "http://timestamp.digicert.com"
     }
   }
 }

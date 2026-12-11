@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('cybershield', {
   remediateSafe: (payload) => ipcRenderer.invoke('system:remediateSafe', payload),
   selectDirectory: () => ipcRenderer.invoke('system:selectDirectory'),
   getSystemHealthMap: () => ipcRenderer.invoke('system:getHealthMap'),
+  getUpdateStatus: () => ipcRenderer.invoke('system:getUpdateStatus'),
   hashFile: (filePath) => ipcRenderer.invoke('scanner:hashFile', filePath),
   inspectPe: (filePath) => ipcRenderer.invoke('scanner:inspectPe', filePath),
   inspectFileContent: (filePath) => ipcRenderer.invoke('scanner:inspectContent', filePath),
