@@ -36,7 +36,7 @@ const POOL_STATUS_STYLES: Record<ComputePoolStatus, string> = {
   DISABLED: "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20",
   PAUSED: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25",
   THROTTLED: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25",
-  COMPUTING: "bg-[#5B5CE6]/10 text-[#5B5CE6] border-[#5B5CE6]/25",
+  COMPUTING: "bg-[#2F5BFF]/10 text-[#2F5BFF] border-[#2F5BFF]/25",
   READY: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25",
 };
 
@@ -223,8 +223,8 @@ export const ComputePoolView: React.FC = () => {
       <section className="cs2-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#5B5CE6]/10 border border-[#5B5CE6]/20 flex items-center justify-center shrink-0">
-              <Cpu className="w-5 h-5 text-[#5B5CE6]" />
+            <div className="w-11 h-11 rounded-xl bg-[#2F5BFF]/10 border border-[#2F5BFF]/20 flex items-center justify-center shrink-0">
+              <Cpu className="w-5 h-5 text-[#2F5BFF]" />
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -311,7 +311,7 @@ export const ComputePoolView: React.FC = () => {
                 step={5}
                 value={policy?.maxCpuPercent ?? 50}
                 onChange={(e) => updatePolicy({ maxCpuPercent: Number(e.target.value) })}
-                className="w-full accent-[#5B5CE6] cursor-pointer"
+                className="w-full accent-[#2F5BFF] cursor-pointer"
               />
             </div>
 
@@ -325,7 +325,7 @@ export const ComputePoolView: React.FC = () => {
                   onChange={(e) => updatePolicy({ maxConcurrentJobs: Number(e.target.value) })}
                   className="w-full px-2.5 py-1.5 rounded-xl border text-xs"
                   style={{
-                    backgroundColor: "var(--cs-bg-surface)",
+                    backgroundColor: "var(--cs-glass-subtle)",
                     borderColor: "var(--cs-border)",
                     color: "var(--cs-text-primary)",
                   }}
@@ -344,7 +344,7 @@ export const ComputePoolView: React.FC = () => {
                   onChange={(e) => updatePolicy({ maxJobTimeoutMs: Number(e.target.value) })}
                   className="w-full px-2.5 py-1.5 rounded-xl border text-xs"
                   style={{
-                    backgroundColor: "var(--cs-bg-surface)",
+                    backgroundColor: "var(--cs-glass-subtle)",
                     borderColor: "var(--cs-border)",
                     color: "var(--cs-text-primary)",
                   }}
@@ -365,7 +365,7 @@ export const ComputePoolView: React.FC = () => {
                 type="checkbox"
                 checked={Boolean(policy?.acPowerOnly)}
                 onChange={(e) => updatePolicy({ acPowerOnly: e.target.checked })}
-                className="accent-[#5B5CE6] w-4 h-4 cursor-pointer"
+                className="accent-[#2F5BFF] w-4 h-4 cursor-pointer"
               />
             </label>
           </div>
@@ -389,7 +389,7 @@ export const ComputePoolView: React.FC = () => {
           </div>
 
           <div className="space-y-3 text-xs">
-            <div className="p-3 rounded-xl border" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+            <div className="p-3 rounded-xl border" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
               <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
                 Host CPU Worker Pool
               </div>
@@ -443,7 +443,7 @@ export const ComputePoolView: React.FC = () => {
               onClick={() => handleSelectWorkload("SHA256_BATCH_VERIFY")}
               className={`px-3 py-1.5 rounded-xl border text-xs font-medium cursor-pointer ${
                 workloadType === "SHA256_BATCH_VERIFY"
-                  ? "bg-[#5B5CE6]/10 border-[#5B5CE6] text-[#5B5CE6]"
+                  ? "bg-[#2F5BFF]/10 border-[#2F5BFF] text-[#2F5BFF]"
                   : ""
               }`}
               style={workloadType !== "SHA256_BATCH_VERIFY" ? { borderColor: "var(--cs-border)", color: "var(--cs-text-secondary)" } : undefined}
@@ -455,7 +455,7 @@ export const ComputePoolView: React.FC = () => {
               onClick={() => handleSelectWorkload("ENTROPY_INDICATOR_SCAN")}
               className={`px-3 py-1.5 rounded-xl border text-xs font-medium cursor-pointer ${
                 workloadType === "ENTROPY_INDICATOR_SCAN"
-                  ? "bg-[#5B5CE6]/10 border-[#5B5CE6] text-[#5B5CE6]"
+                  ? "bg-[#2F5BFF]/10 border-[#2F5BFF] text-[#2F5BFF]"
                   : ""
               }`}
               style={workloadType !== "ENTROPY_INDICATOR_SCAN" ? { borderColor: "var(--cs-border)", color: "var(--cs-text-secondary)" } : undefined}
@@ -472,7 +472,7 @@ export const ComputePoolView: React.FC = () => {
           placeholder="One payload string or hex string per line (max 50 lines)..."
           className="w-full p-3 rounded-xl border font-mono text-xs"
           style={{
-            backgroundColor: "var(--cs-bg-surface)",
+            backgroundColor: "var(--cs-glass-subtle)",
             borderColor: "var(--cs-border)",
             color: "var(--cs-text-primary)",
           }}
@@ -486,7 +486,7 @@ export const ComputePoolView: React.FC = () => {
             type="button"
             onClick={handleSubmitJob}
             disabled={isSubmitting}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#5B5CE6] hover:bg-[#4F50D6] disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
           >
             <Layers className="w-3.5 h-3.5" />
             <span>{isSubmitting ? "Submitting..." : "Run Bounded Batch Job"}</span>
@@ -539,7 +539,7 @@ export const ComputePoolView: React.FC = () => {
                           job.status === "COMPLETED"
                             ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                             : job.status === "RUNNING" || job.status === "QUEUED"
-                            ? "bg-[#5B5CE6]/10 text-[#5B5CE6]"
+                            ? "bg-[#2F5BFF]/10 text-[#2F5BFF]"
                             : job.status === "TIMED_OUT" || job.status === "FAILED"
                             ? "bg-rose-500/10 text-rose-600 dark:text-rose-400"
                             : "bg-amber-500/10 text-amber-600 dark:text-amber-400"

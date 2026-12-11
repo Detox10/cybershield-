@@ -1,4 +1,35 @@
 import { create } from 'zustand';
+import type { TimeWindowId } from '@/components/glass/TimelineScrubber';
+import type { PolicyActionStatus } from '@/components/glass/AlertDrawer';
+import { ThemeManager } from '@/tokens/themeManager';
+
+export interface TelemetrySample {
+  timestamp: number;
+  cpu: number | null;
+  ram: number | null;
+  rxKbps: number | null;
+  txKbps: number | null;
+  processCount: number | null;
+}
+
+export interface PolicyAuditEntry {
+  status: PolicyActionStatus;
+  actionLabel: string;
+  timestamp: string;
+}
+
+const MAX_RING_SAMPLES = 60;
+const POLICY_AUDIT_KEY = 'cybershield_policy_audit_v1';
+
+function loadPolicyAudit(): Record<string, PolicyAuditEntry> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(POLICY_AUDIT_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (_) {
+    return {};
+  }
+}
 
 export interface BarData {
   month: string;
@@ -55,6 +86,7 @@ interface TelemetryState {
   txMbps: number | null;
 
   // Phase 2 Advanced Telemetry
+  hostname: string | null;
   osBuild: string | null;
   processes: any[];
   networkConnections: any[];
@@ -63,8 +95,19 @@ interface TelemetryState {
   // Phase 5 Enterprise Fleet
   fleet: any[];
 
-  // History for CPU graph
+  // History for CPU graph & 60-sample timeline ring buffer
   cpuHistory: (number | null)[];
+  ringBuffer: TelemetrySample[];
+  scrubTimestamp: number | null;
+  selectedWindow: TimeWindowId;
+
+  scans: any[];
+  emails: any[];
+  policyActions: Record<string, PolicyAuditEntry>;
+
+  setScrubTimestamp: (ts: number | null) => void;
+  setSelectedWindow: (windowId: TimeWindowId) => void;
+  recordPolicyAction: (itemId: string, status: PolicyActionStatus, actionLabel: string) => void;
   
   monthDataThreats: BarData[];
   monthDataQuarantine: BarData[];
@@ -107,6 +150,7 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
   rxMbps: null,
   txMbps: null,
   
+  hostname: null,
   osBuild: "Windows 11 (Unknown)",
   processes: [],
   networkConnections: [],
@@ -115,6 +159,29 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
   fleet: [],
 
   cpuHistory: Array(30).fill(0),
+  ringBuffer: [],
+  scrubTimestamp: null,
+  selectedWindow: "live",
+  scans: [],
+  emails: [],
+  policyActions: loadPolicyAudit(),
+
+  setScrubTimestamp: (ts) => set({ scrubTimestamp: ts }),
+  setSelectedWindow: (windowId) => set({ selectedWindow: windowId }),
+  recordPolicyAction: (itemId, status, actionLabel) => {
+    const nextEntry: PolicyAuditEntry = {
+      status,
+      actionLabel,
+      timestamp: new Date().toISOString(),
+    };
+    const updated = { ...get().policyActions, [itemId]: nextEntry };
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(POLICY_AUDIT_KEY, JSON.stringify(updated));
+      } catch (_) {}
+    }
+    set({ policyActions: updated });
+  },
   
   monthDataThreats: [],
   monthDataQuarantine: [],
@@ -157,6 +224,7 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
           rxMbps: null,
           txMbps: null,
           cpuHistory: [...state.cpuHistory.slice(1), null],
+          hostname: null,
           osBuild: null,
           processes: [],
           networkConnections: [],
@@ -166,6 +234,20 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
         return;
       }
       
+      const govLow = Boolean(
+        data.resourceGovernor?.mode === 'LOW_RESOURCE' || data.systemLoadWarning
+      );
+      ThemeManager.syncGovernorLowResource(govLow);
+
+      const sample: TelemetrySample = {
+        timestamp: Date.now(),
+        cpu: data.cpu?.loadPercent ?? null,
+        ram: data.memory?.usagePercent ?? null,
+        rxKbps: typeof data.network?.rxMbps === 'number' ? Math.round(data.network.rxMbps * 1000) : null,
+        txKbps: typeof data.network?.txMbps === 'number' ? Math.round(data.network.txMbps * 1000) : null,
+        processCount: Array.isArray(data.advanced?.processes) ? data.advanced.processes.length : null,
+      };
+
       set((state) => ({
         telemetryStatus: "LIVE",
         securityScore: 100, // Or derive from actual threat analysis
@@ -190,7 +272,9 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
         txMbps: data.network?.txMbps ?? null,
 
         cpuHistory: [...state.cpuHistory.slice(1), data.cpu?.loadPercent ?? null],
+        ringBuffer: [...state.ringBuffer, sample].slice(-MAX_RING_SAMPLES),
 
+        hostname: data.host?.hostname ?? state.hostname,
         osBuild: data.host?.osBuild ?? null,
         processes: data.advanced?.processes || [],
         networkConnections: data.advanced?.networkConnections || [],
@@ -205,15 +289,17 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
 
   fetchData: async () => {
     try {
-      const [incRes, evtRes, scanRes] = await Promise.all([
+      const [incRes, evtRes, scanRes, emailRes] = await Promise.all([
         fetch('/api/db/incidents'),
         fetch('/api/db/timeline'),
-        fetch('/api/db/scans')
+        fetch('/api/db/scans'),
+        fetch('/api/email/history').catch(() => null)
       ]);
 
       const rawIncidents = await incRes.json();
       const rawTimelineEvents = await evtRes.json();
       const rawScans = await scanRes.json();
+      const rawEmails = emailRes?.ok ? await emailRes.json().catch(() => []) : [];
 
       const incidents = (Array.isArray(rawIncidents) ? rawIncidents : []).map((inc: any) => ({
         ...inc,
@@ -226,6 +312,7 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
       }));
       const timelineEvents = Array.isArray(rawTimelineEvents) ? rawTimelineEvents : [];
       const scans = Array.isArray(rawScans) ? rawScans : [];
+      const emails = Array.isArray(rawEmails) ? rawEmails : [];
 
       const threatsNeutralized = incidents.length;
       const quarantinedPayloads = scans.filter((s: any) => s.quarantined).length;
@@ -288,6 +375,8 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
       set({
         incidents,
         timelineEvents,
+        scans,
+        emails,
         threatsNeutralized,
         quarantinedPayloads,
         aiRemediationRate,

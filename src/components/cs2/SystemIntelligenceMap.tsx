@@ -212,7 +212,7 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
           <button
             type="button"
             onClick={fetchHealthMap}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#5B5CE6] hover:bg-[#4F50D6] text-white text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] text-white text-xs font-medium cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Retry Connection</span>
@@ -234,7 +234,7 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
         className="cs2-card rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
       >
         <div className="flex flex-wrap items-center gap-3">
-          <div className="px-3.5 py-2 rounded-xl border" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+          <div className="px-3.5 py-2 rounded-xl border" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
             <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>Components</div>
             <div className="text-lg font-bold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
               {summary?.total ?? "—"}
@@ -269,7 +269,7 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
               type="checkbox"
               checked={autoRefresh}
               onChange={(e) => setAutoRefresh(e.target.checked)}
-              className="rounded border-slate-300 text-[#5B5CE6] focus:ring-[#5B5CE6]"
+              className="rounded border-slate-300 text-[#2F5BFF] focus:ring-[#2F5BFF]"
             />
             <span>Auto-refresh (10s)</span>
           </label>
@@ -278,7 +278,7 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
             type="button"
             onClick={fetchHealthMap}
             disabled={isLoading}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#5B5CE6] hover:bg-[#4F50D6] disabled:opacity-60 text-white text-xs font-medium shadow-sm transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] disabled:opacity-60 text-white text-xs font-medium shadow-sm transition-colors cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
             <span>{isLoading ? "Measuring..." : "Refresh Health"}</span>
@@ -307,7 +307,7 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
             )}
           </div>
 
-          <div className="relative min-w-[780px] h-[396px] rounded-xl border overflow-hidden" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+          <div className="relative min-w-[780px] h-[396px] rounded-xl border overflow-hidden" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
             {/* SVG Dependency Edges Layer */}
             <svg
               viewBox="0 0 920 396"
@@ -395,12 +395,12 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
                     top: `${(layout.y / 396) * 100}%`,
                     width: `${(layout.w / 920) * 100}%`,
                     height: `${(layout.h / 396) * 100}%`,
-                    backgroundColor: "var(--cs-bg-card)",
-                    borderColor: isSelected ? "#5B5CE6" : "var(--cs-border)",
+                    backgroundColor: "var(--cs-glass-elevated)",
+                    borderColor: isSelected ? "#2F5BFF" : "var(--cs-border)",
                   }}
-                  className={`absolute rounded-xl border p-2.5 text-left transition-all cursor-pointer flex flex-col justify-between focus:outline-none focus:ring-2 focus:ring-[#5B5CE6] ${
+                  className={`absolute rounded-xl border p-2.5 text-left transition-all cursor-pointer flex flex-col justify-between focus:outline-none focus:ring-2 focus:ring-[#2F5BFF] ${
                     isSelected
-                      ? "ring-2 ring-[#5B5CE6]/30 shadow-md z-10"
+                      ? "ring-2 ring-[#2F5BFF]/30 shadow-md z-10"
                       : isRelated
                       ? "shadow-sm"
                       : "opacity-55 hover:opacity-100"
@@ -408,7 +408,7 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <Icon className="w-3.5 h-3.5 text-[#5B5CE6] shrink-0" />
+                      <Icon className="w-3.5 h-3.5 text-[#2F5BFF] shrink-0" />
                       <span
                         className="text-[11px] font-semibold truncate"
                         style={{ color: "var(--cs-text-primary)" }}
@@ -456,13 +456,13 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
               </div>
 
               <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div className="p-2.5 rounded-xl border" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+                <div className="p-2.5 rounded-xl border" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
                   <div className="text-[10px]" style={{ color: "var(--cs-text-muted)" }}>Measured Latency</div>
                   <div className="font-semibold tabular-nums mt-0.5" style={{ color: "var(--cs-text-primary)" }}>
                     {selectedNode.latencyMs !== null ? `${selectedNode.latencyMs} ms` : "N/A"}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-xl border" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+                <div className="p-2.5 rounded-xl border" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
                   <div className="text-[10px]" style={{ color: "var(--cs-text-muted)" }}>Last Success</div>
                   <div className="font-semibold tabular-nums mt-0.5 truncate" style={{ color: "var(--cs-text-primary)" }}>
                     {selectedNode.lastSuccessAt
@@ -483,7 +483,7 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
                 <div className="text-[11px] font-semibold" style={{ color: "var(--cs-text-secondary)" }}>
                   Runtime Metrics
                 </div>
-                <div className="rounded-xl border divide-y text-xs" style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)" }}>
+                <div className="rounded-xl border divide-y text-xs" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
                   {Object.entries(selectedNode.metrics || {}).length === 0 ? (
                     <div className="p-2.5 text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
                       No metrics reported
@@ -514,8 +514,8 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
                         key={depId}
                         type="button"
                         onClick={() => setSelectedNodeId(depId)}
-                        className="px-2 py-1 rounded-lg text-[11px] border hover:border-[#5B5CE6] transition-colors cursor-pointer"
-                        style={{ backgroundColor: "var(--cs-bg-surface)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
+                        className="px-2 py-1 rounded-lg text-[11px] border hover:border-[#2F5BFF] transition-colors cursor-pointer"
+                        style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
                       >
                         {depId}
                       </button>
@@ -529,7 +529,7 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
                 <button
                   type="button"
                   onClick={fetchHealthMap}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#5B5CE6] hover:bg-[#4F50D6] text-white text-xs font-medium cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2F5BFF] hover:bg-[#2248E0] text-white text-xs font-medium cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
                   <span>Re-check Component</span>
@@ -592,7 +592,7 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
                 type="button"
                 onClick={() => setSortBy(key)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-medium capitalize cursor-pointer ${
-                  sortBy === key ? "bg-[#5B5CE6] text-white" : "hover:bg-slate-500/10"
+                  sortBy === key ? "bg-[#2F5BFF] text-white" : "hover:bg-slate-500/10"
                 }`}
                 style={sortBy !== key ? { color: "var(--cs-text-secondary)" } : undefined}
               >
@@ -624,7 +624,7 @@ export const SystemIntelligenceMap: React.FC<SystemIntelligenceMapProps> = ({
                     key={node.id}
                     onClick={() => setSelectedNodeId(node.id)}
                     className={`cursor-pointer transition-colors ${
-                      isSelected ? "bg-[#5B5CE6]/5" : "hover:bg-slate-500/5"
+                      isSelected ? "bg-[#2F5BFF]/5" : "hover:bg-slate-500/5"
                     }`}
                   >
                     <td className="py-2.5 px-3 font-medium" style={{ color: "var(--cs-text-primary)" }}>

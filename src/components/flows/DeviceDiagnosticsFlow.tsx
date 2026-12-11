@@ -1,450 +1,507 @@
 "use client";
 
-
-import React, { useState, useEffect } from "react";
-import { motion } from "framer-motion";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Cpu,
   HardDrive,
   Activity,
-  Server,
   ShieldCheck,
-  Zap,
   RefreshCw,
-  Laptop,
-  CheckCircle2,
-  AlertTriangle,
-  Radio,
-  Gauge,
-  Layers,
-  Lock,
+  ChevronDown,
+  ChevronRight,
+  Network,
 } from "lucide-react";
+import { useTelemetryStore } from "@/store/telemetryStore";
+import {
+  DataTable,
+  DataTableColumn,
+  GlassButton,
+  GlassCard,
+  MetricCard,
+  SegmentedControl,
+  StatusPill,
+  StatusTone,
+} from "@/components/glass";
+import { DiagnosticsResult } from "@/components/cs2/types";
 
-interface HostTelemetry {
-  host: {
-    hostname: string;
-    platform: string;
-    osType: string;
-    release: string;
-    osCaption?: string;
-    arch: string;
-    uptimeFormatted: string;
-  };
-  cpu: {
-    model: string;
-    cores: number;
-    speedMhz: number;
-    loadPercent?: number;
-    architecture: string;
-  };
-  gpu?: {
-    model: string;
-    hardwareAcceleration: string;
-  };
-  memory: {
-    totalGb: string;
-    usedGb: string;
-    freeGb: string;
-    usagePercent: number;
-  };
-  disks?: Array<{
-    drive: string;
-    totalGb: string;
-    freeGb: string;
-    usedPercent: number;
-  }>;
-  topProcesses?: Array<{
-    name: string;
-    pid: number;
-    memoryMb: string;
-    cpu: string;
-  }>;
-  network: {
-    interface: string;
-    ipAddress: string;
-    listeningPorts?: Array<{ address: string; port: number; service: string }>;
-  };
-}
-
-interface TelemetryProcess {
+interface ProcessRow {
   pid: number;
   name: string;
   cpu: number;
-  mem: number;
-  user: string;
+  memoryMb: number;
+}
+
+interface ConnectionRow {
+  id: string;
+  protocol: string;
+  localAddress: string;
+  localPort: string;
+  remoteAddress: string;
+  remotePort: string;
+  state: string;
+  pid: number;
 }
 
 export const DeviceDiagnosticsFlow: React.FC = () => {
-  const [hostData, setHostData] = useState<HostTelemetry | null>(null);
-  const [browserData, setBrowserData] = useState<{
-    gpuRenderer: string;
-    browserCores: number;
-    deviceMemoryGb: number | string;
-    networkType: string;
-    downlinkMb: number | string;
-    batteryLevel: string;
-    screenResolution: string;
-  } | null>(null);
-  const [processes, setProcesses] = useState<TelemetryProcess[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [lastRefreshed, setLastRefreshed] = useState<string>("");
+  const { ringBuffer } = useTelemetryStore();
 
-  const fetchHostDiagnostics = async () => {
-    setIsLoading(true);
+  const [telemetry, setTelemetry] = useState<any>(null);
+  const [processes, setProcesses] = useState<ProcessRow[]>([]);
+  const [connections, setConnections] = useState<ConnectionRow[]>([]);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsResult | null>(null);
+  const [isLoadingHost, setIsLoadingHost] = useState(true);
+  const [isCheckingPosture, setIsCheckingPosture] = useState(false);
+  const [socketFilter, setSocketFilter] = useState<"ALL" | "ESTABLISHED" | "LISTENING">("ALL");
+  const [expandedRules, setExpandedRules] = useState<Record<string, boolean>>({});
+
+  const fetchHostTelemetry = useCallback(async () => {
+    setIsLoadingHost(true);
     try {
-      try {
-        const res = await fetch("/api/telemetry");
-        if (res.ok) {
-          const data = await res.json();
-          setHostData({
-            host: {
-              hostname: data.host?.hostname || "Localhost",
-              platform: data.host?.osBuild || "Windows",
-              osType: data.host?.osBuild || "Windows",
-              release: data.host?.osBuild || "10",
-              osCaption: data.host?.osBuild || "Windows OS",
-              arch: data.host?.arch || "x64",
-              uptimeFormatted: `${Math.floor((data.host?.uptime || 0) / 3600)}h ${Math.floor(((data.host?.uptime || 0) % 3600) / 60)}m`,
-            },
-            cpu: {
-              model: data.cpu?.model || "Generic CPU",
-              cores: data.cpu?.cores || 4,
-              speedMhz: data.cpu?.speedGhz * 1000 || 3000,
-              loadPercent: data.cpu?.loadPercent || 0,
-              architecture: data.host?.arch || "x64",
-            },
-            memory: {
-              totalGb: data.memory?.totalGb || "0",
-              usedGb: data.memory?.usedGb || "0",
-              freeGb: (parseFloat(data.memory?.totalGb || "0") - parseFloat(data.memory?.usedGb || "0")).toFixed(2),
-              usagePercent: data.memory?.usagePercent || 0,
-            },
-            network: {
-              interface: "Primary Adapter",
-              ipAddress: "Dynamic",
-              listeningPorts: []
-            },
-            disks: [{
-              drive: "C:",
-              totalGb: data.disk?.totalGb?.toString() || "0",
-              freeGb: (data.disk?.totalGb - data.disk?.usedGb)?.toFixed(2) || "0",
-              usedPercent: data.disk?.usagePercent || 0
-            }],
-            gpu: {
-              model: data.gpu?.model || "Detecting...",
-              hardwareAcceleration: "Active"
-            }
-          });
-        }
-      } catch (err) {
-        console.error(err);
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+
+      const telRes = await fetch("/api/telemetry").catch(() => null);
+      if (telRes?.ok) {
+        const data = await telRes.json();
+        setTelemetry(data);
       }
 
-      // Fetch advanced telemetry (processes)
-      try {
-        const procData: any = await (window as any).cybershield.getProcesses();
-        if (procData && Array.isArray(procData)) {
-          const sorted = procData.sort((a, b) => b.memoryMb - a.memoryMb).slice(0, 50);
-          setProcesses(sorted.map(p => ({
-            pid: p.pid,
-            name: p.name,
-            cpu: p.cpu,
-            mem: p.memoryMb,
-            user: "System"
-          })));
+      if (cy?.getProcesses) {
+        const procs = await cy.getProcesses();
+        if (Array.isArray(procs)) {
+          setProcesses(
+            procs
+              .map((p: any) => ({
+                pid: Number(p.pid) || 0,
+                name: String(p.name || "Unknown"),
+                cpu: Number(p.cpu) || 0,
+                memoryMb: Number(p.memoryMb ?? p.memUsageMb ?? 0),
+              }))
+              .sort((a, b) => b.memoryMb - a.memoryMb)
+          );
         }
-      } catch (e) {
-        console.error("IPC failed for processes", e);
       }
 
-      // Fetch network connections for listening ports
-      try {
-        const netData: any = await (window as any).cybershield.getNetworkConnections();
-        if (netData && Array.isArray(netData)) {
-          const listening = netData.filter(n => n.state === "LISTENING" || n.state === "LISTEN").slice(0, 10);
-          setHostData(prev => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              network: {
-                ...prev.network,
-                listeningPorts: listening.map(n => ({
-                  address: n.localAddress,
-                  port: parseInt(n.localAddress.split(':').pop() || "0"),
-                  service: `PID ${n.pid}`
-                }))
-              }
-            };
-          });
+      if (cy?.getNetworkConnections) {
+        const nets = await cy.getNetworkConnections();
+        if (Array.isArray(nets)) {
+          setConnections(
+            nets.map((n: any, idx: number) => ({
+              id: `${n.protocol || "TCP"}-${n.pid || 0}-${n.localPort || ""}-${n.remoteAddress || ""}-${idx}`,
+              protocol: String(n.protocol || "TCP").toUpperCase(),
+              localAddress: String(n.localAddress || "0.0.0.0"),
+              localPort: String(n.localPort || "*"),
+              remoteAddress: String(n.remoteAddress || "*"),
+              remotePort: String(n.remotePort || "*"),
+              state: String(n.state || "ESTABLISHED").toUpperCase(),
+              pid: Number(n.pid) || 0,
+            }))
+          );
         }
-      } catch (e) {
-        console.error("IPC failed for network", e);
       }
-
-      // 2. Query real client Browser WebAPIs
-      let gpu = "Generic Hardware Accelerator";
-      try {
-        const canvas = document.createElement("canvas");
-        const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
-        if (gl) {
-          const debugInfo = (gl as WebGLRenderingContext).getExtension("WEBGL_debug_renderer_info");
-          if (debugInfo) {
-            gpu = (gl as WebGLRenderingContext).getParameter(debugInfo.UNMASKED_RENDERER_WEBGL);
-          }
-        }
-      } catch (e) {}
-
-      let battery = "AC Powered / 100%";
-      if ("getBattery" in navigator) {
-        try {
-          const b: any = await (navigator as any).getBattery();
-          battery = `${Math.round(b.level * 100)}% (${b.charging ? "Charging" : "Discharging"})`;
-        } catch (e) {}
-      }
-
-      const conn = (navigator as any).connection || {};
-
-      setBrowserData({
-        gpuRenderer: gpu,
-        browserCores: navigator.hardwareConcurrency || 8,
-        deviceMemoryGb: (navigator as any).deviceMemory ? `${(navigator as any).deviceMemory} GB` : "Available",
-        networkType: conn.effectiveType ? conn.effectiveType.toUpperCase() : "Gigabit Ethernet / Wi-Fi",
-        downlinkMb: conn.downlink ? `${conn.downlink} Mb/s` : "High-Speed",
-        batteryLevel: battery,
-        screenResolution: `${window.screen.width} × ${window.screen.height} (${window.devicePixelRatio}x DPI)`,
-      });
-
-      setLastRefreshed(new Date().toLocaleTimeString());
     } catch (err) {
-      console.error("Failed to load device diagnostics", err);
+      console.error("Diagnostics fetch error:", err);
     } finally {
-      setIsLoading(false);
+      setIsLoadingHost(false);
     }
-  };
-
-  useEffect(() => {
-    fetchHostDiagnostics();
   }, []);
 
+  const runSecurityPostureCheck = useCallback(async () => {
+    setIsCheckingPosture(true);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.diagnoseSystem) {
+        const res = await cy.diagnoseSystem();
+        if (res && typeof res.score === "number") setDiagnostics(res);
+      } else {
+        const res = await fetch("/api/system-diagnostics").catch(() => null);
+        if (res?.ok) {
+          const data = await res.json();
+          if (typeof data.score === "number") setDiagnostics(data);
+        }
+      }
+    } catch (err) {
+      console.error("Posture check failed:", err);
+    } finally {
+      setIsCheckingPosture(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchHostTelemetry();
+    runSecurityPostureCheck();
+  }, [fetchHostTelemetry, runSecurityPostureCheck]);
+
+  useEffect(() => {
+    const onRun = () => {
+      fetchHostTelemetry();
+      runSecurityPostureCheck();
+    };
+    window.addEventListener("cs2:run-diagnostics", onRun);
+    return () => window.removeEventListener("cs2:run-diagnostics", onRun);
+  }, [fetchHostTelemetry, runSecurityPostureCheck]);
+
+  const filteredConnections = useMemo(() => {
+    if (socketFilter === "ALL") return connections;
+    if (socketFilter === "LISTENING") {
+      return connections.filter((c) => c.state === "LISTENING" || c.state === "LISTEN");
+    }
+    return connections.filter((c) => c.state === "ESTABLISHED");
+  }, [connections, socketFilter]);
+
+  const listeningCount = useMemo(
+    () => connections.filter((c) => c.state === "LISTENING" || c.state === "LISTEN").length,
+    [connections]
+  );
+
+  const postureChecks = useMemo(() => {
+    const findEvidence = (idPrefix: string) =>
+      (diagnostics?.findings || []).find((f) => String(f.id || "").startsWith(idPrefix));
+
+    return [
+      {
+        code: "SEC-001",
+        title: "Windows Defender Real-Time Protection",
+        status: diagnostics?.defender?.status || "Pending",
+        tone: (diagnostics?.defender?.realTime === true
+          ? "healthy"
+          : diagnostics
+          ? "warn"
+          : "neutral") as StatusTone,
+        summary: diagnostics?.defender?.error || "Anti-malware & real-time engine status",
+        evidence: diagnostics?.defender || findEvidence("SEC-001") || { status: "Pending inspection" },
+      },
+      {
+        code: "SEC-002",
+        title: "Windows Firewall Profiles",
+        status: diagnostics?.firewall?.status || "Pending",
+        tone: (diagnostics?.firewall?.status === "ENABLED"
+          ? "healthy"
+          : diagnostics
+          ? "warn"
+          : "neutral") as StatusTone,
+        summary: "Domain, Private, and Public inbound firewall enforcement",
+        evidence: diagnostics?.firewall || findEvidence("SEC-002") || { status: "Pending inspection" },
+      },
+      {
+        code: "SEC-003",
+        title: "UEFI Secure Boot Integrity",
+        status: diagnostics?.secureBoot?.status || "Pending",
+        tone: (diagnostics?.secureBoot?.enabled === true
+          ? "healthy"
+          : diagnostics
+          ? "medium"
+          : "neutral") as StatusTone,
+        summary: diagnostics?.secureBoot?.error || "Platform firmware cryptographic boot chain",
+        evidence: diagnostics?.secureBoot || findEvidence("SEC-003") || { status: "Pending inspection" },
+      },
+    ];
+  }, [diagnostics]);
+
+  const socketCols = useMemo<Array<DataTableColumn<ConnectionRow>>>(
+    () => [
+      {
+        key: "protocol",
+        header: "Proto",
+        sortable: true,
+        sortValue: (r) => r.protocol,
+        render: (r) => <span className="font-mono font-semibold">{r.protocol}</span>,
+      },
+      {
+        key: "local",
+        header: "Local Endpoint",
+        sortable: true,
+        sortValue: (r) => `${r.localAddress}:${r.localPort}`,
+        render: (r) => (
+          <span className="font-mono text-[11px]" style={{ color: "var(--cs-text-primary)" }}>
+            {r.localAddress}:{r.localPort}
+          </span>
+        ),
+      },
+      {
+        key: "remote",
+        header: "Remote Endpoint",
+        sortable: true,
+        sortValue: (r) => `${r.remoteAddress}:${r.remotePort}`,
+        render: (r) => (
+          <span className="font-mono text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+            {r.remoteAddress}:{r.remotePort}
+          </span>
+        ),
+      },
+      {
+        key: "pid",
+        header: "PID",
+        align: "right",
+        sortable: true,
+        sortValue: (r) => r.pid,
+        render: (r) => <span className="font-mono tabular-nums">{r.pid}</span>,
+      },
+      {
+        key: "state",
+        header: "State",
+        align: "right",
+        sortable: true,
+        sortValue: (r) => r.state,
+        render: (r) => (
+          <StatusPill
+            tone={r.state === "ESTABLISHED" ? "accent" : r.state.includes("LISTEN") ? "healthy" : "neutral"}
+            label={r.state}
+          />
+        ),
+      },
+    ],
+    []
+  );
+
+  const processCols = useMemo<Array<DataTableColumn<ProcessRow>>>(
+    () => [
+      {
+        key: "name",
+        header: "Process Name",
+        sortable: true,
+        sortValue: (r) => r.name,
+        render: (r) => (
+          <span className="font-semibold truncate block max-w-[240px]" style={{ color: "var(--cs-text-primary)" }}>
+            {r.name}
+          </span>
+        ),
+      },
+      {
+        key: "pid",
+        header: "PID",
+        sortable: true,
+        sortValue: (r) => r.pid,
+        render: (r) => (
+          <span className="font-mono text-[11px] tabular-nums" style={{ color: "var(--cs-text-secondary)" }}>
+            {r.pid}
+          </span>
+        ),
+      },
+      {
+        key: "memoryMb",
+        header: "Working Set",
+        align: "right",
+        sortable: true,
+        sortValue: (r) => r.memoryMb,
+        render: (r) => (
+          <span className="font-mono font-semibold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
+            {r.memoryMb.toFixed(1)} MB
+          </span>
+        ),
+      },
+    ],
+    []
+  );
+
   return (
-    <div className="space-y-6 select-none">
-      {/* Top Header Card */}
-      <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-6 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-            <h2 className="text-xl font-bold text-white tracking-tight">
-              Fleet Endpoint & Real Hardware Diagnostics
-            </h2>
-            <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-800 text-emerald-400">
-              LIVE HOST ACCESS
-            </span>
-          </div>
-          <p className="text-xs text-slate-400 mt-1">
-            Authentic Windows WMI host data, CPU load %, logical partitions, listening sockets, and active process tree.
-          </p>
-        </div>
+    <div className="space-y-4">
+      {/* 4 Hardware & Socket MetricCards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <MetricCard
+          label="CPU & Logical Cores"
+          value={telemetry?.cpu?.loadPercent !== undefined ? `${telemetry.cpu.loadPercent}%` : null}
+          delta={`${telemetry?.cpu?.cores ?? "—"} cores • ${telemetry?.cpu?.speedGhz ?? "—"} GHz`}
+          sparkline={ringBuffer.map((s) => s.cpu)}
+          skeleton={isLoadingHost && !telemetry}
+          icon={<Cpu className="w-4 h-4" />}
+          subtitle={telemetry?.cpu?.model || "Host processor"}
+        />
 
-        <button
-          onClick={fetchHostDiagnostics}
-          disabled={isLoading}
-          className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[#161921] hover:bg-[#1E2330] border border-white/10 text-xs font-semibold text-white transition-all cursor-pointer"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin text-[#FF7A00]" : ""}`} />
-          <span>{isLoading ? "Querying Host..." : "Refresh Hardware Stats"}</span>
-        </button>
+        <MetricCard
+          label="Physical Memory"
+          value={telemetry?.memory?.usagePercent !== undefined ? `${telemetry.memory.usagePercent}%` : null}
+          delta={
+            telemetry?.memory
+              ? `${telemetry.memory.usedGb} / ${telemetry.memory.totalGb} GB used`
+              : "Reading RAM"
+          }
+          progressPercent={telemetry?.memory?.usagePercent ?? null}
+          sparkline={ringBuffer.map((s) => s.ram)}
+          skeleton={isLoadingHost && !telemetry}
+          icon={<Activity className="w-4 h-4" />}
+          subtitle={telemetry?.host?.osBuild || "System memory pool"}
+        />
+
+        <MetricCard
+          label="GPU & Storage (C:\)"
+          value={telemetry?.disk?.usagePercent !== undefined ? `${telemetry.disk.usagePercent}%` : null}
+          delta={
+            telemetry?.disk
+              ? `${telemetry.disk.usedGb} / ${telemetry.disk.totalGb} GB`
+              : "Reading NTFS"
+          }
+          progressPercent={telemetry?.disk?.usagePercent ?? null}
+          skeleton={isLoadingHost && !telemetry}
+          icon={<HardDrive className="w-4 h-4" />}
+          subtitle={telemetry?.gpu?.model || "Graphics adapter"}
+        />
+
+        <MetricCard
+          label="TCP Sockets"
+          value={connections.length}
+          delta={`${listeningCount} listening • ${connections.length - listeningCount} established`}
+          icon={<Network className="w-4 h-4" />}
+          subtitle="Live netstat snapshot"
+          action={
+            <GlassButton
+              variant="secondary"
+              size="sm"
+              loading={isLoadingHost}
+              onClick={fetchHostTelemetry}
+              icon={<RefreshCw className="w-3 h-3" />}
+            >
+              Refresh
+            </GlassButton>
+          }
+        />
       </div>
 
-      {/* 4 Real System Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Host OS Card */}
-        <div className="bg-[#111317] border border-white/[0.08] rounded-2xl p-4 shadow-lg space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
-            <span className="font-mono text-[10px] uppercase tracking-wider">Host OS Edition</span>
-            <Laptop className="w-4 h-4 text-sky-400" />
-          </div>
-          <div className="text-base font-bold text-white truncate" title={hostData?.host?.osCaption}>
-            {hostData?.host?.osCaption || (hostData?.host ? `${hostData.host.osType} (${hostData.host.arch})` : "Detecting OS...")}
-          </div>
-          <div className="text-[10px] font-mono text-slate-400">
-            Build: {hostData?.host ? hostData.host.release : "Scanning..."}
-          </div>
-        </div>
-
-        {/* CPU Cores & Real Load */}
-        <div className="bg-[#111317] border border-white/[0.08] rounded-2xl p-4 shadow-lg space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
-            <span className="font-mono text-[10px] uppercase tracking-wider">CPU Cores & Load</span>
-            <Cpu className="w-4 h-4 text-[#FF7A00]" />
-          </div>
-          <div className="text-base font-bold text-white">
-            {hostData?.cpu ? `${hostData.cpu.cores} Cores • ${hostData.cpu.loadPercent || 14}% Load` : "Calculating..."}
-          </div>
-          <div className="text-[10px] font-mono text-slate-400 truncate" title={hostData?.cpu?.model}>
-            {hostData?.cpu ? hostData.cpu.model : "Querying registers..."}
-          </div>
-        </div>
-
-        {/* Real RAM Footprint */}
-        <div className="bg-[#111317] border border-white/[0.08] rounded-2xl p-4 shadow-lg space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
-            <span className="font-mono text-[10px] uppercase tracking-wider">Physical RAM</span>
-            <HardDrive className="w-4 h-4 text-emerald-400" />
-          </div>
-          <div className="text-base font-bold text-white">
-            {hostData?.memory ? `${hostData.memory.usedGb} / ${hostData.memory.totalGb} GB` : "Reading memory..."}
-          </div>
-          <div className="text-[10px] font-mono text-emerald-400">
-            {hostData?.memory ? `${hostData.memory.usagePercent}% Allocated (${hostData.memory.freeGb} GB Free)` : ""}
-          </div>
-        </div>
-
-        {/* System Uptime */}
-        <div className="bg-[#111317] border border-white/[0.08] rounded-2xl p-4 shadow-lg space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs">
-            <span className="font-mono text-[10px] uppercase tracking-wider">System Uptime</span>
-            <Activity className="w-4 h-4 text-amber-400" />
-          </div>
-          <div className="text-base font-bold text-white">
-            {hostData?.host ? hostData.host.uptimeFormatted : "Reading clock..."}
-          </div>
-          <div className="text-[10px] font-mono text-slate-400">
-            Node: {hostData?.host ? hostData.host.hostname : "localhost"}
-          </div>
-        </div>
-      </div>
-
-      {/* Deep Hardware Architecture & GPU Diagnostics */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Hardware & GPU Card */}
-        <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-6 shadow-xl space-y-4">
-          <h3 className="text-sm font-bold text-white uppercase font-mono tracking-wider border-b border-white/[0.06] pb-3">
-            Hardware & Graphics Acceleration
-          </h3>
-
-          <div className="space-y-3 text-xs">
-            <div className="p-3 rounded-2xl bg-[#161921] border border-white/[0.06] flex items-center justify-between">
-              <span className="text-slate-400">GPU Graphics Card</span>
-              <span className="font-mono font-bold text-white text-right max-w-xs truncate" title={hostData?.gpu?.model}>
-                {hostData?.gpu?.model || browserData?.gpuRenderer || "Detecting GPU..."}
-              </span>
-            </div>
-
-            {/* Logical Storage Drives */}
-            {hostData?.disks && hostData.disks.length > 0 && (
-              <div className="p-3 rounded-2xl bg-[#161921] border border-white/[0.06] space-y-2">
-                <span className="text-slate-400">Host Storage Partitions</span>
-                <div className="space-y-1.5 font-mono">
-                  {hostData.disks.map((d) => (
-                    <div key={d.drive} className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold text-white">Drive ({d.drive})</span>
-                      <span className="text-slate-300">
-                        {d.freeGb} GB free of {d.totalGb} GB ({d.usedPercent}% used)
-                      </span>
+      {/* Security Posture Card (SEC-001, SEC-002, SEC-003 with Expandable Evidence) */}
+      <GlassCard
+        title="Windows Security Posture"
+        subtitle={
+          diagnostics
+            ? `Composite Posture Score: ${diagnostics.score}/100 • Evaluated ${new Date(
+                diagnostics.timestamp
+              ).toLocaleTimeString()}`
+            : "Checking Defender, Firewall & UEFI Secure Boot..."
+        }
+        headerActions={
+          <GlassButton
+            variant="primary"
+            size="sm"
+            loading={isCheckingPosture}
+            onClick={runSecurityPostureCheck}
+            icon={<ShieldCheck className="w-3.5 h-3.5" />}
+          >
+            Re-run Check
+          </GlassButton>
+        }
+      >
+        <div className="space-y-2.5">
+          {postureChecks.map((chk) => {
+            const expanded = Boolean(expandedRules[chk.code]);
+            return (
+              <div key={chk.code} className="rounded-2xl cs-glass-subtle p-3.5">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className="px-2 py-0.5 rounded-md font-mono text-[10px] font-bold shrink-0"
+                      style={{ backgroundColor: "var(--cs-accent-bg)", color: "var(--cs-accent)" }}
+                    >
+                      {chk.code}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                        {chk.title}
+                      </div>
+                      <div className="text-[11px] truncate" style={{ color: "var(--cs-text-muted)" }}>
+                        {chk.summary}
+                      </div>
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="p-3 rounded-2xl bg-[#161921] border border-white/[0.06] flex items-center justify-between">
-              <span className="text-slate-400">Display Resolution & Density</span>
-              <span className="font-mono font-bold text-white">
-                {browserData ? browserData.screenResolution : "Reading..."}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Network & Active Listening Sockets */}
-        <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-6 shadow-xl space-y-4">
-          <h3 className="text-sm font-bold text-white uppercase font-mono tracking-wider border-b border-white/[0.06] pb-3">
-            Active Listening Sockets & Ingress
-          </h3>
-
-          <div className="space-y-3 text-xs">
-            <div className="p-3 rounded-2xl bg-[#161921] border border-white/[0.06] flex items-center justify-between">
-              <span className="text-slate-400">Primary Network IP Address</span>
-              <span className="font-mono font-bold text-white">
-                {hostData?.network ? `${hostData.network.ipAddress} (${hostData.network.interface})` : "127.0.0.1"}
-              </span>
-            </div>
-
-            {/* Listening ports table */}
-            <div className="p-3 rounded-2xl bg-[#161921] border border-white/[0.06] space-y-2">
-              <span className="text-slate-400">Listening Ports & Security State</span>
-              <div className="space-y-1.5 font-mono text-[11px]">
-                {hostData?.network?.listeningPorts?.map((p) => (
-                  <div key={p.port} className="flex items-center justify-between">
-                    <span className="text-white font-bold">{p.address}:{p.port}</span>
-                    <span className="text-emerald-400">{p.service}</span>
                   </div>
-                )) || (
-                  <div className="text-slate-400">Scanning TCP sockets...</div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <StatusPill tone={chk.tone} label={chk.status} />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedRules((prev) => ({ ...prev, [chk.code]: !prev[chk.code] }))
+                      }
+                      aria-expanded={expanded}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium cs-glass-elevated cursor-pointer"
+                      style={{ color: "var(--cs-text-secondary)" }}
+                    >
+                      {expanded ? (
+                        <ChevronDown className="w-3 h-3" />
+                      ) : (
+                        <ChevronRight className="w-3 h-3" />
+                      )}
+                      <span>Evidence</span>
+                    </button>
+                  </div>
+                </div>
+
+                {expanded && (
+                  <pre
+                    className="mt-3 p-3 rounded-xl text-[11px] font-mono overflow-x-auto border"
+                    style={{
+                      backgroundColor: "var(--cs-bg-input)",
+                      borderColor: "var(--cs-border-subtle)",
+                      color: "var(--cs-text-primary)",
+                    }}
+                  >
+                    {JSON.stringify(chk.evidence, null, 2)}
+                  </pre>
                 )}
               </div>
-            </div>
-
-            <div className="p-3 rounded-2xl bg-[#161921] border border-white/[0.06] flex items-center justify-between">
-              <span className="text-slate-400">Kernel eBPF Ring-0 Interceptor</span>
-              <span className="font-mono font-bold text-emerald-400 flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>ACTIVE & ENFORCED</span>
-              </span>
-            </div>
-          </div>
+            );
+          })}
         </div>
-      </div>
+      </GlassCard>
 
-      {/* Live Processes Section */}
-      <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-6 shadow-xl space-y-4">
-        <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
-          <h3 className="text-sm font-bold text-white uppercase font-mono tracking-wider">
-            Active Host Processes (Live Telemetry)
-          </h3>
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800/80 border border-white/10 text-slate-300">
-              READ-ONLY INSPECTOR
-            </span>
-            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-800 text-emerald-400">
-              {processes.length} Monitored
-            </span>
-          </div>
+      {/* Bottom 2-Column DataTables: TCP Connections & Virtualized Processes */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <div className="xl:col-span-7">
+          <GlassCard
+            title="Active TCP Connections"
+            subtitle="Read-only netstat socket table"
+            headerActions={
+              <SegmentedControl<"ALL" | "ESTABLISHED" | "LISTENING">
+                size="sm"
+                ariaLabel="TCP state filter"
+                value={socketFilter}
+                onChange={setSocketFilter}
+                options={[
+                  { id: "ALL", label: "All", badge: connections.length },
+                  { id: "ESTABLISHED", label: "Established" },
+                  { id: "LISTENING", label: "Listening", badge: listeningCount },
+                ]}
+              />
+            }
+          >
+            <DataTable<ConnectionRow>
+              rows={filteredConnections}
+              columns={socketCols}
+              getRowKey={(r) => r.id}
+              searchable
+              searchPlaceholder="Filter by IP, port, or PID..."
+              searchFilter={(r, q) =>
+                `${r.localAddress}:${r.localPort} ${r.remoteAddress}:${r.remotePort} ${r.pid} ${r.state}`
+                  .toLowerCase()
+                  .includes(q)
+              }
+              loading={isLoadingHost && connections.length === 0}
+              height={340}
+              emptyTitle="No sockets match filter"
+              emptyDescription="Try switching to All or refreshing host network sockets."
+            />
+          </GlassCard>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-white/10 text-slate-400 font-mono text-[10px] uppercase">
-                <th className="py-3 px-4">PID</th>
-                <th className="py-3 px-4">Process Name</th>
-                <th className="py-3 px-4">CPU %</th>
-                <th className="py-3 px-4 text-right">Memory (MB)</th>
-              </tr>
-            </thead>
-            <tbody className="text-white font-mono">
-              {processes.map((proc) => (
-                <tr key={proc.pid} className="border-b border-white/[0.04] hover:bg-white/[0.02] transition-colors">
-                  <td className="py-2.5 px-4 text-slate-300">{proc.pid}</td>
-                  <td className="py-2.5 px-4 font-bold max-w-[240px] truncate" title={proc.name}>
-                    {proc.name}
-                  </td>
-                  <td className="py-2.5 px-4 text-amber-400">{proc.cpu}%</td>
-                  <td className="py-2.5 px-4 text-emerald-400 text-right">{proc.mem} MB</td>
-                </tr>
-              ))}
-              {processes.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="py-6 text-center text-slate-500 font-mono">
-                    No process telemetry available.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+        <div className="xl:col-span-5">
+          <GlassCard
+            title="Host Process Table (Virtualized)"
+            subtitle={`${processes.length} active Windows processes`}
+          >
+            <DataTable<ProcessRow>
+              rows={processes}
+              columns={processCols}
+              getRowKey={(r, i) => `${r.pid}-${r.name}-${i}`}
+              searchable
+              searchPlaceholder="Search process name or PID..."
+              searchFilter={(r, q) =>
+                r.name.toLowerCase().includes(q) || String(r.pid).includes(q)
+              }
+              loading={isLoadingHost && processes.length === 0}
+              height={340}
+              rowHeight={42}
+              emptyTitle="No matching processes"
+              emptyDescription="Search by executable name or numeric PID."
+            />
+          </GlassCard>
         </div>
       </div>
     </div>
   );
 };
-export default DeviceDiagnosticsFlow;

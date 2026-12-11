@@ -1,12 +1,14 @@
 export type Cs2Tab =
   | "overview"
+  | "threat-graph"
+  | "diagnostics"
+  | "scanner"
+  | "email"
+  | "incidents"
   | "devices"
   | "support"
   | "compute"
   | "system-map"
-  | "scanner"
-  | "email"
-  | "diagnostics"
   | "settings";
 
 export interface DiagnosticFinding {

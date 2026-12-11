@@ -1,7 +1,6 @@
 "use client";
 
-import React, { useState, useRef } from "react";
-import { motion } from "framer-motion";
+import React, { useMemo, useRef, useState } from "react";
 import {
   Lock,
   FileSearch,
@@ -12,8 +11,17 @@ import {
   Search,
   ShieldCheck,
   ShieldAlert,
-  Cpu
+  Cpu,
 } from "lucide-react";
+import { useTelemetryStore } from "@/store/telemetryStore";
+import {
+  DataTable,
+  DataTableColumn,
+  GlassButton,
+  GlassCard,
+  StatusPill,
+  glassToast,
+} from "@/components/glass";
 
 interface PeSectionInfo {
   name: string;
@@ -61,8 +69,10 @@ interface ScanFlowProps {
   onSetCoreState?: (state: any) => void;
 }
 
-export const ScanFlow: React.FC<ScanFlowProps> = ({ onSetCoreState }) => {
+export const ScanFlow: React.FC<ScanFlowProps> = () => {
+  const { scans, fetchData } = useTelemetryStore();
   const [isScanning, setIsScanning] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [scanResult, setScanResult] = useState<{
     name: string;
     hash: string;
@@ -72,15 +82,11 @@ export const ScanFlow: React.FC<ScanFlowProps> = ({ onSetCoreState }) => {
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const inspectLocalFile = async (file: File) => {
     setIsScanning(true);
     setScanResult(null);
 
     try {
-      // In electron environment, HTML5 File object has a non-standard `path` property
       const filePath = (file as any).path;
       const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
 
@@ -92,8 +98,8 @@ export const ScanFlow: React.FC<ScanFlowProps> = ({ onSetCoreState }) => {
           peInfo: {
             isPe: false,
             classification: "NOT_PE",
-            reason: "Local file path unavailable for native PE inspection"
-          }
+            reason: "Local file path unavailable for native PE inspection",
+          },
         });
         setIsScanning(false);
         return;
@@ -101,7 +107,7 @@ export const ScanFlow: React.FC<ScanFlowProps> = ({ onSetCoreState }) => {
 
       const [res, peInfo] = await Promise.all([
         cy.hashFile(filePath),
-        typeof cy.inspectPe === "function" ? cy.inspectPe(filePath).catch(() => null) : Promise.resolve(null)
+        typeof cy.inspectPe === "function" ? cy.inspectPe(filePath).catch(() => null) : Promise.resolve(null),
       ]);
 
       if (res.error) {
@@ -110,15 +116,17 @@ export const ScanFlow: React.FC<ScanFlowProps> = ({ onSetCoreState }) => {
           path: filePath,
           hash: "Error: " + res.error,
           error: res.error,
-          peInfo
+          peInfo,
         });
+        glassToast.error("File Inspection Blocked or Failed", res.error);
       } else {
         setScanResult({ name: file.name, path: filePath, hash: res.hash, peInfo });
 
-        const maxEntropy = peInfo?.sections?.reduce(
-          (max: number, sec: PeSectionInfo) => Math.max(max, sec.entropy || 0),
-          0
-        ) ?? 0;
+        const maxEntropy =
+          peInfo?.sections?.reduce(
+            (max: number, sec: PeSectionInfo) => Math.max(max, sec.entropy || 0),
+            0
+          ) ?? 0;
         const isSuspiciousPe = peInfo?.isPe && peInfo?.classification === "SUSPICIOUS_PE";
         const severity = isSuspiciousPe
           ? "HIGH"
@@ -129,7 +137,6 @@ export const ScanFlow: React.FC<ScanFlowProps> = ({ onSetCoreState }) => {
           ? `PE (${peInfo.classification}) · Sig: ${peInfo.authenticode?.status || "Unknown"}`
           : "SHA-256 Computed Locally";
 
-        // Persist scan result via preload addScan IPC matching main.js schema
         await cy.addScan({
           id: `scan-${Date.now()}`,
           name: file.name,
@@ -139,261 +146,346 @@ export const ScanFlow: React.FC<ScanFlowProps> = ({ onSetCoreState }) => {
           entropy: maxEntropy,
           isMalicious: Boolean(isSuspiciousPe),
           severity,
-          positives: isSuspiciousPe ? (peInfo?.indicators?.length || 1) : 0,
+          positives: isSuspiciousPe ? peInfo?.indicators?.length || 1 : 0,
           totalEngines: 1,
           verdict,
           quarantined: false,
           originalPath: filePath,
-          timestamp: new Date().toISOString()
+          timestamp: new Date().toISOString(),
         });
+        fetchData();
+        glassToast.success(`Scanned ${file.name}`, verdict);
       }
     } catch (err: any) {
       console.error(err);
       setScanResult({ name: file.name, hash: "IPC Error: " + String(err), error: String(err) });
+      glassToast.error("Scanner IPC Error", String(err));
     } finally {
       setIsScanning(false);
-      // Reset input
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
-      }
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
-  return (
-    <div className="space-y-6 select-none">
-      {/* Header */}
-      <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-6 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="p-3 rounded-2xl bg-sky-950/80 border border-sky-800/60 shadow-inner">
-            <FileSearch className="w-6 h-6 text-sky-400" />
-          </div>
-          <div>
-            <h2 className="text-xl font-bold text-white tracking-tight">
-              Real-Time Deep File Scanner
-            </h2>
-            <p className="text-xs text-slate-400">
-              Select any local file to generate a real SHA-256 hash using native cryptographic APIs.
-            </p>
-          </div>
-        </div>
-      </div>
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) await inspectLocalFile(file);
+  };
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Scanner Drop Zone */}
-        <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-8 shadow-xl flex flex-col items-center justify-center min-h-[300px] text-center space-y-4">
-          <div className="w-16 h-16 rounded-full bg-[#161921] border border-white/10 flex items-center justify-center">
-            {isScanning ? (
-              <Search className="w-8 h-8 text-sky-400 animate-pulse" />
-            ) : (
-              <Upload className="w-8 h-8 text-slate-400" />
-            )}
+  const historyCols = useMemo<Array<DataTableColumn<any>>>(
+    () => [
+      {
+        key: "name",
+        header: "Scanned File",
+        sortable: true,
+        sortValue: (r) => r.name || "",
+        render: (r) => (
+          <div className="min-w-0 max-w-[260px]">
+            <div className="font-semibold truncate" style={{ color: "var(--cs-text-primary)" }}>
+              {r.name}
+            </div>
+            <div className="text-[10px] font-mono truncate" style={{ color: "var(--cs-text-muted)" }}>
+              {String(r.sha256 || "").slice(0, 24)}...
+            </div>
           </div>
-          <div>
-            <h3 className="text-white font-bold mb-1">
-              {isScanning ? "Hashing File..." : "Select a File to Scan"}
-            </h3>
-            <p className="text-slate-400 text-xs">
-              Powered by Node.js native crypto module
-            </p>
-          </div>
-          
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={handleFileSelect}
-            className="hidden"
+        ),
+      },
+      {
+        key: "verdict",
+        header: "Verdict",
+        render: (r) => (
+          <span className="text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+            {r.verdict || "Analyzed"}
+          </span>
+        ),
+      },
+      {
+        key: "status",
+        header: "Severity",
+        align: "right",
+        render: (r) => (
+          <StatusPill
+            tone={r.isMalicious ? "critical" : r.severity === "LOW" ? "warn" : "healthy"}
+            label={r.isMalicious ? "Alert" : r.severity === "LOW" ? "Unsigned" : "Clean"}
           />
-          
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            disabled={isScanning}
-            className="px-6 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-sm transition-all shadow-lg shadow-sky-500/20 disabled:opacity-50 cursor-pointer"
+        ),
+      },
+    ],
+    []
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Drop Zone */}
+        <div className="lg:col-span-5">
+          <GlassCard
+            title="Local Cryptographic & PE Scanner"
+            subtitle="SHA-256 hashing + native Windows PE32/PE32+ & Authenticode verification"
           >
-            {isScanning ? "Processing..." : "Browse Local Files"}
-          </button>
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragOver(true);
+              }}
+              onDragLeave={() => setIsDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragOver(false);
+                const f = e.dataTransfer.files?.[0];
+                if (f) inspectLocalFile(f);
+              }}
+              className="rounded-2xl border-2 border-dashed p-8 flex flex-col items-center justify-center text-center space-y-4 min-h-[290px] transition-all cs-glass-subtle"
+              style={{
+                borderColor: isDragOver ? "var(--cs-accent)" : "var(--cs-border-strong)",
+                backgroundColor: isDragOver ? "var(--cs-accent-bg)" : undefined,
+              }}
+            >
+              <div
+                className="w-14 h-14 rounded-2xl flex items-center justify-center"
+                style={{ backgroundColor: "var(--cs-accent-bg)", color: "var(--cs-accent)" }}
+              >
+                {isScanning ? <Search className="w-7 h-7 animate-pulse" /> : <Upload className="w-7 h-7" />}
+              </div>
+              <div>
+                <h3 className="text-sm font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                  {isScanning ? "Inspecting File & PE Headers..." : "Select or Drop Local Binary"}
+                </h3>
+                <p className="text-xs mt-1 max-w-xs" style={{ color: "var(--cs-text-muted)" }}>
+                  Processed 100% locally via Node.js crypto and native Windows Authenticode.
+                </p>
+              </div>
+
+              <input type="file" ref={fileInputRef} onChange={handleFileSelect} className="hidden" />
+
+              <GlassButton
+                variant="primary"
+                size="md"
+                loading={isScanning}
+                onClick={() => fileInputRef.current?.click()}
+                icon={<FileSearch className="w-3.5 h-3.5" />}
+              >
+                Browse Local Files
+              </GlassButton>
+            </div>
+          </GlassCard>
         </div>
 
-        {/* Scan Result */}
-        <div className="bg-[#111317] border border-white/[0.08] rounded-3xl p-6 shadow-xl flex flex-col">
-          <h3 className="text-sm font-bold text-white uppercase font-mono tracking-wider border-b border-white/[0.06] pb-3 mb-4">
-            Analysis Results
-          </h3>
-          
-          {scanResult ? (
-            <div className="space-y-4 flex-1 flex flex-col">
-              <div className="p-4 rounded-2xl bg-[#151820] border border-white/[0.06] flex items-start gap-3">
-                <FileCode className="w-5 h-5 text-slate-400 mt-0.5 shrink-0" />
-                <div className="min-w-0">
-                  <h4 className="text-white font-bold text-sm truncate">{scanResult.name}</h4>
-                  <p className="text-xs text-slate-500 font-mono truncate">{scanResult.path || "Unknown path"}</p>
+        {/* Inspection Results */}
+        <div className="lg:col-span-7">
+          <GlassCard title="Analysis & PE Inspection" subtitle="Cryptographic digest, digital signature, ASLR/DEP flags & section entropy">
+            {!scanResult ? (
+              <div className="min-h-[290px] flex flex-col items-center justify-center text-center gap-2">
+                <Lock className="w-7 h-7 opacity-40" style={{ color: "var(--cs-accent)" }} />
+                <div className="text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                  Waiting for File Input
                 </div>
+                <p className="text-[11px] max-w-xs" style={{ color: "var(--cs-text-muted)" }}>
+                  Internal CyberShield configs, databases, and `.env` paths are strictly protected against scanning.
+                </p>
               </div>
-              
-              <div className="space-y-2">
-                <p className="text-xs text-slate-400 font-mono uppercase">SHA-256 Hash Signature</p>
-                <div className="p-3 rounded-xl bg-black/40 border border-white/[0.04] text-sky-400 font-mono text-[11px] break-all select-text">
-                  {scanResult.hash}
-                </div>
-              </div>
-
-              {/* PE Binary & Authenticode Inspection */}
-              {scanResult.peInfo && (
-                <div className="p-4 rounded-2xl bg-[#151820] border border-white/[0.06] space-y-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2 text-xs font-bold text-white uppercase font-mono">
-                      <Cpu className="w-4 h-4 text-sky-400" />
-                      <span>PE Binary & Authenticode Inspection</span>
-                    </div>
-                    {scanResult.peInfo.isPe ? (
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold ${
-                          scanResult.peInfo.classification === "CLEAN_SIGNED"
-                            ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                            : scanResult.peInfo.classification === "SUSPICIOUS_PE"
-                            ? "bg-rose-500/15 text-rose-400 border border-rose-500/30"
-                            : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
-                        }`}
-                      >
-                        {scanResult.peInfo.classification}
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-500/15 text-slate-400">
-                        NON-PE
-                      </span>
-                    )}
-                  </div>
-
-                  {!scanResult.peInfo.isPe ? (
-                    <p className="text-xs text-slate-400">
-                      {scanResult.peInfo.error || scanResult.peInfo.reason || "Not a Windows PE binary"}
-                    </p>
-                  ) : (
-                    <div className="space-y-3 text-xs">
-                      <div className="grid grid-cols-2 gap-2 text-[11px]">
-                        <div className="p-2 rounded-lg bg-black/30">
-                          <span className="text-slate-500 block">Architecture</span>
-                          <span className="text-slate-200 font-mono">
-                            {scanResult.peInfo.format} · {scanResult.peInfo.machine}
-                          </span>
-                        </div>
-                        <div className="p-2 rounded-lg bg-black/30">
-                          <span className="text-slate-500 block">Subsystem</span>
-                          <span className="text-slate-200 font-mono">
-                            {scanResult.peInfo.subsystem}
-                          </span>
-                        </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="p-3.5 rounded-2xl cs-glass-subtle flex items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <FileCode className="w-5 h-5 mt-0.5 shrink-0" style={{ color: "var(--cs-accent)" }} />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                        {scanResult.name}
                       </div>
+                      <div className="text-[11px] font-mono truncate" style={{ color: "var(--cs-text-muted)" }}>
+                        {scanResult.path || "No local path"}
+                      </div>
+                    </div>
+                  </div>
+                  <StatusPill
+                    tone={scanResult.error ? "critical" : "healthy"}
+                    label={scanResult.error ? "Blocked / Failed" : "Verified"}
+                  />
+                </div>
 
-                      <div className="p-2.5 rounded-lg bg-black/30 flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="text-[11px] text-slate-500 block">Authenticode Signature</span>
-                          <span className="text-slate-200 font-medium">
-                            {scanResult.peInfo.authenticode?.status || "Unknown"}
-                          </span>
-                          {scanResult.peInfo.authenticode?.subject && (
-                            <span className="block text-[10px] text-slate-400 font-mono truncate mt-0.5">
-                              {scanResult.peInfo.authenticode.subject}
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider mb-1" style={{ color: "var(--cs-text-muted)" }}>
+                    SHA-256 Digest
+                  </div>
+                  <div
+                    className="p-3 rounded-xl font-mono text-[11px] break-all select-text cs-glass-subtle"
+                    style={{ color: "var(--cs-accent)" }}
+                  >
+                    {scanResult.hash}
+                  </div>
+                </div>
+
+                {scanResult.peInfo && (
+                  <div className="p-4 rounded-2xl cs-glass-subtle space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 text-xs font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                        <Cpu className="w-4 h-4" style={{ color: "var(--cs-accent)" }} />
+                        <span>PE Binary &amp; Authenticode Inspection</span>
+                      </div>
+                      <StatusPill
+                        tone={
+                          !scanResult.peInfo.isPe
+                            ? "neutral"
+                            : scanResult.peInfo.classification === "CLEAN_SIGNED"
+                            ? "healthy"
+                            : scanResult.peInfo.classification === "SUSPICIOUS_PE"
+                            ? "critical"
+                            : "warn"
+                        }
+                        label={scanResult.peInfo.isPe ? scanResult.peInfo.classification || "PE" : "NON-PE"}
+                      />
+                    </div>
+
+                    {!scanResult.peInfo.isPe ? (
+                      <p className="text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+                        {scanResult.peInfo.error || scanResult.peInfo.reason || "Not a Windows PE binary"}
+                      </p>
+                    ) : (
+                      <div className="space-y-3 text-xs">
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="p-2.5 rounded-xl cs-glass">
+                            <span className="text-[10px] uppercase block" style={{ color: "var(--cs-text-muted)" }}>
+                              Architecture
                             </span>
+                            <span className="font-mono font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                              {scanResult.peInfo.format} · {scanResult.peInfo.machine}
+                            </span>
+                          </div>
+                          <div className="p-2.5 rounded-xl cs-glass">
+                            <span className="text-[10px] uppercase block" style={{ color: "var(--cs-text-muted)" }}>
+                              Subsystem
+                            </span>
+                            <span className="font-mono font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                              {scanResult.peInfo.subsystem}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="p-3 rounded-xl cs-glass flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-[10px] uppercase block" style={{ color: "var(--cs-text-muted)" }}>
+                              Authenticode Signature
+                            </span>
+                            <span className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                              {scanResult.peInfo.authenticode?.status || "Unknown"}
+                            </span>
+                            {scanResult.peInfo.authenticode?.subject && (
+                              <span className="block text-[10px] font-mono truncate mt-0.5" style={{ color: "var(--cs-text-secondary)" }}>
+                                {scanResult.peInfo.authenticode.subject}
+                              </span>
+                            )}
+                          </div>
+                          {scanResult.peInfo.authenticode?.status === "Valid" ? (
+                            <ShieldCheck className="w-5 h-5 shrink-0" style={{ color: "var(--cs-healthy)" }} />
+                          ) : (
+                            <ShieldAlert className="w-5 h-5 shrink-0" style={{ color: "var(--cs-warning)" }} />
                           )}
                         </div>
-                        {scanResult.peInfo.authenticode?.status === "Valid" ? (
-                          <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                        ) : (
-                          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+
+                        {scanResult.peInfo.securityFlags && (
+                          <div className="flex flex-wrap gap-1.5">
+                            <StatusPill
+                              tone={scanResult.peInfo.securityFlags.aslr ? "healthy" : "critical"}
+                              label={`ASLR: ${scanResult.peInfo.securityFlags.aslr ? "ON" : "OFF"}`}
+                            />
+                            <StatusPill
+                              tone={scanResult.peInfo.securityFlags.depNx ? "healthy" : "critical"}
+                              label={`DEP/NX: ${scanResult.peInfo.securityFlags.depNx ? "ON" : "OFF"}`}
+                            />
+                            <StatusPill
+                              tone={scanResult.peInfo.securityFlags.cfg ? "healthy" : "neutral"}
+                              label={`CFG: ${scanResult.peInfo.securityFlags.cfg ? "ON" : "OFF"}`}
+                            />
+                          </div>
                         )}
-                      </div>
 
-                      {scanResult.peInfo.securityFlags && (
-                        <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
-                          <span className={`px-2 py-0.5 rounded ${scanResult.peInfo.securityFlags.aslr ? "bg-emerald-500/15 text-emerald-400" : "bg-rose-500/15 text-rose-400"}`}>
-                            ASLR: {scanResult.peInfo.securityFlags.aslr ? "ON" : "OFF"}
-                          </span>
-                          <span className={`px-2 py-0.5 rounded ${scanResult.peInfo.securityFlags.depNx ? "bg-emerald-500/15 text-emerald-400" : "bg-rose-500/15 text-rose-400"}`}>
-                            DEP/NX: {scanResult.peInfo.securityFlags.depNx ? "ON" : "OFF"}
-                          </span>
-                          <span className={`px-2 py-0.5 rounded ${scanResult.peInfo.securityFlags.cfg ? "bg-emerald-500/15 text-emerald-400" : "bg-slate-500/15 text-slate-400"}`}>
-                            CFG: {scanResult.peInfo.securityFlags.cfg ? "ON" : "OFF"}
-                          </span>
-                        </div>
-                      )}
-
-                      {scanResult.peInfo.indicators && scanResult.peInfo.indicators.length > 0 && (
-                        <div className="space-y-1">
-                          <span className="text-[11px] text-amber-400 font-semibold">Risk Indicators</span>
-                          <ul className="space-y-1 text-[11px] text-slate-300">
+                        {scanResult.peInfo.indicators && scanResult.peInfo.indicators.length > 0 && (
+                          <ul className="space-y-1 text-[11px]" style={{ color: "var(--cs-warning-text)" }}>
                             {scanResult.peInfo.indicators.map((ind, idx) => (
-                              <li key={idx}>• {ind}</li>
+                              <li key={idx} className="flex items-start gap-1.5">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                <span>{ind}</span>
+                              </li>
                             ))}
                           </ul>
-                        </div>
-                      )}
+                        )}
 
-                      {scanResult.peInfo.sections && scanResult.peInfo.sections.length > 0 && (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-left font-mono text-[10px] border-collapse">
-                            <thead>
-                              <tr className="border-b border-white/[0.06] text-slate-500">
-                                <th className="py-1 pr-2">Section</th>
-                                <th className="py-1 px-2">RawSize</th>
-                                <th className="py-1 px-2">Entropy</th>
-                                <th className="py-1 pl-2">Perms</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {scanResult.peInfo.sections.map((sec, idx) => {
-                                const anomalous = sec.isWritableExecutable || sec.entropy >= 7.2;
-                                return (
-                                  <tr
-                                    key={`${sec.name}-${idx}`}
-                                    className={`border-b border-white/[0.03] ${anomalous ? "text-rose-400 font-semibold" : "text-slate-300"}`}
-                                  >
-                                    <td className="py-1 pr-2">{sec.name}</td>
-                                    <td className="py-1 px-2">{sec.rawSize}</td>
-                                    <td className="py-1 px-2">{sec.entropy.toFixed(2)}</td>
-                                    <td className="py-1 pl-2">
-                                      {sec.readable ? "R" : "-"}
-                                      {sec.writable ? "W" : "-"}
-                                      {sec.executable ? "X" : "-"}
-                                      {sec.isWritableExecutable ? " (W+X!)" : ""}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-              
-              <div className="mt-auto pt-4 flex items-center justify-between border-t border-white/[0.04]">
-                <div className="flex items-center gap-2 text-xs font-bold">
+                        {scanResult.peInfo.sections && scanResult.peInfo.sections.length > 0 && (
+                          <div className="overflow-x-auto rounded-xl border" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                            <table className="w-full text-left font-mono text-[11px] border-collapse">
+                              <thead>
+                                <tr className="border-b" style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-muted)" }}>
+                                  <th className="py-1.5 px-2.5">Section</th>
+                                  <th className="py-1.5 px-2.5">RawSize</th>
+                                  <th className="py-1.5 px-2.5">Entropy</th>
+                                  <th className="py-1.5 px-2.5">Perms</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {scanResult.peInfo.sections.map((sec, idx) => {
+                                  const anomalous = sec.isWritableExecutable || sec.entropy >= 7.2;
+                                  return (
+                                    <tr
+                                      key={`${sec.name}-${idx}`}
+                                      className="border-b last:border-b-0"
+                                      style={{
+                                        borderColor: "var(--cs-border-subtle)",
+                                        color: anomalous ? "var(--cs-critical-text)" : "var(--cs-text-primary)",
+                                      }}
+                                    >
+                                      <td className="py-1.5 px-2.5 font-semibold">{sec.name}</td>
+                                      <td className="py-1.5 px-2.5">{sec.rawSize}</td>
+                                      <td className="py-1.5 px-2.5">{sec.entropy.toFixed(2)}</td>
+                                      <td className="py-1.5 px-2.5">
+                                        {sec.readable ? "R" : "-"}
+                                        {sec.writable ? "W" : "-"}
+                                        {sec.executable ? "X" : "-"}
+                                        {sec.isWritableExecutable ? " (W+X!)" : ""}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2 text-xs font-semibold">
                   {scanResult.error ? (
-                    <>
-                      <AlertTriangle className="w-4 h-4 text-rose-400" />
-                      <span className="text-rose-400">Scan Failed</span>
-                    </>
+                    <span className="inline-flex items-center gap-1.5" style={{ color: "var(--cs-critical-text)" }}>
+                      <AlertTriangle className="w-4 h-4" />
+                      <span>Inspection blocked or failed</span>
+                    </span>
                   ) : (
-                    <>
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                      <span className="text-emerald-400">Scan Complete</span>
-                    </>
+                    <span className="inline-flex items-center gap-1.5" style={{ color: "var(--cs-healthy-text)" }}>
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>Local scan persisted to SQLite history</span>
+                    </span>
                   )}
                 </div>
               </div>
-            </div>
-          ) : (
-            <div className="flex-1 flex items-center justify-center text-slate-500 text-xs text-center flex-col gap-2">
-              <Lock className="w-6 h-6 text-slate-600 mb-1" />
-              <p>Waiting for file input...</p>
-              <p className="text-[10px] text-slate-600">Files are processed locally. No data leaves your machine.</p>
-            </div>
-          )}
+            )}
+          </GlassCard>
         </div>
       </div>
+
+      {/* Persisted SQLite Scan History */}
+      <GlassCard title="Recent File Scans" subtitle="Persisted SHA-256 & PE inspections in local SQLite">
+        <DataTable<any>
+          rows={scans}
+          columns={historyCols}
+          getRowKey={(r, i) => r.id || `scan-${i}`}
+          searchable
+          searchPlaceholder="Filter scanned files or SHA-256..."
+          height={240}
+          emptyTitle="No local files scanned yet"
+          emptyDescription="Select an executable, installer, or document above to compute its SHA-256 and PE posture."
+        />
+      </GlassCard>
     </div>
   );
 };
-export default ScanFlow;

@@ -1,11 +1,23 @@
 "use client";
 
-import React from "react";
-import { Activity } from "lucide-react";
+import React, { useMemo } from "react";
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  ReferenceLine,
+} from "recharts";
+import type { TelemetrySample } from "@/store/telemetryStore";
+import type { TimeWindowId } from "@/components/glass";
 
 interface TelemetryAreaChartProps {
-  cpuHistory: Array<number | null>;
-  ramHistory: Array<number | null>;
+  ringBuffer: TelemetrySample[];
+  selectedWindow: TimeWindowId;
+  scrubTimestamp: number | null;
   currentCpu: number | null;
   currentRam: number | null;
   memUsedGb: number | null;
@@ -13,164 +25,174 @@ interface TelemetryAreaChartProps {
   telemetryStatus: string;
 }
 
-function buildSvgPath(values: number[], width: number, height: number): string {
-  if (values.length === 0) return "";
-  const stepX = values.length > 1 ? width / (values.length - 1) : width;
-  return values
-    .map((val, idx) => {
-      const clamped = Math.max(0, Math.min(100, val));
-      const x = idx * stepX;
-      const y = height - (clamped / 100) * height;
-      return `${idx === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
-    })
-    .join(" ");
-}
+const WINDOW_MS: Record<TimeWindowId, number> = {
+  live: 5 * 60 * 1000,
+  "5m": 5 * 60 * 1000,
+  "15m": 15 * 60 * 1000,
+  "1h": 60 * 60 * 1000,
+};
 
-function buildAreaPath(linePath: string, width: number, height: number): string {
-  if (!linePath) return "";
-  return `${linePath} L ${width} ${height} L 0 ${height} Z`;
-}
+const GlassChartTooltip = ({ active, payload, label }: any) => {
+  if (!active || !payload || payload.length === 0) return null;
+  return (
+    <div className="cs-glass-elevated rounded-2xl px-3.5 py-2.5 text-xs space-y-1.5 min-w-[155px]">
+      <div className="font-mono text-[10px] font-semibold" style={{ color: "var(--cs-text-muted)" }}>
+        {label}
+      </div>
+      {payload.map((entry: any) => (
+        <div key={entry.dataKey} className="flex items-center justify-between gap-4">
+          <span className="inline-flex items-center gap-1.5" style={{ color: "var(--cs-text-secondary)" }}>
+            <span className="w-2 h-2 rounded-full" style={{ backgroundColor: entry.color }} />
+            <span>{entry.name}</span>
+          </span>
+          <span className="font-bold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
+            {entry.value !== null && entry.value !== undefined ? `${entry.value}%` : "—"}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+};
 
 export const TelemetryAreaChart: React.FC<TelemetryAreaChartProps> = ({
-  cpuHistory,
-  ramHistory,
+  ringBuffer,
+  selectedWindow,
+  scrubTimestamp,
   currentCpu,
   currentRam,
   memUsedGb,
   memTotalGb,
   telemetryStatus,
 }) => {
-  const width = 600;
-  const height = 180;
+  const chartData = useMemo(() => {
+    const cutoff = Date.now() - WINDOW_MS[selectedWindow];
+    const filtered = ringBuffer.filter((s) => s.timestamp >= cutoff);
+    const source = filtered.length > 0 ? filtered : ringBuffer;
 
-  const cpuValues = cpuHistory.map((v) => (typeof v === "number" ? v : 0));
-  const ramValues = ramHistory.map((v) => (typeof v === "number" ? v : 0));
+    return source.map((s) => ({
+      timestamp: s.timestamp,
+      timeLabel: new Date(s.timestamp).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      }),
+      cpu: typeof s.cpu === "number" ? Number(s.cpu.toFixed(1)) : 0,
+      ram: typeof s.ram === "number" ? Number(s.ram.toFixed(1)) : 0,
+    }));
+  }, [ringBuffer, selectedWindow]);
 
-  const cpuLine = buildSvgPath(cpuValues, width, height);
-  const cpuArea = buildAreaPath(cpuLine, width, height);
-  const ramLine = buildSvgPath(ramValues, width, height);
-  const ramArea = buildAreaPath(ramLine, width, height);
+  const scrubLabel = useMemo(() => {
+    if (scrubTimestamp === null || chartData.length === 0) return null;
+    let closest = chartData[0];
+    let bestDiff = Math.abs(chartData[0].timestamp - scrubTimestamp);
+    for (const pt of chartData) {
+      const diff = Math.abs(pt.timestamp - scrubTimestamp);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        closest = pt;
+      }
+    }
+    return closest.timeLabel;
+  }, [scrubTimestamp, chartData]);
 
-  const isWaiting = telemetryStatus !== "LIVE";
+  const isWaiting = telemetryStatus !== "LIVE" && chartData.length === 0;
 
   return (
-    <div className="cs2-card rounded-2xl p-5 space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[#5B5CE6]" />
-            <h2
-              className="text-sm font-semibold tracking-tight"
-              style={{ color: "var(--cs-text-primary)" }}
-            >
-              CPU &amp; Memory Utilization
-            </h2>
-          </div>
-          <p className="text-xs mt-0.5" style={{ color: "var(--cs-text-secondary)" }}>
-            Rolling 30-sample differential host load and physical RAM allocation.
-          </p>
-        </div>
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+          60-sample rolling ring buffer ({chartData.length} active samples in {selectedWindow} window)
+        </p>
 
         <div className="flex items-center gap-4 text-xs">
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#5B5CE6]" />
+            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: "#2F5BFF" }} />
             <span style={{ color: "var(--cs-text-secondary)" }}>CPU</span>
-            <span
-              className="font-semibold tabular-nums"
-              style={{ color: "var(--cs-text-primary)" }}
-            >
+            <span className="font-bold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
               {currentCpu !== null ? `${currentCpu}%` : "—"}
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: "#10B981" }} />
             <span style={{ color: "var(--cs-text-secondary)" }}>RAM</span>
-            <span
-              className="font-semibold tabular-nums"
-              style={{ color: "var(--cs-text-primary)" }}
-            >
+            <span className="font-bold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
               {currentRam !== null ? `${currentRam}%` : "—"}
-              {memUsedGb !== null && memTotalGb !== null
-                ? ` (${memUsedGb}/${memTotalGb} GB)`
-                : ""}
+              {memUsedGb !== null && memTotalGb !== null ? ` (${memUsedGb}/${memTotalGb} GB)` : ""}
             </span>
           </div>
         </div>
       </div>
 
-      {isWaiting ? (
-        <div
-          className="h-[190px] rounded-xl flex items-center justify-center text-xs"
-          style={{
-            backgroundColor: "var(--cs-bg-surface)",
-            color: "var(--cs-text-muted)",
-          }}
-        >
-          Waiting for local telemetry collector...
-        </div>
-      ) : (
-        <div className="relative h-[190px] w-full">
-          <svg
-            viewBox={`0 0 ${width} ${height}`}
-            preserveAspectRatio="none"
-            className="w-full h-full overflow-visible"
-            role="img"
-            aria-label="Live CPU and RAM utilization trend chart"
+      <div className="h-[240px] w-full">
+        {isWaiting ? (
+          <div
+            className="h-full w-full rounded-2xl flex items-center justify-center text-xs cs-glass-subtle"
+            style={{ color: "var(--cs-text-muted)" }}
           >
-            <defs>
-              <linearGradient id="cs2CpuGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#5B5CE6" stopOpacity="0.22" />
-                <stop offset="100%" stopColor="#5B5CE6" stopOpacity="0.01" />
-              </linearGradient>
-              <linearGradient id="cs2RamGrad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#10B981" stopOpacity="0.16" />
-                <stop offset="100%" stopColor="#10B981" stopOpacity="0.01" />
-              </linearGradient>
-            </defs>
+            Waiting for local telemetry collector...
+          </div>
+        ) : (
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={chartData} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+              <defs>
+                <linearGradient id="csGlassCpuGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#2F5BFF" stopOpacity={0.32} />
+                  <stop offset="95%" stopColor="#2F5BFF" stopOpacity={0.02} />
+                </linearGradient>
+                <linearGradient id="csGlassRamGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#10B981" stopOpacity={0.24} />
+                  <stop offset="95%" stopColor="#10B981" stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
 
-            {[25, 50, 75, 100].map((pct) => {
-              const y = height - (pct / 100) * height;
-              return (
-                <g key={pct}>
-                  <line
-                    x1={0}
-                    y1={y}
-                    x2={width}
-                    y2={y}
-                    stroke="var(--cs-border)"
-                    strokeWidth="1"
-                    strokeDasharray="3 3"
-                  />
-                </g>
-              );
-            })}
-
-            {ramArea && <path d={ramArea} fill="url(#cs2RamGrad)" />}
-            {ramLine && (
-              <path
-                d={ramLine}
-                fill="none"
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--cs-border-subtle)" vertical={false} />
+              <XAxis
+                dataKey="timeLabel"
+                tick={{ fontSize: 10, fill: "var(--cs-text-muted)" }}
+                axisLine={false}
+                tickLine={false}
+                minTickGap={28}
+              />
+              <YAxis
+                domain={[0, 100]}
+                tick={{ fontSize: 10, fill: "var(--cs-text-muted)" }}
+                axisLine={false}
+                tickLine={false}
+                tickFormatter={(v) => `${v}%`}
+              />
+              <Tooltip content={<GlassChartTooltip />} />
+              {scrubLabel && (
+                <ReferenceLine
+                  x={scrubLabel}
+                  stroke="#2F5BFF"
+                  strokeDasharray="4 4"
+                  strokeWidth={1.5}
+                />
+              )}
+              <Area
+                type="monotone"
+                dataKey="ram"
+                name="Memory"
                 stroke="#10B981"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+                strokeWidth={2}
+                fillOpacity={1}
+                fill="url(#csGlassRamGrad)"
+                isAnimationActive={false}
               />
-            )}
-
-            {cpuArea && <path d={cpuArea} fill="url(#cs2CpuGrad)" />}
-            {cpuLine && (
-              <path
-                d={cpuLine}
-                fill="none"
-                stroke="#5B5CE6"
-                strokeWidth="2.25"
-                strokeLinecap="round"
-                strokeLinejoin="round"
+              <Area
+                type="monotone"
+                dataKey="cpu"
+                name="CPU Load"
+                stroke="#2F5BFF"
+                strokeWidth={2.5}
+                fillOpacity={1}
+                fill="url(#csGlassCpuGrad)"
+                isAnimationActive={false}
               />
-            )}
-          </svg>
-        </div>
-      )}
+            </AreaChart>
+          </ResponsiveContainer>
+        )}
+      </div>
     </div>
   );
 };

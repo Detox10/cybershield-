@@ -1,23 +1,50 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { HardDrive, Network, Layers, Shield, CheckCircle2, AlertTriangle, HelpCircle, ArrowRight } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { HardDrive, Network, Layers, Radio, ArrowRight, ArrowLeftRight } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
+import { AlertDrawerItem, GlassCard, MetricCard, StatusPill } from "@/components/glass";
 import { HealthHeroBar } from "./HealthHeroBar";
 import { TelemetryAreaChart } from "./TelemetryAreaChart";
 import { ActivityRail } from "./ActivityRail";
-import { Cs2Tab, DiagnosticsResult, EmailHistoryItem, GovernorStatus, ScanHistoryItem } from "./types";
+import { Cs2Tab, DiagnosticsResult, FleetListenerStatus, GovernorStatus } from "./types";
 
 interface OverviewDashboardProps {
   onNavigateTab: (tab: Cs2Tab) => void;
+  onOpenAlert?: (item: AlertDrawerItem) => void;
+  severityFilters?: string[];
 }
 
-export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigateTab }) => {
+type OverviewWidgetId = "telemetry-chart" | "activity-feed";
+const LAYOUT_STORAGE_KEY = "cybershield_overview_layout_v1";
+
+function loadWidgetOrder(): OverviewWidgetId[] {
+  if (typeof window === "undefined") return ["telemetry-chart", "activity-feed"];
+  try {
+    const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (
+        Array.isArray(parsed) &&
+        parsed.length === 2 &&
+        parsed.includes("telemetry-chart") &&
+        parsed.includes("activity-feed")
+      ) {
+        return parsed;
+      }
+    }
+  } catch (_) {}
+  return ["telemetry-chart", "activity-feed"];
+}
+
+export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
+  onNavigateTab,
+  onOpenAlert,
+  severityFilters = [],
+}) => {
   const {
     telemetryStatus,
     cpuLoad,
-    cpuCores,
-    cpuModel,
     memUsedGb,
     memTotalGb,
     memUsagePercent,
@@ -26,30 +53,29 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
     diskUsagePercent,
     rxMbps,
     txMbps,
+    hostname,
     osBuild,
-    cpuHistory,
+    processes,
+    networkConnections,
+    ringBuffer,
+    selectedWindow,
+    scrubTimestamp,
     incidents,
     timelineEvents,
+    scans,
+    emails,
     systemLoadWarning,
     fetchSystemStats,
     fetchData,
   } = useTelemetryStore();
 
-  const [ramHistory, setRamHistory] = useState<Array<number | null>>(Array(30).fill(0));
   const [diagnostics, setDiagnostics] = useState<DiagnosticsResult | null>(null);
   const [isRunningDiagnostics, setIsRunningDiagnostics] = useState(false);
   const [governor, setGovernor] = useState<GovernorStatus | null>(null);
-  const [scans, setScans] = useState<ScanHistoryItem[]>([]);
-  const [emails, setEmails] = useState<EmailHistoryItem[]>([]);
-  const [processCount, setProcessCount] = useState<number | null>(null);
-  const [hostname, setHostname] = useState<string | null>(null);
-
-  // Track real RAM percentage history alongside telemetryStore cpuHistory
-  useEffect(() => {
-    if (typeof memUsagePercent === "number") {
-      setRamHistory((prev) => [...prev.slice(1), memUsagePercent]);
-    }
-  }, [memUsagePercent]);
+  const [fleetStatus, setFleetStatus] = useState<FleetListenerStatus | null>(null);
+  const [extensionActive, setExtensionActive] = useState<boolean>(false);
+  const [widgetOrder, setWidgetOrder] = useState<OverviewWidgetId[]>(() => loadWidgetOrder());
+  const [draggedWidget, setDraggedWidget] = useState<OverviewWidgetId | null>(null);
 
   const runDiagnosticsOnce = useCallback(async () => {
     setIsRunningDiagnostics(true);
@@ -80,108 +106,90 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
 
       if (cy?.getStats) {
         const raw = await cy.getStats();
-        if (raw?.host?.hostname) setHostname(raw.host.hostname);
         if (raw?.resourceGovernor) setGovernor(raw.resourceGovernor);
       }
 
-      if (cy?.getProcesses) {
-        const procs = await cy.getProcesses();
-        if (Array.isArray(procs)) setProcessCount(procs.length);
+      if (cy?.getExtensionToken) {
+        const tok = await cy.getExtensionToken().catch(() => null);
+        setExtensionActive(Boolean(tok?.token));
       }
 
-      const [govRes, scansRes, emailsRes] = await Promise.all([
-        fetch("/api/governor").catch(() => null),
-        fetch("/api/db/scans").catch(() => null),
-        fetch("/api/email/history").catch(() => null),
-      ]);
+      if (cy?.getFleetStatus) {
+        const fs = await cy.getFleetStatus().catch(() => null);
+        if (fs) setFleetStatus(fs);
+      } else {
+        const fleetRes = await fetch("/api/fleet/status").catch(() => null);
+        if (fleetRes?.ok) {
+          const fs = await fleetRes.json();
+          if (fs && typeof fs.running === "boolean") setFleetStatus(fs);
+        }
+      }
 
+      const govRes = await fetch("/api/governor").catch(() => null);
       if (govRes?.ok) {
         const g = await govRes.json();
         if (g && g.mode) setGovernor(g);
-      }
-      if (scansRes?.ok) {
-        const s = await scansRes.json();
-        if (Array.isArray(s)) setScans(s);
-      }
-      if (emailsRes?.ok) {
-        const e = await emailsRes.json();
-        if (Array.isArray(e)) setEmails(e);
       }
     } catch (err) {
       console.error("Overview aux load error:", err);
     }
   }, []);
 
-  // Initial load (runs diagnostics once, zero background PowerShell loop)
   useEffect(() => {
-    fetchSystemStats();
-    fetchData();
     loadAuxData();
     runDiagnosticsOnce();
-  }, [fetchSystemStats, fetchData, loadAuxData, runDiagnosticsOnce]);
+  }, [loadAuxData, runDiagnosticsOnce]);
 
-  // Lightweight adaptive telemetry polling (respects telemetryStore 5s/10s cadence)
   useEffect(() => {
-    const intervalMs = systemLoadWarning ? 10000 : 5000;
-    const timer = setInterval(() => {
+    const onRunDiag = () => {
+      runDiagnosticsOnce();
       fetchSystemStats();
       fetchData();
-      loadAuxData();
-    }, intervalMs);
-    return () => clearInterval(timer);
-  }, [systemLoadWarning, fetchSystemStats, fetchData, loadAuxData]);
+    };
+    window.addEventListener("cs2:run-diagnostics", onRunDiag);
+    return () => window.removeEventListener("cs2:run-diagnostics", onRunDiag);
+  }, [runDiagnosticsOnce, fetchSystemStats, fetchData]);
 
-  // Real counts for Hero segmented status bar
+  const swapWidgets = (a: OverviewWidgetId, b: OverviewWidgetId) => {
+    if (a === b) return;
+    const next: OverviewWidgetId[] = [widgetOrder[1], widgetOrder[0]];
+    setWidgetOrder(next);
+    try {
+      localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(next));
+    } catch (_) {}
+  };
+
+  // Real counts for Hero segmented bar
   const healthyChecks =
     (diagnostics?.defender?.realTime === true ? 1 : 0) +
     (diagnostics?.firewall?.status === "ENABLED" ? 1 : 0) +
     (diagnostics?.secureBoot?.enabled === true ? 1 : 0) +
-    scans.filter((s) => !s.isMalicious).length +
-    emails.filter((e) => e.riskLevel === "CLEAN").length;
+    scans.filter((s: any) => !s.isMalicious).length +
+    emails.filter((e: any) => e.riskLevel === "CLEAN").length;
 
   const warningChecks =
     (diagnostics?.findings || []).filter(
       (f) => f.severity === "WARNING" || f.severity === "MEDIUM" || f.severity === "INFO"
     ).length +
     (systemLoadWarning ? 1 : 0) +
-    emails.filter((e) => e.riskLevel === "SUSPICIOUS").length;
+    emails.filter((e: any) => e.riskLevel === "SUSPICIOUS").length;
 
   const threatChecks =
     incidents.filter((i) => i.severity === "CRITICAL" || i.severity === "HIGH").length +
-    scans.filter((s) => s.isMalicious).length +
-    emails.filter((e) => e.riskLevel === "HIGH_RISK").length;
+    scans.filter((s: any) => s.isMalicious).length +
+    emails.filter((e: any) => e.riskLevel === "HIGH_RISK").length;
 
-  const renderPosturePill = (label: string, state: boolean | null | undefined, statusStr?: string) => {
-    const isOk = state === true || statusStr === "ENABLED";
-    const isWarn = state === false || statusStr === "DISABLED" || statusStr === "PARTIAL";
-    return (
-      <div className="flex items-center justify-between text-xs py-1">
-        <span style={{ color: "var(--cs-text-secondary)" }}>{label}</span>
-        <span
-          className={`inline-flex items-center gap-1 font-medium ${
-            isOk
-              ? "text-emerald-600 dark:text-emerald-400"
-              : isWarn
-              ? "text-amber-600 dark:text-amber-400"
-              : "text-slate-500"
-          }`}
-        >
-          {isOk ? (
-            <CheckCircle2 className="w-3.5 h-3.5" />
-          ) : isWarn ? (
-            <AlertTriangle className="w-3.5 h-3.5" />
-          ) : (
-            <HelpCircle className="w-3.5 h-3.5" />
-          )}
-          <span>{statusStr || (isOk ? "ENABLED" : isWarn ? "DISABLED" : "UNAVAILABLE")}</span>
-        </span>
-      </div>
-    );
-  };
+  const topConsumer = useMemo(() => {
+    if (!Array.isArray(processes) || processes.length === 0) return null;
+    const sorted = [...processes].sort((a, b) => Number(b.memoryMb || 0) - Number(a.memoryMb || 0));
+    return sorted[0];
+  }, [processes]);
+
+  const isSkeleton = telemetryStatus !== "LIVE" && ringBuffer.length === 0;
 
   return (
-    <div className="space-y-5">
-      {/* Top Hero Health Strip */}
+    <div className="space-y-4">
+      {/* Top Hero Card */}
       <HealthHeroBar
         diagnostics={diagnostics}
         isRunningDiagnostics={isRunningDiagnostics}
@@ -194,126 +202,162 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({ onNavigate
         threatCount={threatChecks}
       />
 
-      {/* Main Asymmetric Workspace Grid */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        {/* Left 8 Columns: Trend Chart + 4 Compact Real Metric Cards */}
-        <div className="xl:col-span-8 space-y-5">
-          <TelemetryAreaChart
-            cpuHistory={cpuHistory}
-            ramHistory={ramHistory}
-            currentCpu={cpuLoad}
-            currentRam={memUsagePercent}
-            memUsedGb={memUsedGb}
-            memTotalGb={memTotalGb}
-            telemetryStatus={telemetryStatus}
-          />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Disk Usage */}
-            <div className="cs2-card rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                  Disk Storage (C:\)
-                </span>
-                <HardDrive className="w-4 h-4 text-[#5B5CE6]" />
-              </div>
-              <div className="flex items-baseline justify-between">
-                <span className="text-xl font-bold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
-                  {diskUsagePercent !== null ? `${diskUsagePercent}%` : "—"}
-                </span>
-                <span className="text-xs tabular-nums" style={{ color: "var(--cs-text-muted)" }}>
-                  {diskUsedGb !== null && diskTotalGb !== null
-                    ? `${diskUsedGb} / ${diskTotalGb} GB`
-                    : "Reading volume..."}
-                </span>
-              </div>
-              <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: "var(--cs-bg-surface)" }}>
-                <div
-                  className="h-full bg-[#5B5CE6] rounded-full transition-all duration-300"
-                  style={{ width: `${Math.min(100, diskUsagePercent ?? 0)}%` }}
-                />
-              </div>
+      {/* 12-Col Drag-Reorderable & Collapsible Widget Grid */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        {widgetOrder.map((widgetId) => {
+          const isChart = widgetId === "telemetry-chart";
+          return (
+            <div
+              key={widgetId}
+              draggable
+              onDragStart={() => setDraggedWidget(widgetId)}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={() => {
+                if (draggedWidget) swapWidgets(draggedWidget, widgetId);
+                setDraggedWidget(null);
+              }}
+              className={isChart ? "xl:col-span-8" : "xl:col-span-4"}
+            >
+              <GlassCard
+                collapsible
+                title={isChart ? "CPU & Memory Utilization" : "Live Activity & Alerts"}
+                subtitle={
+                  isChart
+                    ? "Real differential host load and physical RAM usage"
+                    : "Click any SQLite incident, scan, or email to inspect"
+                }
+                dragHandleProps={{
+                  onClick: () => swapWidgets("telemetry-chart", "activity-feed"),
+                  title: "Drag or click to swap widget position",
+                }}
+                headerActions={
+                  <button
+                    type="button"
+                    onClick={() => swapWidgets("telemetry-chart", "activity-feed")}
+                    aria-label="Swap widget column"
+                    title="Swap layout"
+                    className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                    style={{ color: "var(--cs-text-muted)" }}
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                  </button>
+                }
+              >
+                {isChart ? (
+                  <TelemetryAreaChart
+                    ringBuffer={ringBuffer}
+                    selectedWindow={selectedWindow}
+                    scrubTimestamp={scrubTimestamp}
+                    currentCpu={cpuLoad}
+                    currentRam={memUsagePercent}
+                    memUsedGb={memUsedGb}
+                    memTotalGb={memTotalGb}
+                    telemetryStatus={telemetryStatus}
+                  />
+                ) : (
+                  <ActivityRail
+                    incidents={incidents}
+                    timelineEvents={timelineEvents}
+                    scans={scans}
+                    emails={emails}
+                    severityFilters={severityFilters}
+                    scrubTimestamp={scrubTimestamp}
+                    onOpenAlert={onOpenAlert}
+                    onNavigateTab={(t) => onNavigateTab(t)}
+                  />
+                )}
+              </GlassCard>
             </div>
+          );
+        })}
+      </div>
 
-            {/* Network RX/TX */}
-            <div className="cs2-card rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                  Network Throughput
-                </span>
-                <Network className="w-4 h-4 text-emerald-500" />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
-                    Inbound (RX)
-                  </div>
-                  <div className="text-lg font-bold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
-                    {rxMbps !== null ? `${rxMbps} Mbps` : "—"}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
-                    Outbound (TX)
-                  </div>
-                  <div className="text-lg font-bold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
-                    {txMbps !== null ? `${txMbps} Mbps` : "—"}
-                  </div>
-                </div>
-              </div>
-            </div>
+      {/* Bottom Row of 4 MetricCards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <MetricCard
+          label="Disk Storage (C:\)"
+          value={diskUsagePercent !== null ? `${diskUsagePercent}%` : null}
+          delta={
+            diskUsedGb !== null && diskTotalGb !== null
+              ? `${diskUsedGb} / ${diskTotalGb} GB allocated`
+              : "Reading NTFS volume..."
+          }
+          deltaTone={diskUsagePercent !== null && diskUsagePercent >= 85 ? "warn" : "neutral"}
+          progressPercent={diskUsagePercent}
+          skeleton={isSkeleton}
+          icon={<HardDrive className="w-4 h-4" />}
+          subtitle="Local primary volume"
+        />
 
-            {/* Active Processes */}
-            <div className="cs2-card rounded-2xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                  Active Host Processes
-                </span>
-                <Layers className="w-4 h-4 text-amber-500" />
-              </div>
-              <div className="flex items-baseline justify-between">
-                <span className="text-xl font-bold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
-                  {processCount !== null ? processCount : "—"}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onNavigateTab("diagnostics")}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-[#5B5CE6] hover:underline cursor-pointer"
-                >
-                  <span>Inspect</span>
-                  <ArrowRight className="w-3 h-3" />
-                </button>
-              </div>
-              <p className="text-[11px] truncate" style={{ color: "var(--cs-text-muted)" }}>
-                {cpuModel ? `${cpuModel} (${cpuCores ?? "?"} logical cores)` : "Waiting for host CPU metadata"}
-              </p>
-            </div>
+        <MetricCard
+          label="Network Throughput"
+          value={rxMbps !== null && txMbps !== null ? `${(rxMbps + txMbps).toFixed(1)}` : null}
+          unit="Mbps"
+          delta={
+            rxMbps !== null && txMbps !== null
+              ? `RX ${rxMbps} Mbps • TX ${txMbps} Mbps`
+              : "Measuring host interface"
+          }
+          sparkline={ringBuffer.map((s) => s.rxKbps)}
+          skeleton={isSkeleton}
+          icon={<Network className="w-4 h-4" />}
+          subtitle={`${networkConnections.length} active socket(s)`}
+          action={
+            <button
+              type="button"
+              onClick={() => onNavigateTab("threat-graph")}
+              className="inline-flex items-center gap-0.5 font-semibold hover:underline cursor-pointer"
+              style={{ color: "var(--cs-accent)" }}
+            >
+              <span>Graph</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          }
+        />
 
-            {/* Security Posture */}
-            <div className="cs2-card rounded-2xl p-4 space-y-1.5">
-              <div className="flex items-center justify-between pb-1">
-                <span className="text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                  Windows Security Posture
-                </span>
-                <Shield className="w-4 h-4 text-[#5B5CE6]" />
-              </div>
-              {renderPosturePill("Defender Real-Time", diagnostics?.defender?.realTime, diagnostics?.defender?.status)}
-              {renderPosturePill("Windows Firewall", undefined, diagnostics?.firewall?.status)}
-              {renderPosturePill("UEFI Secure Boot", diagnostics?.secureBoot?.enabled, diagnostics?.secureBoot?.status)}
-            </div>
-          </div>
-        </div>
+        <MetricCard
+          label="Active Processes"
+          value={processes.length > 0 ? processes.length : null}
+          delta={
+            topConsumer
+              ? `Top: ${topConsumer.name} (${topConsumer.memoryMb} MB)`
+              : "Polling host tasklist"
+          }
+          sparkline={ringBuffer.map((s) => s.processCount)}
+          skeleton={isSkeleton}
+          icon={<Layers className="w-4 h-4" />}
+          subtitle="Host process count"
+          action={
+            <button
+              type="button"
+              onClick={() => onNavigateTab("diagnostics")}
+              className="inline-flex items-center gap-0.5 font-semibold hover:underline cursor-pointer"
+              style={{ color: "var(--cs-accent)" }}
+            >
+              <span>Inspect</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          }
+        />
 
-        {/* Right 4 Columns: Live Activity & Alerts Rail */}
-        <div className="xl:col-span-4">
-          <ActivityRail
-            incidents={incidents}
-            timelineEvents={timelineEvents}
-            scans={scans}
-            emails={emails}
-            onNavigateTab={(t) => onNavigateTab(t)}
-          />
-        </div>
+        <MetricCard
+          label="Extension / Fleet Bridge"
+          value={extensionActive ? "127.0.0.1" : fleetStatus?.running ? "LAN ON" : "Local"}
+          delta={
+            fleetStatus
+              ? `Fleet Receiver: ${fleetStatus.running ? `Port ${fleetStatus.port}` : "OFF"} • ${fleetStatus.deviceCounts.online} online`
+              : "Checking bridge sockets"
+          }
+          deltaTone={extensionActive || fleetStatus?.running ? "healthy" : "neutral"}
+          icon={<Radio className="w-4 h-4" />}
+          subtitle={extensionActive ? "Extension bridge authenticated" : "Loopback 18492"}
+          action={
+            <StatusPill
+              tone={extensionActive || fleetStatus?.running ? "healthy" : "neutral"}
+              label={extensionActive ? "ONLINE" : "READY"}
+            />
+          }
+        />
       </div>
     </div>
   );
