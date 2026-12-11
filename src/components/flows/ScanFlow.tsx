@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Lock,
   FileSearch,
@@ -12,6 +12,12 @@ import {
   ShieldCheck,
   ShieldAlert,
   Cpu,
+  FolderSearch,
+  ShieldOff,
+  RotateCcw,
+  Trash2,
+  Globe,
+  Clock,
 } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
 import {
@@ -19,6 +25,7 @@ import {
   DataTableColumn,
   GlassButton,
   GlassCard,
+  SegmentedControl,
   StatusPill,
   glassToast,
 } from "@/components/glass";
@@ -65,12 +72,23 @@ interface PeInspectionResult {
   indicators?: string[];
 }
 
+interface ContentInspectionResult {
+  ok?: boolean;
+  magicType?: string;
+  entropy?: number;
+  highEntropy?: boolean;
+  yaraMatches?: Array<{ id: string; name: string; severity: string; description: string }>;
+  suspiciousStrings?: string[];
+  error?: string;
+}
+
 interface ScanFlowProps {
   onSetCoreState?: (state: any) => void;
 }
 
 export const ScanFlow: React.FC<ScanFlowProps> = () => {
   const { scans, fetchData } = useTelemetryStore();
+  const [scanTab, setScanTab] = useState<"FILE" | "FOLDER" | "QUARANTINE">("FILE");
   const [isScanning, setIsScanning] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [scanResult, setScanResult] = useState<{
@@ -79,8 +97,42 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
     error?: string;
     path?: string;
     peInfo?: PeInspectionResult | null;
+    contentInfo?: ContentInspectionResult | null;
+    vtResult?: any;
   } | null>(null);
+  const [isCheckingVt, setIsCheckingVt] = useState(false);
+  const [folderScanResult, setFolderScanResult] = useState<any>(null);
+  const [isScanningFolder, setIsScanningFolder] = useState(false);
+  const [quarantineList, setQuarantineList] = useState<any[]>([]);
+  const [scheduleMode, setScheduleMode] = useState<"OFF" | "DAILY" | "WEEKLY">("OFF");
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const loadQuarantineAndPrefs = useCallback(async () => {
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.listQuarantine) {
+        const list = await cy.listQuarantine();
+        if (Array.isArray(list)) setQuarantineList(list);
+      }
+      if (cy?.getUserSettings) {
+        const s = await cy.getUserSettings();
+        if (s?.scheduledScanInterval) setScheduleMode(s.scheduledScanInterval);
+      }
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    loadQuarantineAndPrefs();
+  }, [loadQuarantineAndPrefs]);
+
+  const handleScheduleChange = async (val: "OFF" | "DAILY" | "WEEKLY") => {
+    setScheduleMode(val);
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (cy?.updateUserSettings) {
+      await cy.updateUserSettings({ scheduledScanInterval: val });
+      glassToast.success("Scheduled Scan Updated", `Preference saved: ${val}`);
+    }
+  };
 
   const inspectLocalFile = async (file: File) => {
     setIsScanning(true);
@@ -105,9 +157,12 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
         return;
       }
 
-      const [res, peInfo] = await Promise.all([
+      const [res, peInfo, contentInfo] = await Promise.all([
         cy.hashFile(filePath),
         typeof cy.inspectPe === "function" ? cy.inspectPe(filePath).catch(() => null) : Promise.resolve(null),
+        typeof cy.inspectFileContent === "function"
+          ? cy.inspectFileContent(filePath).catch(() => null)
+          : Promise.resolve(null),
       ]);
 
       if (res.error) {
@@ -117,36 +172,42 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
           hash: "Error: " + res.error,
           error: res.error,
           peInfo,
+          contentInfo,
         });
         glassToast.error("File Inspection Blocked or Failed", res.error);
       } else {
-        setScanResult({ name: file.name, path: filePath, hash: res.hash, peInfo });
+        setScanResult({ name: file.name, path: filePath, hash: res.hash, peInfo, contentInfo });
 
-        const maxEntropy =
+        const maxPeEntropy =
           peInfo?.sections?.reduce(
             (max: number, sec: PeSectionInfo) => Math.max(max, sec.entropy || 0),
             0
           ) ?? 0;
-        const isSuspiciousPe = peInfo?.isPe && peInfo?.classification === "SUSPICIOUS_PE";
+        const maxEntropy = Math.max(maxPeEntropy, Number(contentInfo?.entropy || 0));
+        const yaraCount = contentInfo?.yaraMatches?.length || 0;
+        const isSuspiciousPe = (peInfo?.isPe && peInfo?.classification === "SUSPICIOUS_PE") || yaraCount > 0;
         const severity = isSuspiciousPe
           ? "HIGH"
           : peInfo?.classification === "UNSIGNED_PE"
           ? "LOW"
           : "CLEAN";
-        const verdict = peInfo?.isPe
-          ? `PE (${peInfo.classification}) · Sig: ${peInfo.authenticode?.status || "Unknown"}`
-          : "SHA-256 Computed Locally";
+        const verdict =
+          yaraCount > 0
+            ? `Matched ${yaraCount} YARA signature rule(s)`
+            : peInfo?.isPe
+            ? `PE (${peInfo.classification}) · Sig: ${peInfo.authenticode?.status || "Unknown"}`
+            : `${contentInfo?.magicType || "File"} · SHA-256 Verified`;
 
         await cy.addScan({
           id: `scan-${Date.now()}`,
           name: file.name,
           size: String(file.size ?? 0),
-          type: file.type || "Local File",
+          type: file.type || contentInfo?.magicType || "Local File",
           sha256: res.hash,
           entropy: maxEntropy,
           isMalicious: Boolean(isSuspiciousPe),
           severity,
-          positives: isSuspiciousPe ? peInfo?.indicators?.length || 1 : 0,
+          positives: isSuspiciousPe ? (peInfo?.indicators?.length || 0) + yaraCount : 0,
           totalEngines: 1,
           verdict,
           quarantined: false,
@@ -163,6 +224,85 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
     } finally {
       setIsScanning(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const runVirusTotalLookup = async () => {
+    if (!scanResult?.hash || scanResult.error) return;
+    setIsCheckingVt(true);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const res = cy?.vtLookupHash
+        ? await cy.vtLookupHash({ sha256: scanResult.hash })
+        : { ok: false, error: "Desktop IPC unavailable" };
+      setScanResult((prev) => (prev ? { ...prev, vtResult: res } : prev));
+      if (res?.ok) {
+        glassToast.success("VirusTotal Query Complete", res.found ? "Hash found in VirusTotal" : res.message);
+      } else {
+        glassToast.warning("VirusTotal Lookup", res?.error || "API key required in Settings");
+      }
+    } finally {
+      setIsCheckingVt(false);
+    }
+  };
+
+  const quarantineTarget = async (filePath: string, reason: string) => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.quarantineFile) return;
+    const res = await cy.quarantineFile({ filePath, reason });
+    if (res?.ok) {
+      glassToast.success("File Quarantined", "Moved and neutralized safely inside Quarantine Vault.");
+      setScanResult((prev) => (prev && prev.path === filePath ? { ...prev, error: "Quarantined into Vault" } : prev));
+      loadQuarantineAndPrefs();
+    } else {
+      glassToast.error("Quarantine Failed", res?.error || "Unable to quarantine file");
+    }
+  };
+
+  const handleFolderScan = async () => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.selectDirectory || !cy?.scanDirectory) {
+      glassToast.error("Unavailable", "Folder picker requires Electron desktop runtime.");
+      return;
+    }
+    const picked = await cy.selectDirectory();
+    if (picked?.canceled || !picked?.path) return;
+    setIsScanningFolder(true);
+    try {
+      const result = await cy.scanDirectory({ dirPath: picked.path, maxFiles: 60 });
+      setFolderScanResult(result);
+      if (result?.ok) {
+        glassToast.success(
+          `Scanned ${result.scannedCount} File(s)`,
+          `${result.flaggedCount} flagged • ${result.skippedCount} skipped`
+        );
+      } else {
+        glassToast.error("Folder Scan Error", result?.error || "Failed");
+      }
+    } finally {
+      setIsScanningFolder(false);
+    }
+  };
+
+  const handleRestoreQuarantine = async (id: string) => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    const res = await cy?.restoreQuarantine?.(id);
+    if (res?.ok) {
+      glassToast.success("Restored File", `Returned to ${res.restoredPath}`);
+      loadQuarantineAndPrefs();
+    } else {
+      glassToast.error("Restore Failed", res?.error || "Unable to restore");
+    }
+  };
+
+  const handleDeleteQuarantine = async (id: string) => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    const res = await cy?.deleteQuarantine?.(id);
+    if (res?.ok) {
+      glassToast.success("Deleted From Vault", "Quarantined copy permanently removed.");
+      loadQuarantineAndPrefs();
+    } else {
+      glassToast.error("Delete Failed", res?.error || "Unable to delete");
     }
   };
 
@@ -215,263 +355,565 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* Drop Zone */}
-        <div className="lg:col-span-5">
-          <GlassCard
-            title="Local Cryptographic & PE Scanner"
-            subtitle="SHA-256 hashing + native Windows PE32/PE32+ & Authenticode verification"
+      {/* Scanner Mode Toolbar + Scheduled Scan Policy */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl<"FILE" | "FOLDER" | "QUARANTINE">
+          size="md"
+          ariaLabel="Scanner section"
+          value={scanTab}
+          onChange={setScanTab}
+          options={[
+            { id: "FILE", label: "File Deep Scan" },
+            { id: "FOLDER", label: "Folder Scan", badge: folderScanResult?.scannedCount || 0 },
+            { id: "QUARANTINE", label: "Quarantine Vault", badge: quarantineList.length },
+          ]}
+        />
+
+        <div className="flex items-center gap-2 text-xs cs-glass px-3 py-1.5 rounded-full">
+          <Clock className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
+          <span style={{ color: "var(--cs-text-secondary)" }}>Scheduled Policy:</span>
+          <select
+            aria-label="Scheduled scan cadence"
+            value={scheduleMode}
+            onChange={(e) => handleScheduleChange(e.target.value as any)}
+            className="bg-transparent font-semibold outline-none cursor-pointer"
+            style={{ color: "var(--cs-text-primary)" }}
           >
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragOver(true);
-              }}
-              onDragLeave={() => setIsDragOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setIsDragOver(false);
-                const f = e.dataTransfer.files?.[0];
-                if (f) inspectLocalFile(f);
-              }}
-              className="rounded-2xl border-2 border-dashed p-8 flex flex-col items-center justify-center text-center space-y-4 min-h-[290px] transition-all cs-glass-subtle"
-              style={{
-                borderColor: isDragOver ? "var(--cs-accent)" : "var(--cs-border-strong)",
-                backgroundColor: isDragOver ? "var(--cs-accent-bg)" : undefined,
-              }}
-            >
-              <div
-                className="w-14 h-14 rounded-2xl flex items-center justify-center"
-                style={{ backgroundColor: "var(--cs-accent-bg)", color: "var(--cs-accent)" }}
-              >
-                {isScanning ? <Search className="w-7 h-7 animate-pulse" /> : <Upload className="w-7 h-7" />}
-              </div>
-              <div>
-                <h3 className="text-sm font-bold" style={{ color: "var(--cs-text-primary)" }}>
-                  {isScanning ? "Inspecting File & PE Headers..." : "Select or Drop Local Binary"}
-                </h3>
-                <p className="text-xs mt-1 max-w-xs" style={{ color: "var(--cs-text-muted)" }}>
-                  Processed 100% locally via Node.js crypto and native Windows Authenticode.
-                </p>
-              </div>
-
-              <input type="file" ref={fileInputRef} onChange={handleFileSelect} className="hidden" />
-
-              <GlassButton
-                variant="primary"
-                size="md"
-                loading={isScanning}
-                onClick={() => fileInputRef.current?.click()}
-                icon={<FileSearch className="w-3.5 h-3.5" />}
-              >
-                Browse Local Files
-              </GlassButton>
-            </div>
-          </GlassCard>
-        </div>
-
-        {/* Inspection Results */}
-        <div className="lg:col-span-7">
-          <GlassCard title="Analysis & PE Inspection" subtitle="Cryptographic digest, digital signature, ASLR/DEP flags & section entropy">
-            {!scanResult ? (
-              <div className="min-h-[290px] flex flex-col items-center justify-center text-center gap-2">
-                <Lock className="w-7 h-7 opacity-40" style={{ color: "var(--cs-accent)" }} />
-                <div className="text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-                  Waiting for File Input
-                </div>
-                <p className="text-[11px] max-w-xs" style={{ color: "var(--cs-text-muted)" }}>
-                  Internal CyberShield configs, databases, and `.env` paths are strictly protected against scanning.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="p-3.5 rounded-2xl cs-glass-subtle flex items-center justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <FileCode className="w-5 h-5 mt-0.5 shrink-0" style={{ color: "var(--cs-accent)" }} />
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold truncate" style={{ color: "var(--cs-text-primary)" }}>
-                        {scanResult.name}
-                      </div>
-                      <div className="text-[11px] font-mono truncate" style={{ color: "var(--cs-text-muted)" }}>
-                        {scanResult.path || "No local path"}
-                      </div>
-                    </div>
-                  </div>
-                  <StatusPill
-                    tone={scanResult.error ? "critical" : "healthy"}
-                    label={scanResult.error ? "Blocked / Failed" : "Verified"}
-                  />
-                </div>
-
-                <div>
-                  <div className="text-[10px] font-semibold uppercase tracking-wider mb-1" style={{ color: "var(--cs-text-muted)" }}>
-                    SHA-256 Digest
-                  </div>
-                  <div
-                    className="p-3 rounded-xl font-mono text-[11px] break-all select-text cs-glass-subtle"
-                    style={{ color: "var(--cs-accent)" }}
-                  >
-                    {scanResult.hash}
-                  </div>
-                </div>
-
-                {scanResult.peInfo && (
-                  <div className="p-4 rounded-2xl cs-glass-subtle space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-2 text-xs font-bold" style={{ color: "var(--cs-text-primary)" }}>
-                        <Cpu className="w-4 h-4" style={{ color: "var(--cs-accent)" }} />
-                        <span>PE Binary &amp; Authenticode Inspection</span>
-                      </div>
-                      <StatusPill
-                        tone={
-                          !scanResult.peInfo.isPe
-                            ? "neutral"
-                            : scanResult.peInfo.classification === "CLEAN_SIGNED"
-                            ? "healthy"
-                            : scanResult.peInfo.classification === "SUSPICIOUS_PE"
-                            ? "critical"
-                            : "warn"
-                        }
-                        label={scanResult.peInfo.isPe ? scanResult.peInfo.classification || "PE" : "NON-PE"}
-                      />
-                    </div>
-
-                    {!scanResult.peInfo.isPe ? (
-                      <p className="text-xs" style={{ color: "var(--cs-text-secondary)" }}>
-                        {scanResult.peInfo.error || scanResult.peInfo.reason || "Not a Windows PE binary"}
-                      </p>
-                    ) : (
-                      <div className="space-y-3 text-xs">
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <div className="p-2.5 rounded-xl cs-glass">
-                            <span className="text-[10px] uppercase block" style={{ color: "var(--cs-text-muted)" }}>
-                              Architecture
-                            </span>
-                            <span className="font-mono font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-                              {scanResult.peInfo.format} · {scanResult.peInfo.machine}
-                            </span>
-                          </div>
-                          <div className="p-2.5 rounded-xl cs-glass">
-                            <span className="text-[10px] uppercase block" style={{ color: "var(--cs-text-muted)" }}>
-                              Subsystem
-                            </span>
-                            <span className="font-mono font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-                              {scanResult.peInfo.subsystem}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="p-3 rounded-xl cs-glass flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="text-[10px] uppercase block" style={{ color: "var(--cs-text-muted)" }}>
-                              Authenticode Signature
-                            </span>
-                            <span className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-                              {scanResult.peInfo.authenticode?.status || "Unknown"}
-                            </span>
-                            {scanResult.peInfo.authenticode?.subject && (
-                              <span className="block text-[10px] font-mono truncate mt-0.5" style={{ color: "var(--cs-text-secondary)" }}>
-                                {scanResult.peInfo.authenticode.subject}
-                              </span>
-                            )}
-                          </div>
-                          {scanResult.peInfo.authenticode?.status === "Valid" ? (
-                            <ShieldCheck className="w-5 h-5 shrink-0" style={{ color: "var(--cs-healthy)" }} />
-                          ) : (
-                            <ShieldAlert className="w-5 h-5 shrink-0" style={{ color: "var(--cs-warning)" }} />
-                          )}
-                        </div>
-
-                        {scanResult.peInfo.securityFlags && (
-                          <div className="flex flex-wrap gap-1.5">
-                            <StatusPill
-                              tone={scanResult.peInfo.securityFlags.aslr ? "healthy" : "critical"}
-                              label={`ASLR: ${scanResult.peInfo.securityFlags.aslr ? "ON" : "OFF"}`}
-                            />
-                            <StatusPill
-                              tone={scanResult.peInfo.securityFlags.depNx ? "healthy" : "critical"}
-                              label={`DEP/NX: ${scanResult.peInfo.securityFlags.depNx ? "ON" : "OFF"}`}
-                            />
-                            <StatusPill
-                              tone={scanResult.peInfo.securityFlags.cfg ? "healthy" : "neutral"}
-                              label={`CFG: ${scanResult.peInfo.securityFlags.cfg ? "ON" : "OFF"}`}
-                            />
-                          </div>
-                        )}
-
-                        {scanResult.peInfo.indicators && scanResult.peInfo.indicators.length > 0 && (
-                          <ul className="space-y-1 text-[11px]" style={{ color: "var(--cs-warning-text)" }}>
-                            {scanResult.peInfo.indicators.map((ind, idx) => (
-                              <li key={idx} className="flex items-start gap-1.5">
-                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                                <span>{ind}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-
-                        {scanResult.peInfo.sections && scanResult.peInfo.sections.length > 0 && (
-                          <div className="overflow-x-auto rounded-xl border" style={{ borderColor: "var(--cs-border-subtle)" }}>
-                            <table className="w-full text-left font-mono text-[11px] border-collapse">
-                              <thead>
-                                <tr className="border-b" style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-muted)" }}>
-                                  <th className="py-1.5 px-2.5">Section</th>
-                                  <th className="py-1.5 px-2.5">RawSize</th>
-                                  <th className="py-1.5 px-2.5">Entropy</th>
-                                  <th className="py-1.5 px-2.5">Perms</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {scanResult.peInfo.sections.map((sec, idx) => {
-                                  const anomalous = sec.isWritableExecutable || sec.entropy >= 7.2;
-                                  return (
-                                    <tr
-                                      key={`${sec.name}-${idx}`}
-                                      className="border-b last:border-b-0"
-                                      style={{
-                                        borderColor: "var(--cs-border-subtle)",
-                                        color: anomalous ? "var(--cs-critical-text)" : "var(--cs-text-primary)",
-                                      }}
-                                    >
-                                      <td className="py-1.5 px-2.5 font-semibold">{sec.name}</td>
-                                      <td className="py-1.5 px-2.5">{sec.rawSize}</td>
-                                      <td className="py-1.5 px-2.5">{sec.entropy.toFixed(2)}</td>
-                                      <td className="py-1.5 px-2.5">
-                                        {sec.readable ? "R" : "-"}
-                                        {sec.writable ? "W" : "-"}
-                                        {sec.executable ? "X" : "-"}
-                                        {sec.isWritableExecutable ? " (W+X!)" : ""}
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex items-center gap-2 text-xs font-semibold">
-                  {scanResult.error ? (
-                    <span className="inline-flex items-center gap-1.5" style={{ color: "var(--cs-critical-text)" }}>
-                      <AlertTriangle className="w-4 h-4" />
-                      <span>Inspection blocked or failed</span>
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5" style={{ color: "var(--cs-healthy-text)" }}>
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>Local scan persisted to SQLite history</span>
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-          </GlassCard>
+            <option value="OFF">Manual Only</option>
+            <option value="DAILY">Daily Check</option>
+            <option value="WEEKLY">Weekly Audit</option>
+          </select>
         </div>
       </div>
+
+      {scanTab === "FILE" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Drop Zone */}
+          <div className="lg:col-span-5">
+            <GlassCard
+              title="Local Cryptographic, PE & YARA Scanner"
+              subtitle="SHA-256 + Windows PE32/PE32+ + YARA-style rules + entropy analysis"
+            >
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragOver(true);
+                }}
+                onDragLeave={() => setIsDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragOver(false);
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) inspectLocalFile(f);
+                }}
+                className="rounded-2xl border-2 border-dashed p-8 flex flex-col items-center justify-center text-center space-y-4 min-h-[290px] transition-all cs-glass-subtle"
+                style={{
+                  borderColor: isDragOver ? "var(--cs-accent)" : "var(--cs-border-strong)",
+                  backgroundColor: isDragOver ? "var(--cs-accent-bg)" : undefined,
+                }}
+              >
+                <div
+                  className="w-14 h-14 rounded-2xl flex items-center justify-center"
+                  style={{ backgroundColor: "var(--cs-accent-bg)", color: "var(--cs-accent)" }}
+                >
+                  {isScanning ? <Search className="w-7 h-7 animate-pulse" /> : <Upload className="w-7 h-7" />}
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                    {isScanning ? "Inspecting PE Headers & YARA Rules..." : "Select or Drop Local Binary"}
+                  </h3>
+                  <p className="text-xs mt-1 max-w-xs" style={{ color: "var(--cs-text-muted)" }}>
+                    100% local inspection. VirusTotal hash lookup runs only when you explicitly click Query.
+                  </p>
+                </div>
+
+                <input type="file" ref={fileInputRef} onChange={handleFileSelect} className="hidden" />
+
+                <GlassButton
+                  variant="primary"
+                  size="md"
+                  loading={isScanning}
+                  onClick={() => fileInputRef.current?.click()}
+                  icon={<FileSearch className="w-3.5 h-3.5" />}
+                >
+                  Browse Local Files
+                </GlassButton>
+              </div>
+            </GlassCard>
+          </div>
+
+          {/* Inspection Results */}
+          <div className="lg:col-span-7">
+            <GlassCard title="Deep Inspection Findings" subtitle="Cryptographic digest, digital signature, YARA matches, strings & quarantine">
+              {!scanResult ? (
+                <div className="min-h-[290px] flex flex-col items-center justify-center text-center gap-2">
+                  <Lock className="w-7 h-7 opacity-40" style={{ color: "var(--cs-accent)" }} />
+                  <div className="text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                    Waiting for File Input
+                  </div>
+                  <p className="text-[11px] max-w-xs" style={{ color: "var(--cs-text-muted)" }}>
+                    Internal CyberShield configs, databases, and `.env` paths are strictly protected against scanning.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="p-3.5 rounded-2xl cs-glass-subtle flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <FileCode className="w-5 h-5 mt-0.5 shrink-0" style={{ color: "var(--cs-accent)" }} />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                          {scanResult.name}
+                        </div>
+                        <div className="text-[11px] font-mono truncate" style={{ color: "var(--cs-text-muted)" }}>
+                          {scanResult.path || "No local path"}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <StatusPill
+                        tone={scanResult.error ? "critical" : "healthy"}
+                        label={scanResult.error ? "Blocked / Moved" : "Verified"}
+                      />
+                      {scanResult.path && !scanResult.error && (
+                        <>
+                          <GlassButton
+                            variant="secondary"
+                            size="sm"
+                            loading={isCheckingVt}
+                            onClick={runVirusTotalLookup}
+                            icon={<Globe className="w-3 h-3" />}
+                          >
+                            VirusTotal
+                          </GlassButton>
+                          <GlassButton
+                            variant="danger"
+                            size="sm"
+                            onClick={() => quarantineTarget(scanResult.path!, `Manual quarantine from File Scanner`)}
+                            icon={<ShieldOff className="w-3 h-3" />}
+                          >
+                            Quarantine
+                          </GlassButton>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider mb-1" style={{ color: "var(--cs-text-muted)" }}>
+                      SHA-256 Digest
+                    </div>
+                    <div
+                      className="p-3 rounded-xl font-mono text-[11px] break-all select-text cs-glass-subtle"
+                      style={{ color: "var(--cs-accent)" }}
+                    >
+                      {scanResult.hash}
+                    </div>
+                  </div>
+
+                  {scanResult.vtResult && (
+                    <div className="p-3.5 rounded-2xl cs-glass-subtle text-xs space-y-1.5">
+                      <div className="font-bold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                        <Globe className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
+                        <span>VirusTotal Hash Reputation</span>
+                      </div>
+                      {!scanResult.vtResult.ok ? (
+                        <p style={{ color: "var(--cs-warning-text)" }}>{scanResult.vtResult.error}</p>
+                      ) : !scanResult.vtResult.found ? (
+                        <p style={{ color: "var(--cs-text-secondary)" }}>{scanResult.vtResult.message}</p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          <StatusPill
+                            tone={scanResult.vtResult.stats?.malicious > 0 ? "critical" : "healthy"}
+                            label={`Malicious: ${scanResult.vtResult.stats?.malicious ?? 0}`}
+                          />
+                          <StatusPill
+                            tone="warn"
+                            label={`Suspicious: ${scanResult.vtResult.stats?.suspicious ?? 0}`}
+                          />
+                          <StatusPill
+                            tone="neutral"
+                            label={`Harmless: ${scanResult.vtResult.stats?.harmless ?? 0}`}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {scanResult.contentInfo?.ok && (
+                    <div className="p-3.5 rounded-2xl cs-glass-subtle space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <span className="font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                          YARA Signatures &amp; Entropy ({scanResult.contentInfo.magicType})
+                        </span>
+                        <StatusPill
+                          tone={
+                            (scanResult.contentInfo.yaraMatches?.length || 0) > 0
+                              ? "critical"
+                              : scanResult.contentInfo.highEntropy
+                              ? "warn"
+                              : "healthy"
+                          }
+                          label={`Entropy ${Number(scanResult.contentInfo.entropy || 0).toFixed(2)} bits`}
+                        />
+                      </div>
+
+                      {scanResult.contentInfo.yaraMatches && scanResult.contentInfo.yaraMatches.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {scanResult.contentInfo.yaraMatches.map((m) => (
+                            <div
+                              key={m.id}
+                              className="p-2.5 rounded-xl cs-glass flex items-start justify-between gap-2"
+                            >
+                              <div>
+                                <div className="font-mono font-bold text-[11px]" style={{ color: "var(--cs-critical-text)" }}>
+                                  {m.id} — {m.name}
+                                </div>
+                                <div className="text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                                  {m.description}
+                                </div>
+                              </div>
+                              <StatusPill tone="critical" label={m.severity} />
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[11px]" style={{ color: "var(--cs-healthy-text)" }}>
+                          No YARA signature patterns matched.
+                        </p>
+                      )}
+
+                      {scanResult.contentInfo.suspiciousStrings && scanResult.contentInfo.suspiciousStrings.length > 0 && (
+                        <div>
+                          <div className="text-[10px] uppercase font-semibold mb-1" style={{ color: "var(--cs-text-muted)" }}>
+                            Extracted Indicators ({scanResult.contentInfo.suspiciousStrings.length})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {scanResult.contentInfo.suspiciousStrings.slice(0, 8).map((str, i) => (
+                              <span
+                                key={i}
+                                className="px-2 py-0.5 rounded-lg font-mono text-[10px] cs-glass truncate max-w-[260px]"
+                                style={{ color: "var(--cs-text-secondary)" }}
+                              >
+                                {str}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {scanResult.peInfo && (
+                    <div className="p-4 rounded-2xl cs-glass-subtle space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 text-xs font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                          <Cpu className="w-4 h-4" style={{ color: "var(--cs-accent)" }} />
+                          <span>PE Binary &amp; Authenticode Inspection</span>
+                        </div>
+                        <StatusPill
+                          tone={
+                            !scanResult.peInfo.isPe
+                              ? "neutral"
+                              : scanResult.peInfo.classification === "CLEAN_SIGNED"
+                              ? "healthy"
+                              : scanResult.peInfo.classification === "SUSPICIOUS_PE"
+                              ? "critical"
+                              : "warn"
+                          }
+                          label={scanResult.peInfo.isPe ? scanResult.peInfo.classification || "PE" : "NON-PE"}
+                        />
+                      </div>
+
+                      {!scanResult.peInfo.isPe ? (
+                        <p className="text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+                          {scanResult.peInfo.error || scanResult.peInfo.reason || "Not a Windows PE binary"}
+                        </p>
+                      ) : (
+                        <div className="space-y-3 text-xs">
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <div className="p-2.5 rounded-xl cs-glass">
+                              <span className="text-[10px] uppercase block" style={{ color: "var(--cs-text-muted)" }}>
+                                Architecture
+                              </span>
+                              <span className="font-mono font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                                {scanResult.peInfo.format} · {scanResult.peInfo.machine}
+                              </span>
+                            </div>
+                            <div className="p-2.5 rounded-xl cs-glass">
+                              <span className="text-[10px] uppercase block" style={{ color: "var(--cs-text-muted)" }}>
+                                Subsystem
+                              </span>
+                              <span className="font-mono font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                                {scanResult.peInfo.subsystem}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="p-3 rounded-xl cs-glass flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="text-[10px] uppercase block" style={{ color: "var(--cs-text-muted)" }}>
+                                Authenticode Signature
+                              </span>
+                              <span className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                                {scanResult.peInfo.authenticode?.status || "Unknown"}
+                              </span>
+                              {scanResult.peInfo.authenticode?.subject && (
+                                <span className="block text-[10px] font-mono truncate mt-0.5" style={{ color: "var(--cs-text-secondary)" }}>
+                                  {scanResult.peInfo.authenticode.subject}
+                                </span>
+                              )}
+                            </div>
+                            {scanResult.peInfo.authenticode?.status === "Valid" ? (
+                              <ShieldCheck className="w-5 h-5 shrink-0" style={{ color: "var(--cs-healthy)" }} />
+                            ) : (
+                              <ShieldAlert className="w-5 h-5 shrink-0" style={{ color: "var(--cs-warning)" }} />
+                            )}
+                          </div>
+
+                          {scanResult.peInfo.securityFlags && (
+                            <div className="flex flex-wrap gap-1.5">
+                              <StatusPill
+                                tone={scanResult.peInfo.securityFlags.aslr ? "healthy" : "critical"}
+                                label={`ASLR: ${scanResult.peInfo.securityFlags.aslr ? "ON" : "OFF"}`}
+                              />
+                              <StatusPill
+                                tone={scanResult.peInfo.securityFlags.depNx ? "healthy" : "critical"}
+                                label={`DEP/NX: ${scanResult.peInfo.securityFlags.depNx ? "ON" : "OFF"}`}
+                              />
+                              <StatusPill
+                                tone={scanResult.peInfo.securityFlags.cfg ? "healthy" : "neutral"}
+                                label={`CFG: ${scanResult.peInfo.securityFlags.cfg ? "ON" : "OFF"}`}
+                              />
+                            </div>
+                          )}
+
+                          {scanResult.peInfo.indicators && scanResult.peInfo.indicators.length > 0 && (
+                            <ul className="space-y-1 text-[11px]" style={{ color: "var(--cs-warning-text)" }}>
+                              {scanResult.peInfo.indicators.map((ind, idx) => (
+                                <li key={idx} className="flex items-start gap-1.5">
+                                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                  <span>{ind}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+
+                          {scanResult.peInfo.sections && scanResult.peInfo.sections.length > 0 && (
+                            <div className="overflow-x-auto rounded-xl border" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                              <table className="w-full text-left font-mono text-[11px] border-collapse">
+                                <thead>
+                                  <tr className="border-b" style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-muted)" }}>
+                                    <th className="py-1.5 px-2.5">Section</th>
+                                    <th className="py-1.5 px-2.5">RawSize</th>
+                                    <th className="py-1.5 px-2.5">Entropy</th>
+                                    <th className="py-1.5 px-2.5">Perms</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {scanResult.peInfo.sections.map((sec, idx) => {
+                                    const anomalous = sec.isWritableExecutable || sec.entropy >= 7.2;
+                                    return (
+                                      <tr
+                                        key={`${sec.name}-${idx}`}
+                                        className="border-b last:border-b-0"
+                                        style={{
+                                          borderColor: "var(--cs-border-subtle)",
+                                          color: anomalous ? "var(--cs-critical-text)" : "var(--cs-text-primary)",
+                                        }}
+                                      >
+                                        <td className="py-1.5 px-2.5 font-semibold">{sec.name}</td>
+                                        <td className="py-1.5 px-2.5">{sec.rawSize}</td>
+                                        <td className="py-1.5 px-2.5">{sec.entropy.toFixed(2)}</td>
+                                        <td className="py-1.5 px-2.5">
+                                          {sec.readable ? "R" : "-"}
+                                          {sec.writable ? "W" : "-"}
+                                          {sec.executable ? "X" : "-"}
+                                          {sec.isWritableExecutable ? " (W+X!)" : ""}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    {scanResult.error ? (
+                      <span className="inline-flex items-center gap-1.5" style={{ color: "var(--cs-critical-text)" }}>
+                        <AlertTriangle className="w-4 h-4" />
+                        <span>{scanResult.error}</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5" style={{ color: "var(--cs-healthy-text)" }}>
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Local scan persisted to SQLite history</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </GlassCard>
+          </div>
+        </div>
+      )}
+
+      {scanTab === "FOLDER" && (
+        <GlassCard
+          title="Custom Folder Batch Scanner"
+          subtitle="Scans up to 60 regular files per run with SHA-256, byte entropy & YARA signatures"
+          headerActions={
+            <GlassButton
+              variant="primary"
+              size="sm"
+              loading={isScanningFolder}
+              onClick={handleFolderScan}
+              icon={<FolderSearch className="w-3.5 h-3.5" />}
+            >
+              Choose Folder &amp; Scan
+            </GlassButton>
+          }
+        >
+          {!folderScanResult ? (
+            <div className="py-10 text-center space-y-2">
+              <FolderSearch className="w-8 h-8 mx-auto opacity-40" style={{ color: "var(--cs-accent)" }} />
+              <div className="text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                Select a folder to scan recursively
+              </div>
+              <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                Skips node_modules, .git, symlinks, and protected CyberShield system directories automatically.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="text-xs font-mono" style={{ color: "var(--cs-text-secondary)" }}>
+                Root: {folderScanResult.rootPath} • {folderScanResult.scannedCount} scanned · {folderScanResult.flaggedCount} flagged
+              </div>
+              <DataTable<any>
+                rows={folderScanResult.results || []}
+                getRowKey={(r, idx) => `${r.path}-${idx}`}
+                searchable
+                searchPlaceholder="Filter scanned folder results..."
+                height={320}
+                columns={[
+                  {
+                    key: "name",
+                    header: "File",
+                    render: (r) => (
+                      <div className="max-w-[260px]">
+                        <div className="font-semibold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                          {r.name}
+                        </div>
+                        <div className="text-[10px] font-mono truncate" style={{ color: "var(--cs-text-muted)" }}>
+                          {r.sha256?.slice(0, 20)}... · {r.magicType}
+                        </div>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "entropy",
+                    header: "Entropy / Rules",
+                    render: (r) => (
+                      <span className="font-mono text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                        {Number(r.entropy || 0).toFixed(2)} · {r.yaraMatches?.length || 0} rule(s)
+                      </span>
+                    ),
+                  },
+                  {
+                    key: "status",
+                    header: "Verdict",
+                    align: "right",
+                    render: (r) => (
+                      <div className="flex items-center justify-end gap-2">
+                        <StatusPill
+                          tone={r.suspicious ? "critical" : "healthy"}
+                          label={r.suspicious ? "Flagged" : "Clean"}
+                        />
+                        {r.suspicious && (
+                          <GlassButton
+                            variant="danger"
+                            size="sm"
+                            onClick={() => quarantineTarget(r.path, "Flagged during Folder Scan")}
+                          >
+                            Quarantine
+                          </GlassButton>
+                        )}
+                      </div>
+                    ),
+                  },
+                ]}
+              />
+            </div>
+          )}
+        </GlassCard>
+      )}
+
+      {scanTab === "QUARANTINE" && (
+        <GlassCard
+          title="Isolated Quarantine Vault"
+          subtitle="XOR-neutralized binary storage inside CyberShield userData/quarantine"
+        >
+          <DataTable<any>
+            rows={quarantineList}
+            getRowKey={(r) => r.id}
+            searchable
+            searchPlaceholder="Search quarantined artifacts..."
+            height={300}
+            emptyTitle="Quarantine vault is empty"
+            emptyDescription="Flagged files quarantined from File Scanner or Folder Scan appear here for safe restoration or permanent deletion."
+            columns={[
+              {
+                key: "file",
+                header: "Quarantined Artifact",
+                render: (r) => (
+                  <div className="max-w-[260px]">
+                    <div className="font-semibold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                      {r.fileName}
+                    </div>
+                    <div className="text-[10px] font-mono truncate" style={{ color: "var(--cs-text-muted)" }}>
+                      {r.originalPath}
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                key: "reason",
+                header: "Reason",
+                render: (r) => <span className="text-xs">{r.reason}</span>,
+              },
+              {
+                key: "actions",
+                header: "Actions",
+                align: "right",
+                render: (r) => (
+                  <div className="flex items-center justify-end gap-2">
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleRestoreQuarantine(r.id)}
+                      icon={<RotateCcw className="w-3 h-3" />}
+                    >
+                      Restore
+                    </GlassButton>
+                    <GlassButton
+                      variant="danger"
+                      size="sm"
+                      onClick={() => handleDeleteQuarantine(r.id)}
+                      icon={<Trash2 className="w-3 h-3" />}
+                    >
+                      Delete
+                    </GlassButton>
+                  </div>
+                ),
+              },
+            ]}
+          />
+        </GlassCard>
+      )}
 
       {/* Persisted SQLite Scan History */}
       <GlassCard title="Recent File Scans" subtitle="Persisted SHA-256 & PE inspections in local SQLite">
@@ -482,6 +924,7 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
           searchable
           searchPlaceholder="Filter scanned files or SHA-256..."
           height={240}
+          expandable
           emptyTitle="No local files scanned yet"
           emptyDescription="Select an executable, installer, or document above to compute its SHA-256 and PE posture."
         />

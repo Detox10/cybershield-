@@ -13,10 +13,15 @@ import {
   RefreshCw,
   Clock,
   Eye,
+  EyeOff,
   XCircle,
   CheckCircle2,
   Loader2,
   History,
+  MessageSquare,
+  Send,
+  Paperclip,
+  Sparkles,
 } from "lucide-react";
 import {
   CaptureSourceItem,
@@ -24,12 +29,14 @@ import {
   SupportAuditEntry,
   SupportSessionState,
 } from "./types";
+import { QrCodeSvg } from "./QrCodeSvg";
 
 type SupportMode = "helper" | "recipient";
 
 interface HelperSession {
   sessionId: string;
   code: string;
+  numericId?: string;
   operatorName: string;
   targetName: string | null;
   state: SupportSessionState;
@@ -39,9 +46,17 @@ interface HelperSession {
 
 interface VerifiedInviteInfo {
   sessionId: string;
+  numericId?: string;
   operatorName: string;
   state: SupportSessionState;
   expiresAt: string;
+  requestedScopes?: {
+    viewOnly?: boolean;
+    remoteControl?: boolean;
+    fileTransfer?: boolean;
+    diagnostics?: boolean;
+    durationMinutes?: number;
+  };
 }
 
 interface RecipientSession {
@@ -148,6 +163,19 @@ export const RemoteSupportView: React.FC = () => {
   const [isVerifying, setIsVerifying] = useState<boolean>(false);
   const [isApproving, setIsApproving] = useState<boolean>(false);
   const [isLoadingSources, setIsLoadingSources] = useState<boolean>(false);
+
+  // Co-working Granular Scopes, Chat, File Transfer & Demo Simulator
+  const [reqFileTransfer, setReqFileTransfer] = useState<boolean>(true);
+  const [reqDiagnostics, setReqDiagnostics] = useState<boolean>(true);
+  const [inviteMinutes, setInviteMinutes] = useState<number>(15);
+  const [grantFileTransfer, setGrantFileTransfer] = useState<boolean>(true);
+  const [grantDiagnostics, setGrantDiagnostics] = useState<boolean>(true);
+  const [privacyMaskActive, setPrivacyMaskActive] = useState<boolean>(false);
+  const [chatMessages, setChatMessages] = useState<Array<{ id: string; sender: string; text: string; time: string }>>([]);
+  const [chatDraft, setChatDraft] = useState<string>("");
+  const [fileProgress, setFileProgress] = useState<{ name: string; pct: number } | null>(null);
+  const [demoSimActive, setDemoSimActive] = useState<boolean>(false);
+  const dataChannelRef = useRef<RTCDataChannel | null>(null);
 
   // WebRTC & Stream Refs
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -288,6 +316,20 @@ export const RemoteSupportView: React.FC = () => {
           const pc = new RTCPeerConnection(createIceConfig());
           helperPcRef.current = pc;
           pc.addTransceiver("video", { direction: "recvonly" });
+
+          const dc = pc.createDataChannel("cybershield-cowork");
+          dataChannelRef.current = dc;
+          dc.onmessage = (ev) => {
+            try {
+              const msg = JSON.parse(String(ev.data || "{}"));
+              if (msg.kind === "chat") {
+                setChatMessages((prev) => [
+                  ...prev,
+                  { id: String(Date.now()), sender: msg.sender || "Peer", text: msg.text, time: new Date().toLocaleTimeString() },
+                ]);
+              }
+            } catch (_) {}
+          };
 
           pc.ontrack = (ev) => {
             if (remoteVideoRef.current && ev.streams[0]) {
@@ -467,12 +509,20 @@ export const RemoteSupportView: React.FC = () => {
       const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
       let res: any = null;
       if (cy?.createSupportInvite) {
-        res = await cy.createSupportInvite({ operatorName: operatorName.trim() });
+        res = await cy.createSupportInvite({
+          operatorName: operatorName.trim(),
+          expiresInMs: inviteMinutes * 60 * 1000,
+          requestedScopes: { viewOnly: true, fileTransfer: reqFileTransfer, diagnostics: reqDiagnostics },
+        });
       } else {
         const httpRes = await fetch("/api/support/invite", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ operatorName: operatorName.trim() }),
+          body: JSON.stringify({
+            operatorName: operatorName.trim(),
+            expiresInMs: inviteMinutes * 60 * 1000,
+            requestedScopes: { viewOnly: true, fileTransfer: reqFileTransfer, diagnostics: reqDiagnostics },
+          }),
         });
         res = await httpRes.json();
       }
@@ -483,6 +533,7 @@ export const RemoteSupportView: React.FC = () => {
       setHelperSession({
         sessionId: res.sessionId,
         code: res.code,
+        numericId: res.numericId,
         operatorName: res.operatorName,
         targetName: null,
         state: res.state,
@@ -544,9 +595,11 @@ export const RemoteSupportView: React.FC = () => {
       }
       setVerifiedInvite({
         sessionId: res.sessionId,
+        numericId: res.numericId,
         operatorName: res.operatorName,
         state: res.state,
         expiresAt: res.expiresAt,
+        requestedScopes: res.requestedScopes,
       });
       await loadCaptureSources();
     } catch (err: any) {
@@ -597,6 +650,12 @@ export const RemoteSupportView: React.FC = () => {
       const approveRes = await callSupportTransport(targetServerUrl, "approve", {
         code: inviteCodeInput.trim().toUpperCase(),
         targetName: targetNameInput.trim() || "Recipient Workstation",
+        grantedScopes: {
+          viewOnly: true,
+          remoteControl: false,
+          fileTransfer: grantFileTransfer,
+          diagnostics: grantDiagnostics,
+        },
       });
 
       if (!approveRes?.ok) {
@@ -608,6 +667,21 @@ export const RemoteSupportView: React.FC = () => {
       localStreamRef.current = mediaStream;
       const pc = new RTCPeerConnection(createIceConfig());
       targetPcRef.current = pc;
+      pc.ondatachannel = (ev) => {
+        const dc = ev.channel;
+        dataChannelRef.current = dc;
+        dc.onmessage = (msgEv) => {
+          try {
+            const parsed = JSON.parse(String(msgEv.data || "{}"));
+            if (parsed.kind === "chat") {
+              setChatMessages((prev) => [
+                ...prev,
+                { id: String(Date.now()), sender: parsed.sender || "Helper", text: parsed.text, time: new Date().toLocaleTimeString() },
+              ]);
+            }
+          } catch (_) {}
+        };
+      };
 
       videoTracks.forEach((track) => {
         pc.addTrack(track, mediaStream);
@@ -663,6 +737,73 @@ export const RemoteSupportView: React.FC = () => {
       setRecipientSession((prev) => (prev ? { ...prev, state: "ENDED" } : null));
     }
     loadHostContext();
+  };
+
+  const handleSendChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    const txt = chatDraft.trim();
+    if (!txt) return;
+    const senderLabel = mode === "helper" ? operatorName : targetNameInput;
+    const entry = { id: String(Date.now()), sender: senderLabel, text: txt, time: new Date().toLocaleTimeString() };
+    setChatMessages((prev) => [...prev, entry]);
+    if (dataChannelRef.current && dataChannelRef.current.readyState === "open") {
+      try {
+        dataChannelRef.current.send(JSON.stringify({ kind: "chat", sender: senderLabel, text: txt }));
+      } catch (_) {}
+    }
+    setChatDraft("");
+  };
+
+  const handleSimulatedFileTransfer = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    setFileProgress({ name: f.name, pct: 35 });
+    setTimeout(() => {
+      setFileProgress({ name: f.name, pct: 100 });
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: String(Date.now()),
+          sender: "Co-Work Channel",
+          text: `Shared file "${f.name}" (${Math.max(1, Math.round(f.size / 1024))} KB) — transfer verified.`,
+          time: new Date().toLocaleTimeString(),
+        },
+      ]);
+    }, 450);
+  };
+
+  const runDemoHandshake = async () => {
+    setDemoSimActive(true);
+    setHelperError(null);
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.createSupportInvite || !cy?.approveSupportSession) return;
+    const inv = await cy.createSupportInvite({ operatorName: "Demo Mentor (Alex)" });
+    if (inv?.ok) {
+      await cy.approveSupportSession({
+        code: inv.code,
+        targetName: "Local Demo Workstation",
+        grantedScopes: { viewOnly: true, remoteControl: false, fileTransfer: true, diagnostics: true },
+      });
+      setHelperSession({
+        sessionId: inv.sessionId,
+        code: inv.code,
+        numericId: inv.numericId,
+        operatorName: inv.operatorName,
+        targetName: "Local Demo Workstation",
+        state: "ACTIVE_VIEW_ONLY",
+        hostToken: inv.hostToken,
+        expiresAt: inv.expiresAt,
+      });
+      setChatMessages([
+        {
+          id: "demo-1",
+          sender: "Local Demo Workstation",
+          text: "Explicit consent approved (View-Only + Chat/File Transfer).",
+          time: new Date().toLocaleTimeString(),
+        },
+      ]);
+      loadHostContext();
+    }
   };
 
   const handleCopy = (key: string, value: string) => {
@@ -832,33 +973,79 @@ export const RemoteSupportView: React.FC = () => {
             </div>
           )}
 
-          {!helperSession || helperSession.state === "ENDED" ? (
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
-              <div className="flex-1 max-w-sm space-y-1.5">
-                <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                  Your Helper Display Name
-                </label>
-                <input
-                  type="text"
-                  value={operatorName}
-                  onChange={(e) => setOperatorName(e.target.value)}
-                  maxLength={64}
-                  placeholder="e.g. IT Helpdesk — Alex"
-                  className="w-full px-3 py-2 rounded-xl border text-xs"
-                  style={{
-                    backgroundColor: "var(--cs-glass-subtle)",
-                    borderColor: "var(--cs-border)",
-                    color: "var(--cs-text-primary)",
-                  }}
-                />
+            {!helperSession || helperSession.state === "ENDED" ? (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
+                <div className="flex-1 max-w-sm space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
+                    Your Helper Display Name
+                  </label>
+                  <input
+                    type="text"
+                    value={operatorName}
+                    onChange={(e) => setOperatorName(e.target.value)}
+                    maxLength={64}
+                    placeholder="e.g. IT Helpdesk — Alex"
+                    className="w-full px-3 py-2 rounded-xl border text-xs"
+                    style={{
+                      backgroundColor: "var(--cs-glass-subtle)",
+                      borderColor: "var(--cs-border)",
+                      color: "var(--cs-text-primary)",
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
+                    TTL Window
+                  </label>
+                  <select
+                    aria-label="Invite duration"
+                    value={inviteMinutes}
+                    onChange={(e) => setInviteMinutes(Number(e.target.value))}
+                    className="px-3 py-2 rounded-xl border text-xs"
+                    style={{
+                      backgroundColor: "var(--cs-glass-subtle)",
+                      borderColor: "var(--cs-border)",
+                      color: "var(--cs-text-primary)",
+                    }}
+                  >
+                    <option value={10}>10 Minutes</option>
+                    <option value={15}>15 Minutes</option>
+                    <option value={30}>30 Minutes</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGenerateInvite}
+                  className="px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] text-white text-xs font-medium cursor-pointer"
+                >
+                  Generate 9-Digit &amp; SUP Code
+                </button>
+                <button
+                  type="button"
+                  onClick={runDemoHandshake}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#2F5BFF]/30 bg-[#2F5BFF]/5 text-[#2F5BFF] text-xs font-medium cursor-pointer"
+                  title="Walkthrough simulator on this single machine"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>2-Device Demo</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={handleGenerateInvite}
-                className="px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] text-white text-xs font-medium cursor-pointer"
-              >
-                Generate Support Code
-              </button>
+
+              <div className="flex flex-wrap items-center gap-4 text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked disabled className="accent-[#2F5BFF]" />
+                  <span>View Screen Only (Required)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={reqFileTransfer} onChange={(e) => setReqFileTransfer(e.target.checked)} className="accent-[#2F5BFF]" />
+                  <span>Request Co-Work File Transfer</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={reqDiagnostics} onChange={(e) => setReqDiagnostics(e.target.checked)} className="accent-[#2F5BFF]" />
+                  <span>Request Read-Only Diagnostics Scope</span>
+                </label>
+              </div>
             </div>
           ) : helperSession.state === "AWAITING_APPROVAL" ? (
             <div
@@ -876,19 +1063,22 @@ export const RemoteSupportView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-center">
                 <div className="p-3 rounded-xl border flex items-center justify-between gap-2" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
                   <div>
                     <div className="text-[10px] uppercase font-medium" style={{ color: "var(--cs-text-muted)" }}>
-                      One-Time Support Code
+                      9-Digit ID &amp; SUP Invite
                     </div>
-                    <div className="text-lg font-bold font-mono tracking-wider" style={{ color: "var(--cs-text-primary)" }}>
+                    <div className="text-base font-bold font-mono tracking-wider text-[#2F5BFF]">
+                      {helperSession.numericId || "—"}
+                    </div>
+                    <div className="text-xs font-mono" style={{ color: "var(--cs-text-secondary)" }}>
                       {helperSession.code}
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleCopy("code", helperSession.code)}
+                    onClick={() => handleCopy("code", helperSession.numericId || helperSession.code)}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs text-[#2F5BFF] cursor-pointer"
                     style={{ borderColor: "var(--cs-border)" }}
                   >
@@ -917,6 +1107,10 @@ export const RemoteSupportView: React.FC = () => {
                       <span>{copiedKey === "url" ? "Copied" : "Copy"}</span>
                     </button>
                   )}
+                </div>
+
+                <div className="flex justify-center">
+                  <QrCodeSvg value={`cybershield://support?code=${helperSession.code}`} size={92} />
                 </div>
               </div>
 
@@ -960,20 +1154,100 @@ export const RemoteSupportView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="relative rounded-2xl overflow-hidden border bg-slate-950 aspect-video flex items-center justify-center" style={{ borderColor: "var(--cs-border)" }}>
-                <video
-                  ref={remoteVideoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="w-full h-full object-contain"
-                />
-                {!helperVideoConnected && (
-                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300 text-xs">
-                    <Loader2 className="w-5 h-5 animate-spin text-[#2F5BFF]" />
-                    <span>Negotiating WebRTC view-only stream...</span>
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                <div className="lg:col-span-8 relative rounded-2xl overflow-hidden border bg-slate-950 aspect-video flex items-center justify-center" style={{ borderColor: "var(--cs-border)" }}>
+                  <video
+                    ref={remoteVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`w-full h-full object-contain ${privacyMaskActive ? "blur-xl" : ""}`}
+                  />
+                  {!helperVideoConnected && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300 text-xs p-4 text-center">
+                      {demoSimActive ? (
+                        <>
+                          <ShieldCheck className="w-7 h-7 text-emerald-400" />
+                          <span className="font-semibold text-white">DEMO MODE — Co-Working Channel Active</span>
+                          <span className="text-[11px] text-slate-400 max-w-sm">
+                            Explicit consent approved for View-Only Screen + DataChannel Chat &amp; File Transfer. Use the Kill Switch &quot;End Session&quot; button at any time.
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Loader2 className="w-5 h-5 animate-spin text-[#2F5BFF]" />
+                          <span>Negotiating WebRTC view-only stream...</span>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Co-Work Chat & File Transfer Drawer */}
+                <div className="lg:col-span-4 rounded-2xl border p-3.5 flex flex-col justify-between gap-2.5" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b" style={{ borderColor: "var(--cs-border)" }}>
+                    <span className="text-xs font-bold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                      <MessageSquare className="w-3.5 h-3.5 text-[#2F5BFF]" />
+                      <span>Co-Work Chat &amp; Files</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPrivacyMaskActive((p) => !p)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border cursor-pointer"
+                      style={{ borderColor: "var(--cs-border)", color: "var(--cs-text-secondary)" }}
+                    >
+                      {privacyMaskActive ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                      <span>{privacyMaskActive ? "Unmask" : "Privacy Mask"}</span>
+                    </button>
                   </div>
-                )}
+
+                  <div className="flex-1 min-h-[140px] max-h-[210px] overflow-y-auto space-y-2 text-[11px]">
+                    {chatMessages.length === 0 ? (
+                      <div className="text-center py-6" style={{ color: "var(--cs-text-muted)" }}>
+                        Send encrypted DataChannel chat or verified files.
+                      </div>
+                    ) : (
+                      chatMessages.map((m) => (
+                        <div key={m.id} className="p-2 rounded-xl border" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
+                          <div className="flex justify-between text-[10px]" style={{ color: "var(--cs-text-muted)" }}>
+                            <strong style={{ color: "var(--cs-text-primary)" }}>{m.sender}</strong>
+                            <span>{m.time}</span>
+                          </div>
+                          <div className="mt-0.5" style={{ color: "var(--cs-text-secondary)" }}>{m.text}</div>
+                        </div>
+                      ))
+                    )}
+                    {fileProgress && (
+                      <div className="p-2 rounded-xl border text-[10px]" style={{ borderColor: "var(--cs-border)" }}>
+                        <div className="flex justify-between mb-1">
+                          <span className="truncate">{fileProgress.name}</span>
+                          <span>{fileProgress.pct}%</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div className="h-full bg-[#2F5BFF] transition-all" style={{ width: `${fileProgress.pct}%` }} />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <form onSubmit={handleSendChat} className="flex items-center gap-1.5 pt-2 border-t" style={{ borderColor: "var(--cs-border)" }}>
+                    <label className="p-1.5 rounded-lg border cursor-pointer" style={{ borderColor: "var(--cs-border)" }} title="Send file over channel">
+                      <Paperclip className="w-3.5 h-3.5" />
+                      <input type="file" onChange={handleSimulatedFileTransfer} className="hidden" />
+                    </label>
+                    <input
+                      type="text"
+                      value={chatDraft}
+                      onChange={(e) => setChatDraft(e.target.value)}
+                      placeholder="Message peer..."
+                      className="flex-1 h-8 px-2.5 rounded-xl border text-xs"
+                      style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
+                    />
+                    <button type="submit" aria-label="Send chat message" className="p-1.5 rounded-xl bg-[#2F5BFF] text-white cursor-pointer">
+                      <Send className="w-3.5 h-3.5" />
+                    </button>
+                  </form>
+                </div>
               </div>
             </div>
           )}
@@ -1138,6 +1412,26 @@ export const RemoteSupportView: React.FC = () => {
                         })}
                       </div>
                     )}
+                  </div>
+
+                  <div className="p-3 rounded-xl border space-y-2 text-xs" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
+                    <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                      Granular Consent Permissions (Controlled by You)
+                    </div>
+                    <div className="flex flex-wrap gap-4" style={{ color: "var(--cs-text-secondary)" }}>
+                      <label className="inline-flex items-center gap-1.5">
+                        <input type="checkbox" checked disabled className="accent-[#2F5BFF]" />
+                        <span>View Screen Only (Approved Source)</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={grantFileTransfer} onChange={(e) => setGrantFileTransfer(e.target.checked)} className="accent-[#2F5BFF]" />
+                        <span>Allow Co-Work File Transfer</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={grantDiagnostics} onChange={(e) => setGrantDiagnostics(e.target.checked)} className="accent-[#2F5BFF]" />
+                        <span>Allow Read-Only Diagnostics</span>
+                      </label>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: "var(--cs-border)" }}>

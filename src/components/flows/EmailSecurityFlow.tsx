@@ -91,6 +91,7 @@ const authPillTone = (val?: string): StatusTone => {
 
 export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProps) {
   const policyActions = useTelemetryStore((s) => s.policyActions);
+  const recordPolicyAction = useTelemetryStore((s) => s.recordPolicyAction);
   const [activeTab, setActiveTab] = useState<"ANALYZER" | "QUEUE" | "MAILBOXES">("ANALYZER");
   const [isUploading, setIsUploading] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -507,31 +508,69 @@ export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProp
                       </p>
                     </div>
 
-                    {onOpenAlert && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <GlassButton
+                        variant="danger"
+                        size="sm"
+                        onClick={() => {
+                          const key = `email-${currentAnalysis.id || currentAnalysis.messageId}`;
+                          recordPolicyAction(
+                            key,
+                            "QUARANTINE_QUEUED",
+                            `Blocked sender domain (${currentAnalysis.sender || "unknown"})`
+                          );
+                          glassToast.success(
+                            "Sender Blocked (Policy Logged)",
+                            `Recorded block & quarantine policy for ${currentAnalysis.sender || "sender"}`
+                          );
+                        }}
+                      >
+                        Block Sender
+                      </GlassButton>
                       <GlassButton
                         variant="secondary"
                         size="sm"
-                        onClick={() =>
-                          onOpenAlert({
-                            id: `email-${currentAnalysis.id || currentAnalysis.messageId}`,
-                            kind: "email",
-                            title: currentAnalysis.subject || "(No Subject)",
-                            subtitle: currentAnalysis.sender,
-                            severity:
-                              currentAnalysis.riskLevel === "HIGH_RISK"
-                                ? "CRITICAL"
-                                : currentAnalysis.riskLevel === "SUSPICIOUS"
-                                ? "WARNING"
-                                : "HEALTHY",
-                            timestamp: currentAnalysis.date,
-                            source: "Email Threat Engine",
-                            evidence: currentAnalysis as unknown as Record<string, unknown>,
-                          })
-                        }
+                        onClick={() => {
+                          const key = `email-${currentAnalysis.id || currentAnalysis.messageId}`;
+                          recordPolicyAction(
+                            key,
+                            "ACKNOWLEDGED",
+                            `Flagged phishing attempt: ${currentAnalysis.subject || "Message"}`
+                          );
+                          glassToast.warning(
+                            "Phishing Reported (Policy Logged)",
+                            "Logged into local security audit policy store."
+                          );
+                        }}
                       >
-                        Policy Actions
+                        Report Phishing
                       </GlassButton>
-                    )}
+                      {onOpenAlert && (
+                        <GlassButton
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            onOpenAlert({
+                              id: `email-${currentAnalysis.id || currentAnalysis.messageId}`,
+                              kind: "email",
+                              title: currentAnalysis.subject || "(No Subject)",
+                              subtitle: currentAnalysis.sender,
+                              severity:
+                                currentAnalysis.riskLevel === "HIGH_RISK"
+                                  ? "CRITICAL"
+                                  : currentAnalysis.riskLevel === "SUSPICIOUS"
+                                  ? "WARNING"
+                                  : "HEALTHY",
+                              timestamp: currentAnalysis.date,
+                              source: "Email Threat Engine",
+                              evidence: currentAnalysis as unknown as Record<string, unknown>,
+                            })
+                          }
+                        >
+                          Policy Actions
+                        </GlassButton>
+                      )}
+                    </div>
                   </div>
 
                   {/* SPF / DKIM / DMARC Pills */}

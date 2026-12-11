@@ -13,6 +13,12 @@ import {
   Activity,
   Sparkles,
   CheckCircle2,
+  KeyRound,
+  Download,
+  Upload,
+  Shield,
+  Keyboard,
+  History,
 } from "lucide-react";
 import {
   ThemeManager,
@@ -25,6 +31,7 @@ import {
   MetricCard,
   SegmentedControl,
   StatusPill,
+  StructuredDataTree,
   glassToast,
 } from "@/components/glass";
 
@@ -42,6 +49,91 @@ export const SettingsFlow: React.FC = () => {
   const [memThreshold, setMemThreshold] = useState(95);
   const [maxConcurrentScans, setMaxConcurrentScans] = useState(2);
   const [liveGovernorStatus, setLiveGovernorStatus] = useState<any>(null);
+
+  // OS Keychain API Keys, Privacy & Audit State
+  const [apiKeysSummary, setApiKeysSummary] = useState<any>(null);
+  const [vtKeyInput, setVtKeyInput] = useState("");
+  const [geminiKeyInput, setGeminiKeyInput] = useState("");
+  const [openaiKeyInput, setOpenaiKeyInput] = useState("");
+  const [retentionDays, setRetentionDays] = useState(30);
+  const [privacyMasking, setPrivacyMasking] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [savingKeyProvider, setSavingKeyProvider] = useState<string | null>(null);
+
+  const loadKeychainAndAudit = async () => {
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.getApiKeysSummary) setApiKeysSummary(await cy.getApiKeysSummary());
+      if (cy?.getUserSettings) {
+        const s = await cy.getUserSettings();
+        if (s?.retentionDays) setRetentionDays(s.retentionDays);
+        if (typeof s?.privacyMasking === "boolean") setPrivacyMasking(s.privacyMasking);
+      }
+      if (cy?.getAuditLogs) {
+        const logs = await cy.getAuditLogs(25);
+        if (Array.isArray(logs)) setAuditLogs(logs);
+      }
+    } catch (_) {}
+  };
+
+  useEffect(() => {
+    loadKeychainAndAudit();
+  }, []);
+
+  const handleSaveApiKey = async (provider: "virustotal" | "gemini" | "openai", value: string) => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.saveApiKey) return;
+    setSavingKeyProvider(provider);
+    try {
+      const res = await cy.saveApiKey({ provider, apiKey: value });
+      if (res?.ok) {
+        glassToast.success(
+          value.trim() ? `${provider.toUpperCase()} Key Saved` : `${provider.toUpperCase()} Key Cleared`,
+          value.trim() ? `Encrypted via ${res.protection}` : "Removed from local keystore"
+        );
+        if (provider === "virustotal") setVtKeyInput("");
+        if (provider === "gemini") setGeminiKeyInput("");
+        if (provider === "openai") setOpenaiKeyInput("");
+        await loadKeychainAndAudit();
+      } else {
+        glassToast.error("Key Storage Error", res?.error || "Failed");
+      }
+    } finally {
+      setSavingKeyProvider(null);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    const backup = cy?.exportConfigBackup ? await cy.exportConfigBackup() : { exportedAt: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `cybershield-settings-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    glassToast.success("Config Backup Exported", "Saved settings backup JSON (keys remain safely masked).");
+  };
+
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const res = cy?.restoreConfigBackup ? await cy.restoreConfigBackup(parsed) : null;
+      if (res?.ok) {
+        glassToast.success("Settings Restored", "Applied configuration backup locally.");
+        await loadKeychainAndAudit();
+      } else {
+        glassToast.error("Restore Failed", res?.error || "Invalid backup format");
+      }
+    } catch (err: any) {
+      glassToast.error("Import Error", String(err));
+    }
+  };
 
   useEffect(() => {
     const currentTheme = ThemeManager.getTheme();
@@ -162,6 +254,16 @@ export const SettingsFlow: React.FC = () => {
           maxConcurrentScans,
         }),
       });
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.updateUserSettings) {
+        await cy.updateUserSettings({
+          retentionDays,
+          privacyMasking,
+          cpuAlertThreshold: cpuThreshold,
+          ramAlertThreshold: memThreshold,
+        });
+      }
+      await loadKeychainAndAudit();
     } catch (_) {}
 
     applyThemePatch({ mode: themeMode, reducedMotion, performanceMode });
@@ -382,6 +484,197 @@ export const SettingsFlow: React.FC = () => {
           </div>
         </GlassCard>
       </div>
+
+      {/* OS Keychain API Keys, Privacy & Retention */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <div className="xl:col-span-7">
+          <GlassCard
+            title="OS Keychain API Integrations"
+            subtitle={
+              apiKeysSummary?.keychainAvailable
+                ? "Encrypted via Electron OS safeStorage (DPAPI). Keys never return to UI in plaintext."
+                : "Encrypted locally with AES-256-GCM per-install key. Optional integrations only."
+            }
+          >
+            <div className="space-y-3 text-xs">
+              {[
+                {
+                  id: "virustotal" as const,
+                  label: "VirusTotal v3 Hash Lookup Key",
+                  val: vtKeyInput,
+                  setVal: setVtKeyInput,
+                  placeholder: "Paste VirusTotal API key (optional)",
+                },
+                {
+                  id: "gemini" as const,
+                  label: "Google Gemini AI Explainer Key",
+                  val: geminiKeyInput,
+                  setVal: setGeminiKeyInput,
+                  placeholder: "Paste Gemini API key (optional, offline fallback built-in)",
+                },
+                {
+                  id: "openai" as const,
+                  label: "OpenAI Alert Explainer Key",
+                  val: openaiKeyInput,
+                  setVal: setOpenaiKeyInput,
+                  placeholder: "Paste OpenAI API key (optional)",
+                },
+              ].map((item) => {
+                const info = apiKeysSummary?.keys?.[item.id];
+                return (
+                  <div key={item.id} className="p-3 rounded-2xl cs-glass-subtle space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                        <KeyRound className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
+                        <span>{item.label}</span>
+                      </span>
+                      <StatusPill
+                        tone={info?.configured ? "healthy" : "neutral"}
+                        label={info?.configured ? `Configured (${info.last4})` : "Not Set"}
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={item.val}
+                        onChange={(e) => item.setVal(e.target.value)}
+                        placeholder={item.placeholder}
+                        className="flex-1 h-8 px-3 rounded-xl border text-xs cs-glass"
+                        style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                      />
+                      <GlassButton
+                        variant="primary"
+                        size="sm"
+                        loading={savingKeyProvider === item.id}
+                        onClick={() => handleSaveApiKey(item.id, item.val)}
+                      >
+                        Save
+                      </GlassButton>
+                      {info?.configured && (
+                        <GlassButton
+                          variant="danger"
+                          size="sm"
+                          onClick={() => handleSaveApiKey(item.id, "")}
+                        >
+                          Clear
+                        </GlassButton>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </GlassCard>
+        </div>
+
+        <div className="xl:col-span-5 space-y-4">
+          <GlassCard title="Privacy, Retention &amp; Backup" subtitle="Local log retention &amp; portable config export">
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <div className="flex justify-between">
+                  <span style={{ color: "var(--cs-text-secondary)" }}>Local Telemetry Retention (Days)</span>
+                  <span className="font-mono font-bold">{retentionDays}d</span>
+                </div>
+                <input
+                  type="range"
+                  min={7}
+                  max={180}
+                  value={retentionDays}
+                  onChange={(e) => setRetentionDays(Number(e.target.value))}
+                  className="w-full accent-[#2F5BFF] cursor-pointer"
+                />
+              </label>
+
+              <div className="p-3 rounded-2xl cs-glass-subtle flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                    <Shield className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
+                    <span>Default Screen Privacy Masking</span>
+                  </div>
+                  <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                    Auto-enable sensitive blur overlay during Attended Support
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={privacyMasking}
+                  onChange={(e) => setPrivacyMasking(e.target.checked)}
+                  className="w-4 h-4 accent-[#2F5BFF] cursor-pointer"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleDownloadBackup}
+                  icon={<Download className="w-3.5 h-3.5" />}
+                >
+                  Backup Config JSON
+                </GlassButton>
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium cs-glass-elevated cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Restore Backup</span>
+                  <input type="file" accept=".json" onChange={handleImportBackup} className="hidden" />
+                </label>
+              </div>
+            </div>
+          </GlassCard>
+
+          <GlassCard title="Keyboard Shortcuts" subtitle="Quick navigation controls">
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              {[
+                { key: "Ctrl + K", desc: "Command Palette Search" },
+                { key: "Esc", desc: "Close Drawer / Modal" },
+                { key: "← / →", desc: "Switch Segmented Tabs" },
+                { key: "Drag", desc: "Reorder Widgets & Graph" },
+              ].map((sc) => (
+                <div key={sc.key} className="p-2.5 rounded-xl cs-glass-subtle flex items-center gap-2">
+                  <Keyboard className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--cs-accent)" }} />
+                  <div>
+                    <div className="font-mono font-bold">{sc.key}</div>
+                    <div style={{ color: "var(--cs-text-muted)" }}>{sc.desc}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </GlassCard>
+        </div>
+      </div>
+
+      {/* Settings & Security Audit Log */}
+      <GlassCard
+        title="Local Settings &amp; Remediation Audit Trail"
+        subtitle="Chronological log of saved keys, policy updates &amp; safe remediations (zero raw JSON)"
+      >
+        {auditLogs.length === 0 ? (
+          <div className="py-6 text-center text-xs" style={{ color: "var(--cs-text-muted)" }}>
+            <History className="w-5 h-5 mx-auto mb-1 opacity-50" />
+            No local settings or security key mutations logged yet.
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+            {auditLogs.slice(0, 12).map((entry) => (
+              <details key={entry.id} className="p-3 rounded-xl cs-glass-subtle text-xs">
+                <summary className="flex items-center justify-between gap-2 cursor-pointer list-none">
+                  <div className="flex items-center gap-2">
+                    <StatusPill tone="accent" label={entry.category} />
+                    <span className="font-mono font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                      {entry.action}
+                    </span>
+                  </div>
+                  <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                    {new Date(entry.timestamp).toLocaleString()}
+                  </span>
+                </summary>
+                <div className="mt-2 pt-2 border-t" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                  <StructuredDataTree data={entry.details} maxDepthExpanded={2} />
+                </div>
+              </details>
+            ))}
+          </div>
+        )}
+      </GlassCard>
 
       {/* Save / Reset Footer Bar */}
       <GlassCard padding="sm" className="flex flex-wrap items-center justify-between gap-3">

@@ -45,6 +45,7 @@ export const ComputePoolView: React.FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [poolDemoMode, setPoolDemoMode] = useState<boolean>(false);
 
   // Batch submission form
   const [workloadType, setWorkloadType] = useState<ComputeWorkloadType>("SHA256_BATCH_VERIFY");
@@ -315,7 +316,7 @@ export const ComputePoolView: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3 pt-1">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
               <div className="space-y-1">
                 <label className="block" style={{ color: "var(--cs-text-secondary)" }}>
                   Max Concurrent Workers
@@ -355,19 +356,80 @@ export const ComputePoolView: React.FC = () => {
                   <option value={15000}>15,000 ms (15s max)</option>
                 </select>
               </div>
+
+              <div className="space-y-1">
+                <label className="block" style={{ color: "var(--cs-text-secondary)" }}>
+                  Memory Cap (MB)
+                </label>
+                <select
+                  value={policy?.maxRamMb ?? 512}
+                  onChange={(e) => updatePolicy({ maxRamMb: Number(e.target.value) })}
+                  className="w-full px-2.5 py-1.5 rounded-xl border text-xs"
+                  style={{
+                    backgroundColor: "var(--cs-glass-subtle)",
+                    borderColor: "var(--cs-border)",
+                    color: "var(--cs-text-primary)",
+                  }}
+                >
+                  <option value={256}>256 MB</option>
+                  <option value={512}>512 MB</option>
+                  <option value={1024}>1,024 MB</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block" style={{ color: "var(--cs-text-secondary)" }}>
+                  Pool Visibility
+                </label>
+                <select
+                  value={policy?.poolScope ?? "PRIVATE"}
+                  onChange={(e) => updatePolicy({ poolScope: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-xl border text-xs"
+                  style={{
+                    backgroundColor: "var(--cs-glass-subtle)",
+                    borderColor: "var(--cs-border)",
+                    color: "var(--cs-text-primary)",
+                  }}
+                >
+                  <option value="PRIVATE">Private (This PC)</option>
+                  <option value="TEAM">Trusted LAN Team</option>
+                  <option value="PUBLIC">Opt-In Verified Pool</option>
+                </select>
+              </div>
             </div>
 
-            <label className="flex items-center justify-between pt-2 border-t cursor-pointer" style={{ borderColor: "var(--cs-border)" }}>
-              <span style={{ color: "var(--cs-text-secondary)" }}>
-                AC Power Only Policy (Recommended on laptops)
-              </span>
-              <input
-                type="checkbox"
-                checked={Boolean(policy?.acPowerOnly)}
-                onChange={(e) => updatePolicy({ acPowerOnly: e.target.checked })}
-                className="accent-[#2F5BFF] w-4 h-4 cursor-pointer"
-              />
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: "var(--cs-border)" }}>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(policy?.acPowerOnly)}
+                  onChange={(e) => updatePolicy({ acPowerOnly: e.target.checked })}
+                  className="accent-[#2F5BFF] w-4 h-4 cursor-pointer"
+                />
+                <span style={{ color: "var(--cs-text-secondary)" }}>AC Power Only</span>
+              </label>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(policy?.idleOnly)}
+                  onChange={(e) => updatePolicy({ idleOnly: e.target.checked })}
+                  className="accent-[#2F5BFF] w-4 h-4 cursor-pointer"
+                />
+                <span style={{ color: "var(--cs-text-secondary)" }}>Idle Host Priority</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => setPoolDemoMode((d) => !d)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                  poolDemoMode ? "bg-[#2F5BFF]/10 border-[#2F5BFF] text-[#2F5BFF]" : ""
+                }`}
+                style={!poolDemoMode ? { borderColor: "var(--cs-border)", color: "var(--cs-text-secondary)" } : undefined}
+              >
+                {poolDemoMode ? "2-Device Pool Demo: ON" : "2-Device Pool Demo: OFF"}
+              </button>
+            </div>
           </div>
         </section>
 
@@ -482,15 +544,89 @@ export const ComputePoolView: React.FC = () => {
           <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
             Only allowlisted deterministic workloads run inside isolated <code className="font-mono">worker_threads</code>.
           </span>
-          <button
-            type="button"
-            onClick={handleSubmitJob}
-            disabled={isSubmitting}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>{isSubmitting ? "Submitting..." : "Run Bounded Batch Job"}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                setActionError(null);
+                const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                const res = cy?.submitComputeJob
+                  ? await cy.submitComputeJob({ workloadType: "HASH_CRACK", items: [{ id: "1", data: "test" }] })
+                  : null;
+                if (res && !res.ok) setActionError(res.error);
+              }}
+              className="px-3 py-2 rounded-xl border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-medium cursor-pointer"
+            >
+              Test Hash-Crack Block
+            </button>
+            <button
+              type="button"
+              onClick={handleSubmitJob}
+              disabled={isSubmitting}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{isSubmitting ? "Submitting..." : "Run Bounded Batch Job"}</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Credits Ledger & Contributor Pool Summary */}
+      <section className="cs2-card rounded-2xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+              Credits Ledger &amp; Pool Contributors ({poolState?.policy?.poolScope || "PRIVATE"})
+            </h3>
+            <p className="text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+              Verified batch completion credits earned deterministically from digest-checked tasks.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-bold tabular-nums">
+              Balance: {poolState?.creditsTotal ?? 0} Credits
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          <div className="p-3 rounded-xl border flex items-center justify-between" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+            <div>
+              <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                This Workstation (Owner Node)
+              </div>
+              <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                {capabilities?.logicalCores ?? 1} CPU threads · Cap {policy?.maxCpuPercent ?? 50}%
+              </div>
+            </div>
+            <span className="font-mono font-bold text-[#2F5BFF]">
+              {poolState?.creditsTotal ?? 0} CR
+            </span>
+          </div>
+
+          {poolDemoMode ? (
+            <div className="p-3 rounded-xl border border-[#2F5BFF]/30 bg-[#2F5BFF]/5 flex items-center justify-between">
+              <div>
+                <div className="font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                  <span>LAB-PEER-02 (Simulated Peer)</span>
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-[#2F5BFF] text-white">DEMO MODE</span>
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                  TEAM Pool · Max 40% CPU · AC Only · SHA256_BATCH_VERIFY
+                </div>
+              </div>
+              <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                128 CR
+              </span>
+            </div>
+          ) : (
+            <div className="p-3 rounded-xl border flex items-center justify-between" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+              <span style={{ color: "var(--cs-text-muted)" }}>
+                Private mode active. Toggle &quot;2-Device Pool Demo&quot; above to preview peer contribution.
+              </span>
+            </div>
+          )}
         </div>
       </section>
 

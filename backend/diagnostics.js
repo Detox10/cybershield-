@@ -1,6 +1,10 @@
-const { exec } = require('child_process');
+const { exec, execFile } = require('child_process');
 const { promisify } = require('util');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 let lastDiagnosticsResult = null;
 
@@ -167,4 +171,147 @@ async function runDiagnostics() {
   return result;
 }
 
-module.exports = { runDiagnostics, getLastDiagnostics };
+async function runPsJson(psScript, timeoutMs = 4500) {
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', psScript],
+    { timeout: timeoutMs }
+  );
+  const trimmed = String(stdout || '').trim();
+  if (!trimmed) return [];
+  const parsed = JSON.parse(trimmed);
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+
+async function getExtendedInventory() {
+  const baseOs = {
+    hostname: os.hostname(),
+    platform: os.platform(),
+    arch: os.arch(),
+    release: os.release(),
+    uptimeSeconds: Math.floor(os.uptime()),
+    cpuModel: os.cpus()[0]?.model || 'Unknown CPU',
+    logicalCores: os.cpus().length,
+    totalMemGb: Number((os.totalmem() / (1024 ** 3)).toFixed(2)),
+    freeMemGb: Number((os.freemem() / (1024 ** 3)).toFixed(2)),
+  };
+
+  if (process.platform !== 'win32') {
+    return {
+      collectedAt: new Date().toISOString(),
+      system: baseOs,
+      disks: [],
+      startupItems: [],
+      installedSoftware: [],
+      services: [],
+      battery: null,
+    };
+  }
+
+  const [disksRes, startupRes, softwareRes, servicesRes, batteryRes] = await Promise.allSettled([
+    runPsJson('Get-PhysicalDisk | Select-Object FriendlyName,MediaType,HealthStatus,OperationalStatus,Size | ConvertTo-Json -Compress', 4500),
+    runPsJson('Get-CimInstance Win32_StartupCommand | Select-Object -First 30 Name,Command,Location | ConvertTo-Json -Compress', 4500),
+    runPsJson("Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName } | Select-Object -First 35 DisplayName,DisplayVersion,Publisher | ConvertTo-Json -Compress", 5500),
+    runPsJson('Get-Service | Where-Object { $_.Status -eq "Running" } | Select-Object -First 35 Name,DisplayName,StartType,Status | ConvertTo-Json -Compress', 4000),
+    runPsJson('Get-CimInstance Win32_Battery | Select-Object -First 1 Name,EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress', 3000),
+  ]);
+
+  const disks =
+    disksRes.status === 'fulfilled'
+      ? disksRes.value.map((d) => ({
+          name: d.FriendlyName || 'Disk',
+          mediaType: d.MediaType || 'Unknown',
+          healthStatus: d.HealthStatus || 'Unknown',
+          operationalStatus: d.OperationalStatus || 'Unknown',
+          sizeGb: d.Size ? Number((Number(d.Size) / (1024 ** 3)).toFixed(1)) : 0,
+        }))
+      : [];
+
+  const startupItems =
+    startupRes.status === 'fulfilled'
+      ? startupRes.value.map((s) => ({
+          name: s.Name || 'Startup Item',
+          command: s.Command || '',
+          location: s.Location || 'Registry',
+        }))
+      : [];
+
+  const installedSoftware =
+    softwareRes.status === 'fulfilled'
+      ? softwareRes.value.map((p) => ({
+          name: p.DisplayName || 'Package',
+          version: p.DisplayVersion || '—',
+          publisher: p.Publisher || 'Unknown',
+        }))
+      : [];
+
+  const services =
+    servicesRes.status === 'fulfilled'
+      ? servicesRes.value.map((sv) => ({
+          name: sv.Name || 'Service',
+          displayName: sv.DisplayName || sv.Name,
+          startType: String(sv.StartType ?? ''),
+          status: String(sv.Status ?? 'Running'),
+        }))
+      : [];
+
+  const battery =
+    batteryRes.status === 'fulfilled' && batteryRes.value[0]
+      ? {
+          name: batteryRes.value[0].Name || 'System Battery',
+          chargePercent: Number(batteryRes.value[0].EstimatedChargeRemaining ?? 0),
+          statusCode: batteryRes.value[0].BatteryStatus ?? null,
+        }
+      : null;
+
+  return {
+    collectedAt: new Date().toISOString(),
+    system: baseOs,
+    disks,
+    startupItems,
+    installedSoftware,
+    services,
+    battery,
+  };
+}
+
+async function executeSafeRemediation(actionId) {
+  const action = String(actionId || '').trim().toUpperCase();
+  if (action === 'FLUSH_DNS_CACHE') {
+    if (process.platform === 'win32') {
+      const { stdout } = await execFileAsync('ipconfig', ['/flushdns'], { timeout: 4000 });
+      return { ok: true, action, message: stdout.trim() || 'DNS resolver cache flushed.' };
+    }
+    return { ok: true, action, message: 'DNS flush simulated (non-Windows host).' };
+  }
+
+  if (action === 'CLEAR_TEMP_CACHE') {
+    const tmp = os.tmpdir();
+    let removed = 0;
+    try {
+      const entries = fs.readdirSync(tmp);
+      for (const name of entries) {
+        if (name.startsWith('cybershield-') && !name.includes('lock')) {
+          const full = path.join(tmp, name);
+          try {
+            fs.rmSync(full, { recursive: true, force: true });
+            removed += 1;
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    return { ok: true, action, message: `Cleaned ${removed} temporary CyberShield cache item(s).` };
+  }
+
+  if (action === 'OPEN_WINDOWS_SECURITY') {
+    if (process.platform === 'win32') {
+      execFile('explorer.exe', ['windowsdefender://threatsettings'], () => {});
+      return { ok: true, action, message: 'Opened Windows Security settings window for confirmation.' };
+    }
+    return { ok: false, action, error: 'Windows Security UI is available on Windows hosts only.' };
+  }
+
+  return { ok: false, action, error: `Unsupported remediation action '${action}'.` };
+}
+
+module.exports = { runDiagnostics, getLastDiagnostics, getExtendedInventory, executeSafeRemediation };

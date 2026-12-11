@@ -27,6 +27,7 @@ interface TelemetryAreaChartProps {
 
 const WINDOW_MS: Record<TimeWindowId, number> = {
   live: 5 * 60 * 1000,
+  "1m": 60 * 1000,
   "5m": 5 * 60 * 1000,
   "15m": 15 * 60 * 1000,
   "1h": 60 * 60 * 1000,

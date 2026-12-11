@@ -9,6 +9,7 @@ interface HealthHeroBarProps {
   diagnostics: DiagnosticsResult | null;
   isRunningDiagnostics: boolean;
   onRunDiagnostics: () => void;
+  onInspectScore?: () => void;
   governor: GovernorStatus | null;
   hostname: string | null;
   osBuild: string | null;
@@ -21,6 +22,7 @@ export const HealthHeroBar: React.FC<HealthHeroBarProps> = ({
   diagnostics,
   isRunningDiagnostics,
   onRunDiagnostics,
+  onInspectScore,
   governor,
   hostname,
   osBuild,
@@ -47,7 +49,15 @@ export const HealthHeroBar: React.FC<HealthHeroBarProps> = ({
     >
       {/* Left: ScoreRing + Host Identity + Defender / Firewall / Secure Boot pills */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
-        <ScoreRing score={diagnostics?.score ?? null} size={80} strokeWidth={7} label="SCORE" />
+        <button
+          type="button"
+          onClick={onInspectScore}
+          title="Click to view Security Score breakdown and remediation actions"
+          aria-label="View Security Score breakdown"
+          className="rounded-2xl p-1 transition-transform hover:scale-105 cursor-pointer shrink-0 focus-visible:outline-none"
+        >
+          <ScoreRing score={diagnostics?.score ?? null} size={80} strokeWidth={7} label="SCORE" />
+        </button>
 
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2">

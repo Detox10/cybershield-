@@ -8,6 +8,7 @@ export type Cs2Tab =
   | "devices"
   | "support"
   | "compute"
+  | "security-tools"
   | "system-map"
   | "settings";
 
@@ -261,6 +262,10 @@ export interface ComputePolicy {
   maxCpuPercent: number;
   maxConcurrentJobs: number;
   acPowerOnly: boolean;
+  idleOnly?: boolean;
+  maxRamMb?: number;
+  bandwidthCapMbps?: number;
+  poolScope?: "PRIVATE" | "TEAM" | "PUBLIC";
   maxJobTimeoutMs: number;
 }
 
@@ -300,6 +305,16 @@ export interface ComputePoolStatePayload {
   capabilities: ComputeCapabilities;
   workers: Array<{ jobId: string; threadId: number | null; status: string }>;
   jobs: ComputeJobRecord[];
+  creditsTotal?: number;
+  creditsLedger?: Array<{
+    id: string;
+    jobId: string;
+    owner: string;
+    workloadType: string;
+    creditsEarned: number;
+    poolScope: string;
+    timestamp: string;
+  }>;
   stats: {
     total: number;
     activeWorkers: number;

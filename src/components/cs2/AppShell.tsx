@@ -18,6 +18,10 @@ import {
   Filter,
   ShieldCheck,
   RefreshCw,
+  Wrench,
+  Save,
+  FolderOpen,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   AlertDrawer,
@@ -26,6 +30,8 @@ import {
   CommandPaletteEntry,
   GlassButton,
   IconRail,
+  NotificationCenter,
+  NotificationItem,
   PillFilter,
   PolicyActionStatus,
   RailNavItem,
@@ -43,6 +49,8 @@ import { DevicesView } from "./DevicesView";
 import { RemoteSupportView } from "./RemoteSupportView";
 import { ComputePoolView } from "./ComputePoolView";
 import { SystemIntelligenceMap } from "./SystemIntelligenceMap";
+import { SecurityToolsView } from "./SecurityToolsView";
+import { OnboardingWizard } from "./OnboardingWizard";
 import { Cs2Tab } from "./types";
 import { ScanFlow } from "@/components/flows/ScanFlow";
 import EmailSecurityFlow from "@/components/flows/EmailSecurityFlow";
@@ -61,6 +69,7 @@ const NAV_ITEMS: Array<RailNavItem<Cs2Tab>> = [
   { id: "devices", label: "My Devices", icon: Laptop },
   { id: "support", label: "Remote Support", icon: Headset },
   { id: "compute", label: "Compute Pool", icon: Cpu },
+  { id: "security-tools", label: "Security Toolkit", icon: Wrench },
   { id: "system-map", label: "System Map", icon: Network },
   { id: "settings", label: "Settings", icon: Settings },
 ];
@@ -75,9 +84,22 @@ const TAB_META: Record<Cs2Tab, { title: string; ctaLabel: string }> = {
   devices: { title: "My Devices", ctaLabel: "Refresh Fleet" },
   support: { title: "Attended Support", ctaLabel: "Refresh Audit" },
   compute: { title: "Bounded Compute Pool", ctaLabel: "Refresh Pool" },
+  "security-tools": { title: "Defense Toolkit", ctaLabel: "Run Audit" },
   "system-map": { title: "System Intelligence Map", ctaLabel: "Refresh Health" },
   settings: { title: "System Preferences", ctaLabel: "Refresh Governor" },
 };
+
+interface SavedViewPreset {
+  id: string;
+  name: string;
+  tab: Cs2Tab;
+  selectedWindow: TimeWindowId;
+  severityFilters: string[];
+  savedAt: string;
+}
+
+const PRESETS_KEY = "cybershield_view_presets_v1";
+const ONBOARDING_KEY = "cybershield_onboarding_done_v1";
 
 export const AppShell: React.FC = () => {
   const [activeTab, setActiveTab] = useState<Cs2Tab>("overview");
@@ -87,6 +109,12 @@ export const AppShell: React.FC = () => {
   const [activeAlert, setActiveAlert] = useState<AlertDrawerItem | null>(null);
   const [severityFilters, setSeverityFilters] = useState<string[]>([]);
   const [isCtaRunning, setIsCtaRunning] = useState(false);
+  const [editMode, setEditMode] = useState(false);
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [presets, setPresets] = useState<SavedViewPreset[]>([]);
+  const [ackNotifications, setAckNotifications] = useState<Record<string, boolean>>({});
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [aiExplainTarget, setAiExplainTarget] = useState<{ title: string; summary: string } | null>(null);
 
   const {
     telemetryStatus,
@@ -107,6 +135,16 @@ export const AppShell: React.FC = () => {
   } = useTelemetryStore();
 
   useEffect(() => {
+    try {
+      const raw = localStorage.getItem(PRESETS_KEY);
+      if (raw) setPresets(JSON.parse(raw));
+      if (!localStorage.getItem(ONBOARDING_KEY)) {
+        setOnboardingOpen(true);
+      }
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
     const syncThemeState = () => {
       const cfg = ThemeManager.getTheme();
       ThemeManager.applyTheme(cfg);
@@ -121,7 +159,6 @@ export const AppShell: React.FC = () => {
     return () => window.removeEventListener("cybershield_theme_changed", syncThemeState);
   }, []);
 
-  // Global telemetry polling (5s cadence) & Ctrl/Cmd+K shortcut
   useEffect(() => {
     fetchSystemStats();
     fetchData();
@@ -149,6 +186,31 @@ export const AppShell: React.FC = () => {
     ThemeManager.applyTheme({ ...current, mode: nextMode });
     setIsDark(nextMode === "dark");
   }, [isDark]);
+
+  const handleSavePreset = () => {
+    const next: SavedViewPreset = {
+      id: `preset-${Date.now()}`,
+      name: `${TAB_META[activeTab].title} (${selectedWindow})`,
+      tab: activeTab,
+      selectedWindow,
+      severityFilters,
+      savedAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+    const updated = [next, ...presets].slice(0, 8);
+    setPresets(updated);
+    try {
+      localStorage.setItem(PRESETS_KEY, JSON.stringify(updated));
+    } catch (_) {}
+    glassToast.success("View Preset Saved", next.name);
+  };
+
+  const handleLoadPreset = (p: SavedViewPreset) => {
+    setActiveTab(p.tab);
+    setSelectedWindow(p.selectedWindow);
+    setSeverityFilters(p.severityFilters);
+    setPresetMenuOpen(false);
+    glassToast.info("Loaded View Preset", p.name);
+  };
 
   const handlePolicyAction = useCallback(
     (item: AlertDrawerItem, status: PolicyActionStatus, actionLabel: string) => {
@@ -199,7 +261,57 @@ export const AppShell: React.FC = () => {
     }
   };
 
-  // Timeline severity markers from real DB items
+  const notifications = useMemo<NotificationItem[]>(() => {
+    const out: NotificationItem[] = [];
+    incidents.slice(0, 6).forEach((inc) => {
+      const sev = String(inc.severity || "LOW").toUpperCase();
+      const severity: NotificationItem["severity"] =
+        sev === "CRITICAL" || sev === "HIGH" ? "CRITICAL" : "WARNING";
+      out.push({
+        id: `n-inc-${inc.id}`,
+        title: inc.threatName || (inc as any).title || "Incident",
+        subtitle: inc.vector || "Endpoint Defense",
+        severity,
+        kind: "incident",
+        timestamp: inc.timestamp || "Session",
+        drawerPayload: {
+          id: `inc-${inc.id}`,
+          kind: "incident",
+          title: inc.threatName || "Incident",
+          subtitle: inc.vector,
+          severity,
+          timestamp: inc.timestamp,
+          evidence: inc as unknown as Record<string, unknown>,
+        },
+      });
+    });
+    emails
+      .filter((e: any) => e.riskLevel === "HIGH_RISK" || e.riskLevel === "SUSPICIOUS")
+      .slice(0, 6)
+      .forEach((em: any) => {
+        const severity: NotificationItem["severity"] =
+          em.riskLevel === "HIGH_RISK" ? "CRITICAL" : "WARNING";
+        out.push({
+          id: `n-em-${em.id}`,
+          title: em.subject || "(Suspicious Email)",
+          subtitle: em.sender || "Email Engine",
+          severity,
+          kind: "email",
+          timestamp: em.date || "Recent",
+          drawerPayload: {
+            id: `email-${em.id}`,
+            kind: "email",
+            title: em.subject || "(Suspicious Email)",
+            subtitle: em.sender,
+            severity,
+            timestamp: em.date,
+            evidence: em,
+          },
+        });
+      });
+    return out;
+  }, [incidents, emails]);
+
   const timelineMarkers = useMemo<TimelineSeverityMarker[]>(() => {
     const out: TimelineSeverityMarker[] = [];
     scans.slice(0, 10).forEach((s: any) => {
@@ -256,18 +368,18 @@ export const AppShell: React.FC = () => {
         },
       },
       {
+        id: "act-onboard",
+        category: "Action",
+        label: "Open First-Run Onboarding Wizard",
+        detail: "Re-run initial posture setup walkthrough",
+        onSelect: () => setOnboardingOpen(true),
+      },
+      {
         id: "act-theme",
         category: "Action",
         label: isDark ? "Switch to Light Glass Theme" : "Switch to Dark Glass Theme",
         detail: "Apply consistent glassmorphism palette across all views",
         onSelect: handleToggleTheme,
-      },
-      {
-        id: "act-window-5m",
-        category: "Action",
-        label: "Switch Timeline Window to 5m",
-        detail: "Filter charts & activity to 5-minute buffer",
-        onSelect: () => setSelectedWindow("5m"),
       },
       ...fleet.slice(0, 8).map((d: any) => ({
         id: `dev-${d.id || d.hostname}`,
@@ -317,7 +429,7 @@ export const AppShell: React.FC = () => {
       })),
     ];
     return entries;
-  }, [isDark, handleToggleTheme, setSelectedWindow, fleet, scans, emails, openAlertWithPolicy]);
+  }, [isDark, handleToggleTheme, fleet, scans, emails, openAlertWithPolicy]);
 
   const meta = TAB_META[activeTab];
 
@@ -353,43 +465,159 @@ export const AppShell: React.FC = () => {
         onExpandedChange={setRailExpanded}
       />
 
-      {/* Workspace Column (88px collapsed / 238px expanded left clearance) */}
+      {/* Workspace Column */}
       <div
         className="relative z-10 h-screen flex flex-col transition-[margin-left] duration-200 overflow-hidden"
         style={{ marginLeft: railExpanded ? 238 : 88 }}
       >
         <div className="flex-1 overflow-y-auto px-6 py-4">
-          <div className="max-w-[1920px] mx-auto w-full space-y-5">
-            {/* Top Frosted Glass Toolbar */}
-            <header className="sticky top-0 z-30 cs-glass rounded-[20px] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-              {/* Left: Title + Host Badge */}
-              <div className="flex items-center gap-3 min-w-0">
-                <h1
-                  className="text-sm font-bold tracking-tight truncate"
-                  style={{ color: "var(--cs-text-primary)" }}
-                >
-                  {meta.title}
-                </h1>
-                <StatusPill
-                  tone={telemetryStatus === "LIVE" ? "healthy" : "neutral"}
-                  label={hostname || (telemetryStatus === "LIVE" ? "Host Live" : "Standby")}
-                  pulse={telemetryStatus === "LIVE"}
-                />
-                <PillFilter
-                  label="Severity"
-                  icon={<Filter className="w-3 h-3" />}
-                  options={[
-                    { id: "CRITICAL", label: "Critical / High Risk" },
-                    { id: "WARNING", label: "Warning / Suspicious" },
-                    { id: "HEALTHY", label: "Healthy / Clean" },
-                  ]}
-                  selected={severityFilters}
-                  onChange={setSeverityFilters}
-                />
+          <div className="max-w-[1920px] mx-auto w-full space-y-4">
+            {/* Reference-Style Top Frosted Toolbar */}
+            <header className="sticky top-0 z-30 cs-glass rounded-[20px] px-4 py-2.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {/* Left: Title + Host Badge + Severity Filter */}
+                <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+                  <h1
+                    className="text-sm font-bold tracking-tight truncate"
+                    style={{ color: "var(--cs-text-primary)" }}
+                  >
+                    {meta.title}
+                  </h1>
+                  <StatusPill
+                    tone={telemetryStatus === "LIVE" ? "healthy" : "neutral"}
+                    label={hostname || (telemetryStatus === "LIVE" ? "Host Live" : "Standby")}
+                    pulse={telemetryStatus === "LIVE"}
+                  />
+                  <PillFilter
+                    label="Severity"
+                    icon={<Filter className="w-3 h-3" />}
+                    options={[
+                      { id: "CRITICAL", label: "Critical / High Risk" },
+                      { id: "WARNING", label: "Warning / Suspicious" },
+                      { id: "HEALTHY", label: "Healthy / Clean" },
+                    ]}
+                    selected={severityFilters}
+                    onChange={setSeverityFilters}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setEditMode((e) => !e)}
+                    aria-pressed={editMode}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-xs font-medium cs-glass-subtle cursor-pointer"
+                    style={{
+                      color: editMode ? "var(--cs-accent)" : "var(--cs-text-secondary)",
+                      borderColor: editMode ? "var(--cs-accent)" : "var(--cs-border)",
+                    }}
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>Edit {editMode ? "ON" : "OFF"}</span>
+                  </button>
+                </div>
+
+                {/* Right: Search, Notifications, Load/Save Presets & Black Pill CTA */}
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPaletteOpen(true)}
+                    aria-label="Open command search (Ctrl+K)"
+                    className="inline-flex items-center gap-2 h-8 px-3 rounded-full text-xs font-medium cs-glass-subtle hover:brightness-95 transition-all cursor-pointer"
+                    style={{ color: "var(--cs-text-secondary)" }}
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Quick search</span>
+                    <kbd
+                      className="px-1.5 py-0.5 rounded text-[10px] font-mono"
+                      style={{ backgroundColor: "var(--cs-bg-chip)", color: "var(--cs-text-muted)" }}
+                    >
+                      Ctrl+K
+                    </kbd>
+                  </button>
+
+                  <NotificationCenter
+                    notifications={notifications}
+                    acknowledgedIds={ackNotifications}
+                    onAcknowledgeAll={() => {
+                      const next: Record<string, boolean> = {};
+                      notifications.forEach((n) => {
+                        next[n.id] = true;
+                      });
+                      setAckNotifications(next);
+                    }}
+                    onOpenNotification={(n) => {
+                      setAckNotifications((p) => ({ ...p, [n.id]: true }));
+                      openAlertWithPolicy(n.drawerPayload);
+                    }}
+                  />
+
+                  {/* Load Preset Popover */}
+                  <div className="relative">
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setPresetMenuOpen((o) => !o)}
+                      icon={<FolderOpen className="w-3.5 h-3.5" />}
+                    >
+                      Load
+                    </GlassButton>
+                    {presetMenuOpen && (
+                      <div className="absolute right-0 mt-2 w-64 rounded-2xl p-2 z-50 cs-glass-elevated space-y-1">
+                        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--cs-text-muted)" }}>
+                          Saved View Presets ({presets.length})
+                        </div>
+                        {presets.length === 0 ? (
+                          <div className="px-2 py-3 text-xs text-center" style={{ color: "var(--cs-text-muted)" }}>
+                            Click Save to bookmark current view &amp; filters.
+                          </div>
+                        ) : (
+                          presets.map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => handleLoadPreset(p)}
+                              className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer flex items-center justify-between gap-2"
+                            >
+                              <span className="truncate font-medium" style={{ color: "var(--cs-text-primary)" }}>
+                                {p.name}
+                              </span>
+                              <span className="text-[10px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
+                                {p.savedAt}
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <GlassButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleSavePreset}
+                    icon={<Save className="w-3.5 h-3.5" />}
+                  >
+                    Save
+                  </GlassButton>
+
+                  <GlassButton
+                    variant="primary"
+                    size="sm"
+                    loading={isCtaRunning}
+                    onClick={handleToolbarCta}
+                    icon={
+                      activeTab === "overview" || activeTab === "diagnostics" ? (
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )
+                    }
+                  >
+                    {meta.ctaLabel}
+                  </GlassButton>
+                </div>
               </div>
 
-              {/* Center: Segmented Interval + Timeline Scrubber */}
-              <div className="flex flex-wrap items-center gap-2.5">
+              {/* Row 2: Segmented Interval + Timeline Scrubber Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1.5 border-t" style={{ borderColor: "var(--cs-border-subtle)" }}>
                 <SegmentedControl<TimeWindowId>
                   ariaLabel="Telemetry time window"
                   value={selectedWindow}
@@ -399,55 +627,24 @@ export const AppShell: React.FC = () => {
                   }}
                   options={[
                     { id: "live", label: "Live" },
+                    { id: "1m", label: "1m" },
                     { id: "5m", label: "5m" },
                     { id: "15m", label: "15m" },
                     { id: "1h", label: "1h" },
                   ]}
                 />
-                <TimelineScrubber
-                  compact
-                  windowId={selectedWindow}
-                  scrubTimestamp={scrubTimestamp}
-                  onScrubChange={setScrubTimestamp}
-                  markers={timelineMarkers}
-                  sampleTimestamps={ringBuffer.map((s) => s.timestamp)}
-                />
-              </div>
 
-              {/* Right: Ctrl+K Search Pill + Black Pill Primary CTA */}
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setPaletteOpen(true)}
-                  aria-label="Open command search (Ctrl+K)"
-                  className="inline-flex items-center gap-2 h-9 px-3.5 rounded-full text-xs font-medium cs-glass-subtle hover:brightness-95 transition-all cursor-pointer"
-                  style={{ color: "var(--cs-text-secondary)" }}
-                >
-                  <Search className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Search...</span>
-                  <kbd
-                    className="px-1.5 py-0.5 rounded-md text-[10px] font-mono"
-                    style={{ backgroundColor: "var(--cs-bg-chip)", color: "var(--cs-text-muted)" }}
-                  >
-                    Ctrl+K
-                  </kbd>
-                </button>
-
-                <GlassButton
-                  variant="primary"
-                  size="md"
-                  loading={isCtaRunning}
-                  onClick={handleToolbarCta}
-                  icon={
-                    activeTab === "overview" || activeTab === "diagnostics" ? (
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                    ) : (
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    )
-                  }
-                >
-                  {meta.ctaLabel}
-                </GlassButton>
+                <div className="flex-1 min-w-[260px]">
+                  <TimelineScrubber
+                    compact
+                    windowId={selectedWindow}
+                    scrubTimestamp={scrubTimestamp}
+                    onScrubChange={setScrubTimestamp}
+                    onWindowZoom={(w) => setSelectedWindow(w)}
+                    markers={timelineMarkers}
+                    sampleTimestamps={ringBuffer.map((s) => s.timestamp)}
+                  />
+                </div>
               </div>
             </header>
 
@@ -482,6 +679,9 @@ export const AppShell: React.FC = () => {
                   {activeTab === "devices" && <DevicesView />}
                   {activeTab === "support" && <RemoteSupportView />}
                   {activeTab === "compute" && <ComputePoolView />}
+                  {activeTab === "security-tools" && (
+                    <SecurityToolsView initialPromptAlert={aiExplainTarget} />
+                  )}
                   {activeTab === "system-map" && (
                     <SystemIntelligenceMap onNavigateTab={setActiveTab} />
                   )}
@@ -506,6 +706,30 @@ export const AppShell: React.FC = () => {
         onClose={() => setActiveAlert(null)}
         onPolicyAction={handlePolicyAction}
         onInspectRoute={handleInspectRoute}
+        onExplainAi={(item) => {
+          setAiExplainTarget({
+            title: item.title,
+            summary: `${item.severity} • ${item.subtitle || item.source || "Alert"}`,
+          });
+          setActiveAlert(null);
+          setActiveTab("security-tools");
+        }}
+      />
+
+      {/* First-Run Onboarding Wizard */}
+      <OnboardingWizard
+        open={onboardingOpen}
+        onRunInitialCheck={async () => {
+          const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+          if (cy?.diagnoseSystem) await cy.diagnoseSystem();
+          await fetchSystemStats();
+        }}
+        onComplete={() => {
+          try {
+            localStorage.setItem(ONBOARDING_KEY, "1");
+          } catch (_) {}
+          setOnboardingOpen(false);
+        }}
       />
     </div>
   );

@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { X, ShieldAlert, CheckCircle2, EyeOff, Ban, Search } from "lucide-react";
+import { X, ShieldAlert, CheckCircle2, EyeOff, Ban, Search, Sparkles } from "lucide-react";
 import { StatusPill, StatusTone } from "./StatusPill";
 import { GlassButton } from "./GlassButton";
+import { StructuredDataTree } from "./StructuredDataTree";
 
 export type PolicyActionStatus = "ACKNOWLEDGED" | "QUARANTINE_QUEUED" | "IGNORED";
 
@@ -24,6 +25,7 @@ export interface AlertDrawerProps {
   onClose: () => void;
   onPolicyAction?: (item: AlertDrawerItem, status: PolicyActionStatus, actionLabel: string) => void;
   onInspectRoute?: (item: AlertDrawerItem) => void;
+  onExplainAi?: (item: AlertDrawerItem) => void;
 }
 
 const SEV_TONE: Record<AlertDrawerItem["severity"], StatusTone> = {
@@ -38,10 +40,10 @@ export const AlertDrawer: React.FC<AlertDrawerProps> = ({
   onClose,
   onPolicyAction,
   onInspectRoute,
+  onExplainAi,
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
 
-  // Focus trap & Esc to close
   useEffect(() => {
     if (!item) return;
     const prevFocus = document.activeElement as HTMLElement | null;
@@ -56,8 +58,7 @@ export const AlertDrawer: React.FC<AlertDrawerProps> = ({
       );
     };
 
-    const firstFocus = getFocusable()[0];
-    firstFocus?.focus();
+    getFocusable()[0]?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -164,40 +165,27 @@ export const AlertDrawer: React.FC<AlertDrawerProps> = ({
             </div>
           </div>
 
-          {/* Evidence */}
+          {/* Formatted Structured Evidence (zero raw JSON dumps) */}
           <div className="space-y-2">
-            <div
-              className="text-[11px] font-semibold uppercase tracking-[0.08em]"
-              style={{ color: "var(--cs-text-muted)" }}
-            >
-              Recorded Evidence
-            </div>
-            {Array.isArray(item.evidence) ? (
-              item.evidence.length > 0 ? (
-                <ul className="space-y-1.5">
-                  {item.evidence.map((line, i) => (
-                    <li
-                      key={i}
-                      className="p-2.5 rounded-xl text-xs font-mono cs-glass-subtle break-all"
-                      style={{ color: "var(--cs-text-primary)" }}
-                    >
-                      {line}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="p-3 rounded-xl text-xs cs-glass-subtle" style={{ color: "var(--cs-text-muted)" }}>
-                  No additional forensic indicators attached.
-                </div>
-              )
-            ) : (
-              <pre
-                className="p-3.5 rounded-2xl text-[11px] font-mono overflow-x-auto cs-glass-subtle whitespace-pre-wrap break-all"
-                style={{ color: "var(--cs-text-primary)" }}
+            <div className="flex items-center justify-between">
+              <span
+                className="text-[11px] font-semibold uppercase tracking-[0.08em]"
+                style={{ color: "var(--cs-text-muted)" }}
               >
-                {JSON.stringify(item.evidence || { id: item.id }, null, 2)}
-              </pre>
-            )}
+                Recorded Evidence
+              </span>
+              {onExplainAi && (
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  icon={<Sparkles className="w-3 h-3" />}
+                  onClick={() => onExplainAi(item)}
+                >
+                  Explain Alert
+                </GlassButton>
+              )}
+            </div>
+            <StructuredDataTree data={item.evidence || { id: item.id }} />
           </div>
         </div>
 

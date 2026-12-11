@@ -1,9 +1,21 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { HardDrive, Network, Layers, Radio, ArrowRight, ArrowLeftRight } from "lucide-react";
+import {
+  HardDrive,
+  Network,
+  Layers,
+  Radio,
+  ArrowRight,
+  ArrowLeftRight,
+  ShieldCheck,
+  Wrench,
+  X,
+  CheckCircle2,
+  AlertTriangle,
+} from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
-import { AlertDrawerItem, GlassCard, MetricCard, StatusPill } from "@/components/glass";
+import { AlertDrawerItem, GlassButton, GlassCard, MetricCard, StatusPill, glassToast } from "@/components/glass";
 import { HealthHeroBar } from "./HealthHeroBar";
 import { TelemetryAreaChart } from "./TelemetryAreaChart";
 import { ActivityRail } from "./ActivityRail";
@@ -76,6 +88,22 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
   const [extensionActive, setExtensionActive] = useState<boolean>(false);
   const [widgetOrder, setWidgetOrder] = useState<OverviewWidgetId[]>(() => loadWidgetOrder());
   const [draggedWidget, setDraggedWidget] = useState<OverviewWidgetId | null>(null);
+  const [scoreModalOpen, setScoreModalOpen] = useState(false);
+
+  const triggerSafeRemediation = async (action: string, label: string) => {
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const res = cy?.remediateSafe ? await cy.remediateSafe({ action }) : { ok: false, error: "Desktop IPC unavailable" };
+      if (res?.ok) {
+        glassToast.success(label, res.message || "Executed safely");
+        runDiagnosticsOnce();
+      } else {
+        glassToast.error(label, res?.error || "Action failed");
+      }
+    } catch (err: any) {
+      glassToast.error(label, String(err));
+    }
+  };
 
   const runDiagnosticsOnce = useCallback(async () => {
     setIsRunningDiagnostics(true);
@@ -193,7 +221,11 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
       <HealthHeroBar
         diagnostics={diagnostics}
         isRunningDiagnostics={isRunningDiagnostics}
-        onRunDiagnostics={runDiagnosticsOnce}
+        onRunDiagnostics={() => {
+          runDiagnosticsOnce();
+          glassToast.info("Running Endpoint Diagnostics", "Evaluating Defender, Firewall, Secure Boot & telemetry...");
+        }}
+        onInspectScore={() => setScoreModalOpen(true)}
         governor={governor}
         hostname={hostname}
         osBuild={osBuild}
@@ -201,6 +233,21 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
         warningCount={warningChecks}
         threatCount={threatChecks}
       />
+
+      {isRunningDiagnostics && (
+        <div
+          className="rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 cs-glass-subtle text-xs"
+          role="status"
+        >
+          <div className="flex items-center gap-2.5 font-semibold" style={{ color: "var(--cs-accent)" }}>
+            <span className="w-2 h-2 rounded-full animate-ping" style={{ backgroundColor: "var(--cs-accent)" }} />
+            <span>Collecting Windows Defender, Firewall Profiles, Secure Boot &amp; Host Metrics...</span>
+          </div>
+          <span className="font-mono text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+            Live Inspection
+          </span>
+        </div>
+      )}
 
       {/* 12-Col Drag-Reorderable & Collapsible Widget Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
@@ -359,6 +406,125 @@ export const OverviewDashboard: React.FC<OverviewDashboardProps> = ({
           }
         />
       </div>
+
+      {/* Security Score Breakdown Modal */}
+      {scoreModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(15, 23, 42, 0.35)", backdropFilter: "blur(6px)" }}
+          onClick={() => setScoreModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-xl cs-glass-elevated rounded-3xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <ShieldCheck className="w-5 h-5" style={{ color: "var(--cs-accent)" }} />
+                <div>
+                  <h3 className="text-base font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                    Security Posture Score Breakdown ({diagnostics?.score ?? "—"}/100)
+                  </h3>
+                  <p className="text-xs" style={{ color: "var(--cs-text-muted)" }}>
+                    Deterministic evaluation from native Windows security controls
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScoreModalOpen(false)}
+                aria-label="Close score breakdown"
+                className="p-2 rounded-full cs-glass-subtle cursor-pointer"
+                style={{ color: "var(--cs-text-muted)" }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              {[
+                {
+                  name: "Windows Defender Real-Time Protection",
+                  points: diagnostics?.defender?.realTime ? "+20 pts" : "0 / 20 pts",
+                  ok: Boolean(diagnostics?.defender?.realTime),
+                  actionLabel: "Open Windows Security",
+                  onFix: () => triggerSafeRemediation("OPEN_WINDOWS_SECURITY", "Open Windows Security"),
+                },
+                {
+                  name: "Windows Firewall (Domain, Private, Public)",
+                  points: diagnostics?.firewall?.status === "ENABLED" ? "+15 pts" : "0 / 15 pts",
+                  ok: diagnostics?.firewall?.status === "ENABLED",
+                  actionLabel: "Inspect Firewall",
+                  onFix: () => {
+                    setScoreModalOpen(false);
+                    onNavigateTab("diagnostics");
+                  },
+                },
+                {
+                  name: "UEFI Secure Boot Verification",
+                  points: diagnostics?.secureBoot?.enabled ? "+15 pts" : "0 / 15 pts",
+                  ok: Boolean(diagnostics?.secureBoot?.enabled),
+                  actionLabel: "View Firmware Check",
+                  onFix: () => {
+                    setScoreModalOpen(false);
+                    onNavigateTab("diagnostics");
+                  },
+                },
+                {
+                  name: "Baseline Host Telemetry & IPC Integrity",
+                  points: "+50 pts",
+                  ok: true,
+                  actionLabel: "Flush DNS Cache",
+                  onFix: () => triggerSafeRemediation("FLUSH_DNS_CACHE", "Flush DNS Resolver"),
+                },
+              ].map((factor) => (
+                <div
+                  key={factor.name}
+                  className="p-3.5 rounded-2xl cs-glass-subtle flex items-center justify-between gap-3 flex-wrap"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {factor.ok ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: "var(--cs-healthy)" }} />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 shrink-0" style={{ color: "var(--cs-warning)" }} />
+                    )}
+                    <div>
+                      <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                        {factor.name}
+                      </div>
+                      <div className="text-[11px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
+                        Weight: {factor.points}
+                      </div>
+                    </div>
+                  </div>
+                  <GlassButton
+                    variant={factor.ok ? "secondary" : "primary"}
+                    size="sm"
+                    onClick={factor.onFix}
+                    icon={<Wrench className="w-3 h-3" />}
+                  >
+                    {factor.actionLabel}
+                  </GlassButton>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between pt-2">
+              <GlassButton variant="secondary" size="sm" onClick={() => onNavigateTab("diagnostics")}>
+                Full Diagnostics Inventory
+              </GlassButton>
+              <GlassButton
+                variant="primary"
+                size="sm"
+                loading={isRunningDiagnostics}
+                onClick={runDiagnosticsOnce}
+              >
+                Re-Evaluate Score
+              </GlassButton>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

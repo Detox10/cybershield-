@@ -24,4 +24,8 @@ export { MiniMap } from "./MiniMap";
 export type { MiniMapProps, MiniMapNodePoint } from "./MiniMap";
 export { CommandPalette } from "./CommandPalette";
 export type { CommandPaletteProps, CommandPaletteEntry } from "./CommandPalette";
+export { StructuredDataTree } from "./StructuredDataTree";
+export type { StructuredDataTreeProps } from "./StructuredDataTree";
+export { NotificationCenter } from "./NotificationCenter";
+export type { NotificationCenterProps, NotificationItem } from "./NotificationCenter";
 export { glassToast } from "./Toast";

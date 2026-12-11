@@ -7,6 +7,7 @@ const { resourceGovernor } = require('./resourceGovernor');
 const ALLOWED_COMPUTE_WORKLOADS = Object.freeze(
   new Set(['SHA256_BATCH_VERIFY', 'ENTROPY_INDICATOR_SCAN'])
 );
+const PROHIBITED_ABUSE_PATTERNS = [/crack/i, /brute[_-]?force/i, /wordlist/i, /miner/i, /stratum/i];
 const MAX_JOB_HISTORY = 100;
 const MAX_ITEMS_PER_JOB = 50;
 const MAX_PAYLOAD_BYTES = 64 * 1024;
@@ -33,10 +34,15 @@ class ComputePoolManager {
       maxCpuPercent: 50,
       maxConcurrentJobs: 1,
       acPowerOnly: true,
+      idleOnly: false,
+      maxRamMb: 512,
+      bandwidthCapMbps: 25,
+      poolScope: 'PRIVATE',
       maxJobTimeoutMs: 10000
     };
 
     this.jobs = [];
+    this.creditsLedger = [];
     this.activeWorkers = new Map(); // jobId -> { worker, timer, settled }
     this.jobWaiters = new Map(); // jobId -> Array<resolve>
   }
@@ -90,6 +96,18 @@ class ComputePoolManager {
     if (typeof partialPolicy.acPowerOnly === 'boolean') {
       this.policy.acPowerOnly = partialPolicy.acPowerOnly;
     }
+    if (typeof partialPolicy.idleOnly === 'boolean') {
+      this.policy.idleOnly = partialPolicy.idleOnly;
+    }
+    if (partialPolicy.maxRamMb !== undefined) {
+      this.policy.maxRamMb = clampInt(partialPolicy.maxRamMb, 128, 4096, this.policy.maxRamMb);
+    }
+    if (partialPolicy.bandwidthCapMbps !== undefined) {
+      this.policy.bandwidthCapMbps = clampInt(partialPolicy.bandwidthCapMbps, 5, 500, this.policy.bandwidthCapMbps);
+    }
+    if (partialPolicy.poolScope === 'PRIVATE' || partialPolicy.poolScope === 'TEAM' || partialPolicy.poolScope === 'PUBLIC') {
+      this.policy.poolScope = partialPolicy.poolScope;
+    }
     if (partialPolicy.maxJobTimeoutMs !== undefined) {
       this.policy.maxJobTimeoutMs = clampInt(
         partialPolicy.maxJobTimeoutMs,
@@ -115,6 +133,14 @@ class ComputePoolManager {
   }
 
   submitJob({ workloadType, owner = 'local-owner', items, timeoutMs } = {}) {
+    if (PROHIBITED_ABUSE_PATTERNS.some((re) => re.test(String(workloadType || '')))) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Abuse Scanner Blocked '${String(workloadType)}': Hash cracking, brute-force, and mining workloads are strictly prohibited.`
+      };
+    }
+
     if (!ALLOWED_COMPUTE_WORKLOADS.has(workloadType)) {
       return {
         ok: false,
@@ -150,10 +176,20 @@ class ComputePoolManager {
     }
 
     let serializedSize = 0;
+    let serializedRaw = '';
     try {
-      serializedSize = Buffer.byteLength(JSON.stringify(items), 'utf8');
+      serializedRaw = JSON.stringify(items);
+      serializedSize = Buffer.byteLength(serializedRaw, 'utf8');
     } catch (_) {
       return { ok: false, status: 400, error: 'Invalid JSON job items' };
+    }
+
+    if (PROHIBITED_ABUSE_PATTERNS.some((re) => re.test(serializedRaw))) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Abuse Scanner Blocked Payload: Job payload matched prohibited hash-cracking/brute-force indicators.'
+      };
     }
 
     if (serializedSize > MAX_PAYLOAD_BYTES) {
@@ -301,6 +337,18 @@ class ComputePoolManager {
         digestVerified: true,
         error: null
       });
+      this.creditsLedger.unshift({
+        id: crypto.randomUUID(),
+        jobId: job.id,
+        owner: job.owner,
+        workloadType: job.workloadType,
+        creditsEarned: 10 + job.itemCount * 2,
+        poolScope: this.policy.poolScope || 'PRIVATE',
+        timestamp: new Date().toISOString()
+      });
+      if (this.creditsLedger.length > MAX_JOB_HISTORY) {
+        this.creditsLedger.length = MAX_JOB_HISTORY;
+      }
     });
 
     worker.on('error', (err) => {
@@ -470,6 +518,8 @@ class ComputePoolManager {
       poolStatus = 'READY';
     }
 
+    const totalCredits = this.creditsLedger.reduce((sum, entry) => sum + (entry.creditsEarned || 0), 0);
+
     return {
       poolStatus,
       policy: { ...this.policy },
@@ -478,6 +528,8 @@ class ComputePoolManager {
       capabilities,
       workers,
       jobs: this.jobs.map((j) => this.sanitizeJob(j)),
+      creditsTotal: totalCredits,
+      creditsLedger: this.creditsLedger.slice(0, 20),
       stats: {
         total: this.jobs.length,
         activeWorkers: workers.length,

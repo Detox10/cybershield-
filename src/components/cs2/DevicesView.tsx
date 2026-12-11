@@ -30,6 +30,19 @@ import {
   FleetDevice,
   FleetListenerStatus,
 } from "./types";
+import { QrCodeSvg } from "./QrCodeSvg";
+
+const DEVICE_TAGS_KEY = "cybershield_device_tags_v1";
+
+function loadDeviceTags(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(DEVICE_TAGS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch (_) {
+    return {};
+  }
+}
 
 export const DevicesView: React.FC = () => {
   const {
@@ -69,6 +82,18 @@ export const DevicesView: React.FC = () => {
   const [isLoadingDiag, setIsLoadingDiag] = useState<boolean>(false);
   const [isRequestingDiag, setIsRequestingDiag] = useState<boolean>(false);
   const [diagError, setDiagError] = useState<string | null>(null);
+  const [deviceTags, setDeviceTags] = useState<Record<string, string>>(() => loadDeviceTags());
+  const [editingTagId, setEditingTagId] = useState<string | null>(null);
+  const [draftTag, setDraftTag] = useState<string>("");
+
+  const saveDeviceTag = (deviceId: string) => {
+    const next = { ...deviceTags, [deviceId]: draftTag.trim() || "Endpoint" };
+    setDeviceTags(next);
+    try {
+      localStorage.setItem(DEVICE_TAGS_KEY, JSON.stringify(next));
+    } catch (_) {}
+    setEditingTagId(null);
+  };
 
   const loadFleetData = useCallback(async () => {
     try {
@@ -543,9 +568,45 @@ export const DevicesView: React.FC = () => {
                   return (
                     <tr key={dev.id}>
                       <td className="py-3 px-3 font-medium" style={{ color: "var(--cs-text-primary)" }}>
-                        <div>{dev.hostname}</div>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span>{dev.hostname}</span>
+                          {editingTagId === dev.id ? (
+                            <span className="inline-flex items-center gap-1">
+                              <input
+                                type="text"
+                                value={draftTag}
+                                onChange={(e) => setDraftTag(e.target.value)}
+                                placeholder="Tag..."
+                                className="w-20 px-1.5 py-0.5 rounded border text-[10px]"
+                                style={{ borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => saveDeviceTag(dev.id)}
+                                className="text-[10px] text-[#2F5BFF] font-semibold cursor-pointer"
+                              >
+                                Save
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTagId(dev.id);
+                                setDraftTag(deviceTags[dev.id] || "Workstation");
+                              }}
+                              className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-[#2F5BFF]/10 text-[#2F5BFF] cursor-pointer"
+                              title="Click to edit device tag/group"
+                            >
+                              {deviceTags[dev.id] || "+ Tag"}
+                            </button>
+                          )}
+                        </div>
                         <div className="text-[10px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
-                          {dev.id.slice(0, 8)}...
+                          {dev.id.slice(0, 8)}... · Health{" "}
+                          {dev.status === "ONLINE" && t
+                            ? `${Math.max(40, Math.round(100 - ((t.cpuLoadPercent || 0) * 0.25 + (t.memUsagePercent || 0) * 0.25)))}%`
+                            : "—"}
                         </div>
                       </td>
                       <td className="py-3 px-3" style={{ color: "var(--cs-text-secondary)" }}>
@@ -698,28 +759,39 @@ export const DevicesView: React.FC = () => {
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="p-4 rounded-xl border text-center space-y-2" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
-                  <div className="text-[11px] uppercase tracking-wider font-medium" style={{ color: "var(--cs-text-muted)" }}>
-                    Single-Use Enrollment Code
-                  </div>
-                  <div className="text-2xl font-mono font-bold tracking-widest text-[#2F5BFF]">
-                    {enrollmentData.code}
-                  </div>
-                  <div className="flex items-center justify-center gap-3 text-xs">
-                    <span className="inline-flex items-center gap-1" style={{ color: remainingSeconds > 0 ? "var(--cs-text-secondary)" : "#EF4444" }}>
-                      <Clock className="w-3.5 h-3.5" />
-                      <span>
-                        {remainingSeconds > 0 ? `Expires in ${formatCountdown(remainingSeconds)}` : "Expired"}
+                <div className="p-4 rounded-xl border flex flex-col sm:flex-row items-center justify-between gap-4" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+                  <div className="text-center sm:text-left space-y-1.5 flex-1">
+                    <div className="text-[11px] uppercase tracking-wider font-medium" style={{ color: "var(--cs-text-muted)" }}>
+                      Single-Use Enrollment Code
+                    </div>
+                    <div className="text-2xl font-mono font-bold tracking-widest text-[#2F5BFF]">
+                      {enrollmentData.code}
+                    </div>
+                    <div className="flex items-center justify-center sm:justify-start gap-3 text-xs">
+                      <span className="inline-flex items-center gap-1" style={{ color: remainingSeconds > 0 ? "var(--cs-text-secondary)" : "#EF4444" }}>
+                        <Clock className="w-3.5 h-3.5" />
+                        <span>
+                          {remainingSeconds > 0 ? `Expires in ${formatCountdown(remainingSeconds)}` : "Expired"}
+                        </span>
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy("code", enrollmentData.code)}
+                        className="inline-flex items-center gap-1 text-[#2F5BFF] font-medium hover:underline cursor-pointer"
+                      >
+                        {copiedField === "code" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedField === "code" ? "Copied" : "Copy Code"}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="shrink-0 flex flex-col items-center gap-1">
+                    <QrCodeSvg
+                      value={`cybershield://enroll?s=${encodeURIComponent(activeModalIp)}:${enrollmentData.listenPort}&c=${enrollmentData.code}`}
+                      size={112}
+                    />
+                    <span className="text-[10px]" style={{ color: "var(--cs-text-muted)" }}>
+                      Scan / Pair URI
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy("code", enrollmentData.code)}
-                      className="inline-flex items-center gap-1 text-[#2F5BFF] font-medium hover:underline cursor-pointer"
-                    >
-                      {copiedField === "code" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedField === "code" ? "Copied" : "Copy Code"}</span>
-                    </button>
                   </div>
                 </div>
 

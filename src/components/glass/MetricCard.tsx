@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { GlassCard } from "./GlassCard";
 
 export interface MetricCardProps {
@@ -32,6 +32,60 @@ function buildSparkPath(values: number[], w: number, h: number): string {
     .join(" ");
 }
 
+function useCountUpValue(value: string | number | null): string | number | null {
+  const [display, setDisplay] = useState<string | number | null>(value);
+  const prevNumRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      setDisplay(value);
+      prevNumRef.current = null;
+      return;
+    }
+
+    const reducedMotion =
+      typeof document !== "undefined" &&
+      (document.documentElement.dataset.reducedMotion === "true" ||
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+    if (reducedMotion || prevNumRef.current === null) {
+      prevNumRef.current = value;
+      setDisplay(value);
+      return;
+    }
+
+    const startVal = prevNumRef.current;
+    const endVal = value;
+    prevNumRef.current = value;
+    if (startVal === endVal) {
+      setDisplay(endVal);
+      return;
+    }
+
+    const isInt = Number.isInteger(endVal);
+    const duration = 200;
+    const startTime = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const cur = startVal + (endVal - startVal) * eased;
+      setDisplay(isInt ? Math.round(cur) : Number(cur.toFixed(1)));
+      if (t < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        setDisplay(endVal);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [value]);
+
+  return display;
+}
+
 export const MetricCard: React.FC<MetricCardProps> = ({
   label,
   value,
@@ -45,6 +99,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   skeleton = false,
   progressPercent,
 }) => {
+  const animatedVal = useCountUpValue(value);
   const cleanSpark = (sparkline || []).filter((n): n is number => typeof n === "number");
   const sparkPath = buildSparkPath(cleanSpark, 84, 28);
 
@@ -89,7 +144,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
                 className="text-2xl font-bold tracking-tight tabular-nums leading-none"
                 style={{ color: "var(--cs-text-primary)" }}
               >
-                {value !== null && value !== undefined ? value : "—"}
+                {animatedVal !== null && animatedVal !== undefined ? animatedVal : "—"}
               </span>
               {unit && (
                 <span className="text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>

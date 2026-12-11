@@ -16,6 +16,21 @@ function generateSupportCode() {
   return `SUP-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 }
 
+function generateNumericSessionId() {
+  const n = crypto.randomInt(100000000, 999999999);
+  const str = String(n);
+  return `${str.slice(0, 3)}-${str.slice(3, 6)}-${str.slice(6, 9)}`;
+}
+
+function normalizeLookupCode(code) {
+  if (typeof code !== 'string') return '';
+  const trimmed = code.trim().toUpperCase();
+  if (/^\d{9}$/.test(trimmed)) {
+    return `${trimmed.slice(0, 3)}-${trimmed.slice(3, 6)}-${trimmed.slice(6, 9)}`;
+  }
+  return trimmed;
+}
+
 function timingSafeHexEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
   const bufA = Buffer.from(a, 'utf8');
@@ -60,11 +75,12 @@ class RemoteSupportManager {
   /**
    * Create a one-time attended support invite (`SUP-XXXX-XXXX`) in AWAITING_APPROVAL state.
    */
-  createInvite({ operatorName, expiresInMs = DEFAULT_INVITE_EXPIRY_MS } = {}) {
+  createInvite({ operatorName, expiresInMs = DEFAULT_INVITE_EXPIRY_MS, requestedScopes = null } = {}) {
     this.pruneExpiredInvites();
 
     const sessionId = crypto.randomUUID();
     const code = generateSupportCode();
+    const numericId = generateNumericSessionId();
     const hostToken = crypto.randomBytes(32).toString('hex');
     const ttl = Number.isFinite(Number(expiresInMs)) && Number(expiresInMs) > 0
       ? Math.min(Number(expiresInMs), 60 * 60 * 1000)
@@ -73,14 +89,26 @@ class RemoteSupportManager {
     const createdAt = new Date(now).toISOString();
     const expiresAt = new Date(now + ttl).toISOString();
 
+    const scopes = {
+      viewOnly: true,
+      remoteControl: Boolean(requestedScopes && requestedScopes.remoteControl),
+      fileTransfer: Boolean(requestedScopes && requestedScopes.fileTransfer !== false),
+      diagnostics: Boolean(requestedScopes && requestedScopes.diagnostics !== false),
+      durationMinutes: Math.max(5, Math.min(120, Math.round(ttl / 60000))),
+    };
+
     const session = {
       sessionId,
       code,
+      numericId,
       operatorName: sanitizeLabel(operatorName, 'CyberShield Helper'),
       targetName: null,
       state: 'AWAITING_APPROVAL',
       viewOnly: true,
       remoteControlAllowed: false,
+      requestedScopes: scopes,
+      grantedScopes: { viewOnly: true, remoteControl: false, fileTransfer: false, diagnostics: false },
+      privacyMasking: false,
       hostToken,
       targetToken: null,
       hostSignals: [],
@@ -96,6 +124,7 @@ class RemoteSupportManager {
 
     this.sessions.set(sessionId, session);
     this.sessionsByCode.set(code, sessionId);
+    this.sessionsByCode.set(numericId, sessionId);
     this.recordAudit('INVITE_CREATED', session);
 
     return {
@@ -103,10 +132,12 @@ class RemoteSupportManager {
       status: 200,
       sessionId,
       code,
+      numericId,
       operatorName: session.operatorName,
       state: session.state,
       viewOnly: true,
       remoteControlAllowed: false,
+      requestedScopes: scopes,
       hostToken,
       createdAt,
       expiresAt,
@@ -118,9 +149,9 @@ class RemoteSupportManager {
    * Inspect an invite code without consuming it so the recipient can verify helper identity.
    */
   inspectInvite({ code } = {}) {
-    const cleanCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
+    const cleanCode = normalizeLookupCode(code);
     if (!cleanCode) {
-      return { ok: false, status: 400, error: 'Support invite code is required' };
+      return { ok: false, status: 400, error: 'Support invite code or 9-digit Session ID is required' };
     }
 
     const sessionId = this.sessionsByCode.get(cleanCode);
@@ -142,21 +173,23 @@ class RemoteSupportManager {
       ok: true,
       status: 200,
       sessionId: session.sessionId,
+      numericId: session.numericId,
       operatorName: session.operatorName,
       state: session.state,
       viewOnly: true,
       remoteControlAllowed: false,
+      requestedScopes: session.requestedScopes,
       expiresAt: session.expiresAt
     };
   }
 
   /**
-   * Explicitly approve an attended view-only screen-share session and consume the invite code.
+   * Explicitly approve an attended support session with user-granted scopes and consume the invite code.
    */
-  approveSession({ code, targetName } = {}) {
-    const cleanCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
+  approveSession({ code, targetName, grantedScopes = null } = {}) {
+    const cleanCode = normalizeLookupCode(code);
     if (!cleanCode) {
-      return { ok: false, status: 400, error: 'Support invite code is required' };
+      return { ok: false, status: 400, error: 'Support invite code or 9-digit Session ID is required' };
     }
 
     const sessionId = this.sessionsByCode.get(cleanCode);
@@ -174,8 +207,19 @@ class RemoteSupportManager {
       return { ok: false, status: 401, error: 'Support invite code cannot be reused' };
     }
 
-    // Consume single-use code immediately
-    this.sessionsByCode.delete(cleanCode);
+    // Consume BOTH single-use codes immediately
+    if (session.code) this.sessionsByCode.delete(session.code);
+    if (session.numericId) this.sessionsByCode.delete(session.numericId);
+
+    const allowControl = Boolean(grantedScopes && grantedScopes.remoteControl === true);
+    session.grantedScopes = {
+      viewOnly: true,
+      remoteControl: allowControl,
+      fileTransfer: grantedScopes ? Boolean(grantedScopes.fileTransfer) : true,
+      diagnostics: grantedScopes ? Boolean(grantedScopes.diagnostics) : true,
+    };
+    session.remoteControlAllowed = allowControl;
+    session.viewOnly = !allowControl;
 
     const targetToken = crypto.randomBytes(32).toString('hex');
     session.targetToken = targetToken;
@@ -192,8 +236,9 @@ class RemoteSupportManager {
       operatorName: session.operatorName,
       targetName: session.targetName,
       state: session.state,
-      viewOnly: true,
-      remoteControlAllowed: false,
+      viewOnly: session.viewOnly,
+      remoteControlAllowed: session.remoteControlAllowed,
+      grantedScopes: session.grantedScopes,
       targetToken,
       approvedAt: session.approvedAt
     };
@@ -381,6 +426,9 @@ class RemoteSupportManager {
     if (session.code) {
       this.sessionsByCode.delete(session.code);
     }
+    if (session.numericId) {
+      this.sessionsByCode.delete(session.numericId);
+    }
 
     const cleanReason = sanitizeLabel(reason, 'Ended by participant', 120);
     if (session.state !== 'ENDED') {
@@ -409,6 +457,7 @@ class RemoteSupportManager {
   expireSession(session, reason) {
     if (!session || session.state === 'ENDED') return;
     if (session.code) this.sessionsByCode.delete(session.code);
+    if (session.numericId) this.sessionsByCode.delete(session.numericId);
     session.state = 'ENDED';
     session.endedAt = new Date().toISOString();
     session.endReason = reason;

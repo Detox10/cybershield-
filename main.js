@@ -9,7 +9,19 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const { getStats, getProcesses, getNetworkConnections } = require('./backend/telemetry');
-const { runDiagnostics } = require('./backend/diagnostics');
+const { runDiagnostics, getExtendedInventory, executeSafeRemediation } = require('./backend/diagnostics');
+const { securityStore } = require('./backend/securityStore');
+const {
+  analyzeFileContent,
+  scanDirectory,
+  quarantineVault,
+  lookupVirusTotalHash,
+} = require('./backend/extendedScanner');
+const {
+  auditNetworkSecurity,
+  checkPasswordHibp,
+  explainAlertWithAi,
+} = require('./backend/securityTools');
 const { initDb, getPrisma } = require('./backend/db');
 const { EmailThreatEngine } = require('./backend/emailThreatEngine');
 const { EmailStorage } = require('./backend/emailStorage');
@@ -127,6 +139,34 @@ function setupIpc() {
   ipcMain.handle('system:diagnostics', async (event) => {
     validateSender(event);
     return await runDiagnostics();
+  });
+
+  ipcMain.handle('system:extendedInventory', async (event) => {
+    validateSender(event);
+    return await getExtendedInventory();
+  });
+
+  ipcMain.handle('system:remediateSafe', async (event, payload) => {
+    validateSender(event);
+    const action = typeof payload === 'string' ? payload : payload?.action;
+    const res = await executeSafeRemediation(action);
+    securityStore.appendAuditLog({
+      category: 'REMEDIATION',
+      action: String(action || 'UNKNOWN'),
+      details: res,
+    });
+    return res;
+  });
+
+  ipcMain.handle('system:selectDirectory', async (event) => {
+    validateSender(event);
+    const { dialog } = require('electron');
+    const result = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openDirectory'],
+      title: 'Select Folder to Scan',
+    });
+    if (result.canceled || !result.filePaths?.[0]) return { canceled: true };
+    return { canceled: false, path: result.filePaths[0] };
   });
 
   ipcMain.handle('system:getHealthMap', async (event) => {
@@ -357,6 +397,156 @@ function setupIpc() {
     } finally {
       permit.release();
     }
+  });
+
+  ipcMain.handle('scanner:inspectContent', async (event, filePath) => {
+    validateSender(event);
+    const check = validateReadableUserFile(filePath, { maxBytes: 25 * 1024 * 1024 });
+    if (!check.ok) {
+      return { ok: false, error: check.error };
+    }
+    const permit = await resourceGovernor.acquireScanPermit();
+    if (!permit.acquired) {
+      return { ok: false, error: permit.error || 'Content scan deferred by Resource Governor' };
+    }
+    try {
+      return { ok: true, ...analyzeFileContent(check.resolvedPath) };
+    } catch (e) {
+      return { ok: false, error: String(e.message || e) };
+    } finally {
+      permit.release();
+    }
+  });
+
+  ipcMain.handle('scanner:scanDirectory', async (event, payload) => {
+    validateSender(event);
+    const dirPath = typeof payload === 'string' ? payload : payload?.dirPath;
+    if (typeof dirPath !== 'string' || !dirPath.trim()) {
+      return { ok: false, error: 'Invalid directory path' };
+    }
+    const resolvedDir = path.resolve(dirPath);
+    try {
+      const userDataDir = path.resolve(app.getPath('userData')).toLowerCase();
+      if (resolvedDir.toLowerCase().startsWith(userDataDir)) {
+        return { ok: false, error: 'Refusing to scan protected internal CyberShield storage' };
+      }
+    } catch (_) {}
+    const permit = await resourceGovernor.acquireScanPermit();
+    if (!permit.acquired) {
+      return { ok: false, error: permit.error || 'Directory scan deferred by Resource Governor' };
+    }
+    try {
+      return scanDirectory(resolvedDir, {
+        maxFiles: Math.min(100, Math.max(1, Number(payload?.maxFiles) || 60)),
+        validatePathFn: validateReadableUserFile,
+      });
+    } finally {
+      permit.release();
+    }
+  });
+
+  ipcMain.handle('scanner:quarantineFile', async (event, payload) => {
+    validateSender(event);
+    const filePath = typeof payload === 'string' ? payload : payload?.filePath;
+    const check = validateReadableUserFile(filePath, { maxBytes: 50 * 1024 * 1024 });
+    if (!check.ok) {
+      return { ok: false, error: check.error };
+    }
+    const res = quarantineVault.quarantineFile(check.resolvedPath, payload?.reason || 'User manual quarantine');
+    securityStore.appendAuditLog({
+      category: 'QUARANTINE',
+      action: 'FILE_QUARANTINED',
+      details: { ok: res.ok, fileName: path.basename(check.resolvedPath) },
+    });
+    return res;
+  });
+
+  ipcMain.handle('scanner:listQuarantine', async (event) => {
+    validateSender(event);
+    return quarantineVault.listQuarantined();
+  });
+
+  ipcMain.handle('scanner:restoreQuarantine', async (event, id) => {
+    validateSender(event);
+    const res = quarantineVault.restoreFile(String(id || ''));
+    securityStore.appendAuditLog({
+      category: 'QUARANTINE',
+      action: 'FILE_RESTORED',
+      details: { id, ok: res.ok },
+    });
+    return res;
+  });
+
+  ipcMain.handle('scanner:deleteQuarantine', async (event, id) => {
+    validateSender(event);
+    const res = quarantineVault.deleteQuarantined(String(id || ''));
+    securityStore.appendAuditLog({
+      category: 'QUARANTINE',
+      action: 'FILE_DELETED',
+      details: { id, ok: res.ok },
+    });
+    return res;
+  });
+
+  ipcMain.handle('scanner:vtLookup', async (event, payload) => {
+    validateSender(event);
+    const sha256 = typeof payload === 'string' ? payload : payload?.sha256;
+    const apiKey = payload?.apiKey || securityStore.getDecryptedApiKey('virustotal');
+    return await lookupVirusTotalHash(sha256, apiKey);
+  });
+
+  // --- SECURITY TOOLKIT & SETTINGS IPC HANDLERS ---
+  ipcMain.handle('security:networkAudit', async (event) => {
+    validateSender(event);
+    return await auditNetworkSecurity();
+  });
+
+  ipcMain.handle('security:hibpCheck', async (event, payload) => {
+    validateSender(event);
+    const pwd = typeof payload === 'string' ? payload : payload?.password;
+    return await checkPasswordHibp(pwd);
+  });
+
+  ipcMain.handle('security:explainAlert', async (event, payload) => {
+    validateSender(event);
+    const provider = payload?.provider === 'openai' ? 'openai' : 'gemini';
+    const apiKey = payload?.apiKey || securityStore.getDecryptedApiKey(provider);
+    return await explainAlertWithAi({ alert: payload?.alert || payload, apiKey, provider });
+  });
+
+  ipcMain.handle('settings:saveApiKey', async (event, payload) => {
+    validateSender(event);
+    return securityStore.saveApiKey(payload?.provider, payload?.apiKey);
+  });
+
+  ipcMain.handle('settings:getApiKeysSummary', async (event) => {
+    validateSender(event);
+    return securityStore.getApiKeysSummary();
+  });
+
+  ipcMain.handle('settings:getSettings', async (event) => {
+    validateSender(event);
+    return securityStore.getSettings();
+  });
+
+  ipcMain.handle('settings:updateSettings', async (event, payload) => {
+    validateSender(event);
+    return securityStore.updateSettings(payload);
+  });
+
+  ipcMain.handle('settings:getAuditLogs', async (event, limit) => {
+    validateSender(event);
+    return securityStore.getAuditLogs(limit);
+  });
+
+  ipcMain.handle('settings:exportBackup', async (event) => {
+    validateSender(event);
+    return securityStore.exportConfigBackup();
+  });
+
+  ipcMain.handle('settings:restoreBackup', async (event, payload) => {
+    validateSender(event);
+    return securityStore.restoreConfigBackup(payload);
   });
 
   ipcMain.handle('governor:getStats', async (event) => {
