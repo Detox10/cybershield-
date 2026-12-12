@@ -10,7 +10,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
-const { getStats, getProcesses, getNetworkConnections } = require('./backend/telemetry');
+const { getStats, getProcesses, getNetworkConnections, setPollingPaused } = require('./backend/telemetry');
 const { runDiagnostics, getExtendedInventory, executeSafeRemediation } = require('./backend/diagnostics');
 const { securityStore } = require('./backend/securityStore');
 const {
@@ -41,6 +41,16 @@ const { analyzePeFile } = require('./backend/peAnalyzer');
 const { verifyPinnedFingerprint } = require('./backend/tlsManager');
 const { isDangerousFilename, sha256HexBuffer } = require('./backend/coworkProtocol');
 const { updateManager } = require('./backend/updateManager');
+const { alertEngine } = require('./backend/alertEngine');
+const {
+  geoIpIndex,
+  queryEventLogs,
+  listStartupAndTasks,
+  toggleStartupOrTask,
+  checkWingetUpdates,
+  runWingetUpgrade,
+} = require('./backend/systemAdminTools');
+const { generateWeeklyReport } = require('./backend/reportGenerator');
 const {
   filePathSchema,
   dirScanSchema,
@@ -53,12 +63,21 @@ const {
   backupPassphraseSchema,
   scheduleScanSchema,
   userSettingsSchema,
+  alertIdSchema,
+  alertSnoozeSchema,
+  alertTestSchema,
+  eventLogQuerySchema,
+  startupToggleSchema,
+  wingetUpgradeSchema,
+  ipLookupSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const crypto = require('crypto');
 
 let mainWindow;
 let pendingCaptureSelection = null;
+let isWindowHidden = process.argv.includes('--start-minimized');
+let alertLoopTimer = null;
 
 function buildStrictCspHeader(outDir = path.join(__dirname, 'out')) {
   let scriptHashes = [];
@@ -90,9 +109,11 @@ function buildStrictCspHeader(outDir = path.join(__dirname, 'out')) {
 }
 
 function createWindow() {
+  const startMinimized = process.argv.includes('--start-minimized');
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
+    show: !startMinimized,
     title: 'CyberShield Command Center',
     webPreferences: {
       nodeIntegration: false,
@@ -103,6 +124,25 @@ function createWindow() {
     },
     autoHideMenuBar: true,
   });
+
+  const updateVisibility = (hidden) => {
+    isWindowHidden = Boolean(hidden);
+    setPollingPaused(isWindowHidden);
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('window:visibility-changed', { hidden: isWindowHidden });
+      }
+    } catch (_) {}
+  };
+
+  mainWindow.on('minimize', () => updateVisibility(true));
+  mainWindow.on('hide', () => updateVisibility(true));
+  mainWindow.on('restore', () => updateVisibility(false));
+  mainWindow.on('show', () => updateVisibility(false));
+
+  if (startMinimized) {
+    setPollingPaused(true);
+  }
 
   // Strict renderer containment: deny popups and block navigation outside app://-/
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -250,7 +290,196 @@ function setupIpc() {
 
   ipcMain.handle('system:getNetworkConnections', async (event) => {
     validateSender(event);
-    return await getNetworkConnections();
+    const conns = await getNetworkConnections();
+    const geoLoaded = geoIpIndex.getStatus().loaded;
+    if (!geoLoaded) return conns;
+    return conns.map((c) => ({
+      ...c,
+      geo: geoIpIndex.lookup(c.remoteAddress),
+    }));
+  });
+
+  ipcMain.handle('system:isWindowVisible', async (event) => {
+    validateSender(event);
+    return { visible: !isWindowHidden };
+  });
+
+  // --- Prompt 6: Correlated Alert Engine & Notification Channels ---
+  const runAlertEvaluation = async () => {
+    const [telemetryStats, diagnostics, connections, adminLists] = await Promise.all([
+      getStats().catch(() => null),
+      runDiagnostics().catch(() => null),
+      getNetworkConnections().catch(() => []),
+      listStartupAndTasks().catch(() => ({ startupItems: [], scheduledTasks: [] })),
+    ]);
+    return await alertEngine.processSnapshot({
+      telemetryStats,
+      diagnostics,
+      connections,
+      startupItems: adminLists.startupItems || [],
+      scheduledTasks: adminLists.scheduledTasks || [],
+    });
+  };
+
+  ipcMain.handle('alerts:list', async (event) => {
+    validateSender(event);
+    return await persistenceStore.listCorrelatedAlerts({ limit: 150 });
+  });
+
+  ipcMain.handle('alerts:evaluateNow', async (event) => {
+    validateSender(event);
+    const outcome = await runAlertEvaluation();
+    const alerts = await persistenceStore.listCorrelatedAlerts({ limit: 150 });
+    return { ok: true, ...outcome, alerts };
+  });
+
+  ipcMain.handle('alerts:acknowledge', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(alertIdSchema, payload);
+    if (!v.ok) return v;
+    const res = await persistenceStore.acknowledgeCorrelatedAlert(v.data.id);
+    if (res.ok) {
+      await persistenceStore.appendPolicyAudit({
+        itemId: v.data.id,
+        status: 'ACKNOWLEDGED',
+        actionLabel: 'Acknowledged correlated security alert',
+        details: { alertId: v.data.id },
+      }).catch(() => {});
+    }
+    return res;
+  });
+
+  ipcMain.handle('alerts:snooze', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(alertSnoozeSchema, payload);
+    if (!v.ok) return v;
+    const res = await persistenceStore.snoozeCorrelatedAlert(v.data.id, v.data.minutes);
+    if (res.ok) {
+      await persistenceStore.appendPolicyAudit({
+        itemId: v.data.id,
+        status: 'SNOOZED',
+        actionLabel: `Snoozed correlated alert (${v.data.minutes}m)`,
+        details: { alertId: v.data.id, minutes: v.data.minutes },
+      }).catch(() => {});
+    }
+    return res;
+  });
+
+  ipcMain.handle('alerts:clear', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(alertIdSchema, payload);
+    if (!v.ok) return v;
+    return await persistenceStore.clearCorrelatedAlert(v.data.id);
+  });
+
+  ipcMain.handle('alerts:clearAcknowledged', async (event) => {
+    validateSender(event);
+    return await persistenceStore.clearAcknowledgedCorrelatedAlerts();
+  });
+
+  ipcMain.handle('alerts:testChannel', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(alertTestSchema, payload);
+    if (!v.ok) return v;
+    return await alertEngine.testChannel(v.data.channel);
+  });
+
+  // --- Prompt 6: Windows Event Log, Startup/Tasks, winget Updater, Local GeoIP ---
+  ipcMain.handle('admin:getEventLogs', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(eventLogQuerySchema, payload || {});
+    if (!v.ok) return v;
+    return await queryEventLogs(v.data);
+  });
+
+  ipcMain.handle('admin:listStartupAndTasks', async (event) => {
+    validateSender(event);
+    return await listStartupAndTasks();
+  });
+
+  ipcMain.handle('admin:toggleStartupOrTask', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(startupToggleSchema, payload);
+    if (!v.ok) return v;
+    return await toggleStartupOrTask(v.data, persistenceStore);
+  });
+
+  ipcMain.handle('admin:checkWingetUpdates', async (event) => {
+    validateSender(event);
+    return await checkWingetUpdates();
+  });
+
+  ipcMain.handle('admin:runWingetUpgrade', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(wingetUpgradeSchema, payload);
+    if (!v.ok) return v;
+    return await runWingetUpgrade(v.data.packageId, persistenceStore);
+  });
+
+  ipcMain.handle('geoip:getStatus', async (event) => {
+    validateSender(event);
+    return geoIpIndex.getStatus();
+  });
+
+  ipcMain.handle('geoip:selectCsv', async (event) => {
+    validateSender(event);
+    const { dialog } = require('electron');
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Local Offline GeoIP CSV Database',
+      properties: ['openFile'],
+      filters: [{ name: 'GeoIP CSV Files', extensions: ['csv'] }],
+    });
+    if (picked.canceled || !picked.filePaths?.[0]) {
+      return { canceled: true };
+    }
+    const res = geoIpIndex.loadCsv(picked.filePaths[0]);
+    if (res.ok) {
+      securityStore.updateSettings({ geoIpCsvPath: res.path });
+      await persistenceStore.setSetting('user_settings', securityStore.getSettings()).catch(() => {});
+    }
+    return res;
+  });
+
+  ipcMain.handle('geoip:lookupIp', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(ipLookupSchema, payload);
+    if (!v.ok) return v;
+    return geoIpIndex.lookup(v.data.ip);
+  });
+
+  ipcMain.handle('report:generateWeekly', async (event) => {
+    validateSender(event);
+    const diag = await runDiagnostics().catch(() => null);
+    const outDir = path.join(app.getPath('userData'), 'reports');
+    return await generateWeeklyReport({
+      persistenceStore,
+      prisma,
+      diagnostics: diag,
+      outputDir: outDir,
+    });
+  });
+
+  ipcMain.handle('report:revealPdf', async (event, payload) => {
+    validateSender(event);
+    const rawPath = typeof payload?.filePath === 'string' ? payload.filePath.trim() : '';
+    if (!rawPath) return { ok: false, error: 'Missing report path' };
+    const reportsRoot = path.resolve(path.join(app.getPath('userData'), 'reports'));
+    const resolved = path.resolve(rawPath);
+    if (!resolved.startsWith(reportsRoot + path.sep) || !fs.existsSync(resolved)) {
+      return { ok: false, error: 'Report file not found inside reports directory' };
+    }
+    shell.showItemInFolder(resolved);
+    return { ok: true };
+  });
+
+  ipcMain.handle('vault:getCapability', async (event) => {
+    validateSender(event);
+    return {
+      available: false,
+      algorithm: 'argon2id',
+      reason:
+        'Local Argon2id vault is disabled in this build because Electron v24.21.0 throws ERR_CRYPTO_ARGON2_NOT_SUPPORTED and MSVC C++ build tools are not present for native argon2 bindings. HIBP k-anonymity password breach checking remains active.',
+    };
   });
 
   ipcMain.handle('db:getScans', async (event) => {
@@ -1556,6 +1785,19 @@ app.whenReady().then(async () => {
   schedulerManager.setHooks({
     validatePathFn: validateReadableUserFile,
     getRetentionDaysFn: () => securityStore.getSettings().retentionDays || 30,
+    onWeeklyReportFn: async () => {
+      const settings = securityStore.getSettings();
+      if (!settings.weeklyReportEnabled) return false;
+      const diag = await runDiagnostics().catch(() => null);
+      const outDir = path.join(app.getPath('userData'), 'reports');
+      const rep = await generateWeeklyReport({
+        persistenceStore,
+        prisma: getPrisma(),
+        diagnostics: diag,
+        outputDir: outDir,
+      });
+      return Boolean(rep && rep.ok);
+    },
     recordScanFn: async (item) => {
       try {
         const dbClient = getPrisma();
@@ -1613,6 +1855,32 @@ app.whenReady().then(async () => {
   } catch (err) {
     console.warn("Could not start extension bridge:", err.message);
   }
+
+  try {
+    const savedGeoCsv = securityStore.getSettings().geoIpCsvPath;
+    if (savedGeoCsv && fs.existsSync(savedGeoCsv)) {
+      geoIpIndex.loadCsv(savedGeoCsv);
+    }
+  } catch (_) {}
+
+  alertEngine.setDesktopNotifier(({ title, body }) => {
+    if (Notification.isSupported()) {
+      new Notification({ title, body }).show();
+    }
+  });
+  alertLoopTimer = setInterval(() => {
+    if (isWindowHidden) return;
+    Promise.all([
+      getStats().catch(() => null),
+      runDiagnostics().catch(() => null),
+      getNetworkConnections().catch(() => []),
+    ])
+      .then(([telemetryStats, diagnostics, connections]) =>
+        alertEngine.processSnapshot({ telemetryStats, diagnostics, connections })
+      )
+      .catch(() => {});
+  }, 60000);
+  if (alertLoopTimer.unref) alertLoopTimer.unref();
   
   const mime = {
     '.html': 'text/html',
@@ -1704,6 +1972,7 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', function () {
   try {
+    if (alertLoopTimer) clearInterval(alertLoopTimer);
     extensionBridge.stop();
     fleetManager.stopListener();
     schedulerManager.stop();

@@ -1,10 +1,10 @@
-const { exec, execFile } = require('child_process');
+const { execFile } = require('child_process');
 const { promisify } = require('util');
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
+const { runQueuedPs, runQueuedPsJson, psQueue } = require('./psQueue');
 
 let lastDiagnosticsResult = null;
 
@@ -14,7 +14,10 @@ function getLastDiagnostics() {
 
 async function getDefenderStatus() {
   try {
-    const { stdout } = await execAsync('powershell -NoProfile -Command "Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled,AntispywareEnabled | ConvertTo-Json"', { timeout: 3000 });
+    const stdout = await runQueuedPs(
+      'Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled,AntispywareEnabled | ConvertTo-Json',
+      { timeoutMs: 3500, cacheKey: 'diag:defender', ttlMs: 12000 }
+    );
     const data = JSON.parse(stdout);
     return {
       status: data.RealTimeProtectionEnabled ? "ENABLED" : (data.AMServiceEnabled ? "WARNING" : "DISABLED"),
@@ -36,7 +39,10 @@ async function getDefenderStatus() {
 
 async function getFirewallStatus() {
   try {
-    const { stdout } = await execAsync('powershell -NoProfile -Command "Get-NetFirewallProfile | Select-Object Name,Enabled | ConvertTo-Json"', { timeout: 3000 });
+    const stdout = await runQueuedPs(
+      'Get-NetFirewallProfile | Select-Object Name,Enabled | ConvertTo-Json',
+      { timeoutMs: 3500, cacheKey: 'diag:firewall', ttlMs: 12000 }
+    );
     let profiles = JSON.parse(stdout);
     if (!Array.isArray(profiles)) profiles = [profiles];
     const mapped = profiles.map(p => ({
@@ -60,7 +66,11 @@ async function getFirewallStatus() {
 
 async function getSecureBootStatus() {
   try {
-    const { stdout } = await execAsync('powershell -NoProfile -Command "Confirm-SecureBootUEFI"', { timeout: 2000 });
+    const stdout = await runQueuedPs('Confirm-SecureBootUEFI', {
+      timeoutMs: 2500,
+      cacheKey: 'diag:secureboot',
+      ttlMs: 30000,
+    });
     const trimmed = stdout.trim();
     if (trimmed === 'True') {
       return { status: "ENABLED", enabled: true };
@@ -171,16 +181,8 @@ async function runDiagnostics() {
   return result;
 }
 
-async function runPsJson(psScript, timeoutMs = 4500) {
-  const { stdout } = await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', psScript],
-    { timeout: timeoutMs }
-  );
-  const trimmed = String(stdout || '').trim();
-  if (!trimmed) return [];
-  const parsed = JSON.parse(trimmed);
-  return Array.isArray(parsed) ? parsed : [parsed];
+async function runPsJson(psScript, timeoutMs = 4500, cacheKey = null, ttlMs = 15000) {
+  return runQueuedPsJson(psScript, { timeoutMs, cacheKey, ttlMs });
 }
 
 async function getExtendedInventory() {
@@ -209,11 +211,11 @@ async function getExtendedInventory() {
   }
 
   const [disksRes, startupRes, softwareRes, servicesRes, batteryRes] = await Promise.allSettled([
-    runPsJson('Get-PhysicalDisk | Select-Object FriendlyName,MediaType,HealthStatus,OperationalStatus,Size | ConvertTo-Json -Compress', 4500),
-    runPsJson('Get-CimInstance Win32_StartupCommand | Select-Object -First 30 Name,Command,Location | ConvertTo-Json -Compress', 4500),
-    runPsJson("Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName } | Select-Object -First 35 DisplayName,DisplayVersion,Publisher | ConvertTo-Json -Compress", 5500),
-    runPsJson('Get-Service | Where-Object { $_.Status -eq "Running" } | Select-Object -First 35 Name,DisplayName,StartType,Status | ConvertTo-Json -Compress', 4000),
-    runPsJson('Get-CimInstance Win32_Battery | Select-Object -First 1 Name,EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress', 3000),
+    runPsJson('Get-PhysicalDisk | Select-Object FriendlyName,MediaType,HealthStatus,OperationalStatus,Size | ConvertTo-Json -Compress', 4500, 'inv:disks', 20000),
+    runPsJson('Get-CimInstance Win32_StartupCommand | Select-Object -First 30 Name,Command,Location | ConvertTo-Json -Compress', 4500, 'inv:startup', 20000),
+    runPsJson("Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName } | Select-Object -First 35 DisplayName,DisplayVersion,Publisher | ConvertTo-Json -Compress", 5500, 'inv:software', 30000),
+    runPsJson('Get-Service | Where-Object { $_.Status -eq "Running" } | Select-Object -First 35 Name,DisplayName,StartType,Status | ConvertTo-Json -Compress', 4000, 'inv:services', 12000),
+    runPsJson('Get-CimInstance Win32_Battery | Select-Object -First 1 Name,EstimatedChargeRemaining,BatteryStatus | ConvertTo-Json -Compress', 3000, 'inv:battery', 15000),
   ]);
 
   const disks =
@@ -314,4 +316,13 @@ async function executeSafeRemediation(actionId) {
   return { ok: false, action, error: `Unsupported remediation action '${action}'.` };
 }
 
-module.exports = { runDiagnostics, getLastDiagnostics, getExtendedInventory, executeSafeRemediation };
+module.exports = {
+  runDiagnostics,
+  getLastDiagnostics,
+  getExtendedInventory,
+  executeSafeRemediation,
+  invalidateDiagnosticsCache: () => {
+    psQueue.invalidate('diag:');
+    psQueue.invalidate('inv:');
+  },
+};

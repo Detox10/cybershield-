@@ -31,6 +31,8 @@ import {
   glassToast,
 } from "@/components/glass";
 import { DiagnosticsResult } from "@/components/cs2/types";
+import { ConsentConfirmDialog } from "@/components/cs2/ConsentConfirmDialog";
+import { downloadCsvFile, downloadJsonFile } from "@/lib/exportUtils";
 
 interface ProcessRow {
   pid: number;
@@ -48,6 +50,14 @@ interface ConnectionRow {
   remotePort: string;
   state: string;
   pid: number;
+  processName?: string;
+  geo?: {
+    countryCode?: string | null;
+    countryName?: string | null;
+    org?: string | null;
+    message?: string;
+    isPrivate?: boolean;
+  };
 }
 
 export const DeviceDiagnosticsFlow: React.FC = () => {
@@ -61,10 +71,77 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
   const [isCheckingPosture, setIsCheckingPosture] = useState(false);
   const [socketFilter, setSocketFilter] = useState<"ALL" | "ESTABLISHED" | "LISTENING">("ALL");
   const [expandedRules, setExpandedRules] = useState<Record<string, boolean>>({});
-  const [diagTab, setDiagTab] = useState<"POSTURE" | "HARDWARE" | "STARTUP" | "SOCKETS">("POSTURE");
+  const [diagTab, setDiagTab] = useState<"POSTURE" | "HARDWARE" | "STARTUP" | "EVENTLOG" | "UPDATES" | "SOCKETS">("POSTURE");
   const [inventory, setInventory] = useState<any>(null);
   const [isLoadingInventory, setIsLoadingInventory] = useState(false);
   const [remediatingAction, setRemediatingAction] = useState<string | null>(null);
+
+  // Prompt 6 Admin Tools state: Event Logs, Startup/Tasks manager, winget Updates, Local GeoIP lookup
+  const [eventLogName, setEventLogName] = useState<"Application" | "System" | "Security">("Application");
+  const [eventLogLevel, setEventLogLevel] = useState<"ALL" | "CRITICAL" | "ERROR" | "WARNING" | "INFO">("ALL");
+  const [eventLogSearch, setEventLogSearch] = useState("");
+  const [eventLogRes, setEventLogRes] = useState<{ ok: boolean; events: any[]; accessDenied?: boolean; error?: string } | null>(null);
+  const [isLoadingEvents, setIsLoadingEvents] = useState(false);
+
+  const [startupAdmin, setStartupAdmin] = useState<{ startupItems: any[]; scheduledTasks: any[] }>({ startupItems: [], scheduledTasks: [] });
+  const [isLoadingStartupAdmin, setIsLoadingStartupAdmin] = useState(false);
+
+  const [wingetState, setWingetState] = useState<{ ok: boolean; available: boolean; updates: any[]; error?: string } | null>(null);
+  const [isLoadingWinget, setIsLoadingWinget] = useState(false);
+
+  const [geoIpInput, setGeoIpInput] = useState("");
+  const [geoLookupRes, setGeoLookupRes] = useState<any>(null);
+
+  const [pendingConsent, setPendingConsent] = useState<{
+    title: string;
+    description: string;
+    targetLabel: string;
+    actionLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [consentBusy, setConsentBusy] = useState(false);
+
+  const loadEventLogs = useCallback(async (logName = eventLogName, level = eventLogLevel, search = eventLogSearch) => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.getEventLogs) return;
+    setIsLoadingEvents(true);
+    try {
+      const res = await cy.getEventLogs({ logName, level, hours: 72, limit: 80, search });
+      setEventLogRes(res);
+    } finally {
+      setIsLoadingEvents(false);
+    }
+  }, [eventLogName, eventLogLevel, eventLogSearch]);
+
+  const loadStartupAdmin = useCallback(async () => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.listStartupAndTasks) return;
+    setIsLoadingStartupAdmin(true);
+    try {
+      const res = await cy.listStartupAndTasks();
+      if (res?.ok) {
+        setStartupAdmin({
+          startupItems: Array.isArray(res.startupItems) ? res.startupItems : [],
+          scheduledTasks: Array.isArray(res.scheduledTasks) ? res.scheduledTasks : [],
+        });
+      }
+    } finally {
+      setIsLoadingStartupAdmin(false);
+    }
+  }, []);
+
+  const loadWingetUpdates = useCallback(async () => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.checkWingetUpdates) return;
+    setIsLoadingWinget(true);
+    try {
+      const res = await cy.checkWingetUpdates();
+      setWingetState(res);
+    } finally {
+      setIsLoadingWinget(false);
+    }
+  }, []);
 
   const fetchInventory = useCallback(async () => {
     setIsLoadingInventory(true);
@@ -202,7 +279,8 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
     fetchHostTelemetry();
     runSecurityPostureCheck();
     fetchInventory();
-  }, [fetchHostTelemetry, runSecurityPostureCheck, fetchInventory]);
+    loadStartupAdmin();
+  }, [fetchHostTelemetry, runSecurityPostureCheck, fetchInventory, loadStartupAdmin]);
 
   useEffect(() => {
     const onRun = () => {
@@ -304,11 +382,29 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
       },
       {
         key: "pid",
-        header: "PID",
+        header: "Process / PID",
         align: "right",
         sortable: true,
         sortValue: (r) => r.pid,
-        render: (r) => <span className="font-mono tabular-nums">{r.pid}</span>,
+        render: (r) => (
+          <div className="text-right">
+            <div className="text-[11px] font-semibold truncate max-w-[120px]" style={{ color: "var(--cs-text-primary)" }}>
+              {r.processName || "Process"}
+            </div>
+            <div className="font-mono text-[10px] tabular-nums" style={{ color: "var(--cs-text-muted)" }}>
+              PID {r.pid}
+            </div>
+          </div>
+        ),
+      },
+      {
+        key: "geo",
+        header: "GeoIP / Scope",
+        render: (r) => (
+          <span className="text-[10px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
+            {r.geo?.countryCode ? `${r.geo.countryCode}${r.geo.org ? ` • ${r.geo.org}` : ""}` : r.state === "LISTENING" ? "Host Bind" : "Unmapped"}
+          </span>
+        ),
       },
       {
         key: "state",
@@ -432,16 +528,22 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
 
       {/* Section Toolbar & Export Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <SegmentedControl<"POSTURE" | "HARDWARE" | "STARTUP" | "SOCKETS">
+        <SegmentedControl<"POSTURE" | "HARDWARE" | "STARTUP" | "EVENTLOG" | "UPDATES" | "SOCKETS">
           size="md"
           ariaLabel="Diagnostics view section"
           value={diagTab}
-          onChange={setDiagTab}
+          onChange={(nextTab) => {
+            setDiagTab(nextTab);
+            if (nextTab === "EVENTLOG" && !eventLogRes) loadEventLogs();
+            if (nextTab === "UPDATES" && !wingetState) loadWingetUpdates();
+          }}
           options={[
             { id: "POSTURE", label: "Posture & Fixes" },
             { id: "HARDWARE", label: "Hardware & SMART", badge: inventory?.disks?.length || 0 },
-            { id: "STARTUP", label: "Startup & Apps", badge: inventory?.startupItems?.length || 0 },
-            { id: "SOCKETS", label: "Sockets & Processes", badge: connections.length },
+            { id: "STARTUP", label: "Startup & Tasks", badge: startupAdmin.startupItems.length || inventory?.startupItems?.length || 0 },
+            { id: "EVENTLOG", label: "Event Log", badge: eventLogRes?.events?.length || 0 },
+            { id: "UPDATES", label: "Updates", badge: wingetState?.updates?.length || 0 },
+            { id: "SOCKETS", label: "Network Monitor", badge: connections.length },
           ]}
         />
 
@@ -734,161 +836,598 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
         </div>
       )}
 
-      {/* Startup Entries & Installed Applications */}
+      {/* Startup & Scheduled Tasks Manager + Installed Software */}
       {diagTab === "STARTUP" && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          <div className="xl:col-span-6">
-            <GlassCard title="Startup Autorun Entries" subtitle="Win32_StartupCommand registry & startup commands">
-              <DataTable<any>
-                rows={inventory?.startupItems || []}
-                getRowKey={(r, idx) => `${r.name}-${idx}`}
-                searchable
-                searchPlaceholder="Filter startup programs..."
-                height={340}
-                loading={isLoadingInventory && !inventory}
-                emptyTitle="No startup items found"
-                emptyDescription="Win32_StartupCommand returned zero entries."
-                columns={[
-                  {
-                    key: "name",
-                    header: "Program",
-                    sortable: true,
-                    sortValue: (r) => r.name || "",
-                    render: (r) => (
-                      <div className="max-w-[260px]">
-                        <div className="font-semibold flex items-center gap-1.5 truncate" style={{ color: "var(--cs-text-primary)" }}>
-                          <PlayCircle className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--cs-accent)" }} />
-                          <span className="truncate">{r.name}</span>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-6">
+              <GlassCard
+                title="Startup Autorun Manager (Consent-Gated)"
+                subtitle="HKCU/HKLM Run keys with Authenticode check. HKCU items support instant disable & restore."
+                headerActions={
+                  <div className="flex items-center gap-2">
+                    <GlassButton variant="secondary" size="sm" loading={isLoadingStartupAdmin} onClick={loadStartupAdmin}>
+                      Refresh
+                    </GlassButton>
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        downloadCsvFile(
+                          `cybershield-startup-${new Date().toISOString().slice(0, 10)}.csv`,
+                          ["Name", "Scope", "Enabled", "Signature", "Command"],
+                          startupAdmin.startupItems.map((s) => [s.name, s.scope, s.enabled, s.signatureStatus || "Unknown", s.command])
+                        );
+                        glassToast.success("Exported Startup CSV");
+                      }}
+                    >
+                      CSV
+                    </GlassButton>
+                  </div>
+                }
+              >
+                <DataTable<any>
+                  rows={startupAdmin.startupItems}
+                  getRowKey={(r, idx) => `${r.id || r.name}-${idx}`}
+                  searchable
+                  searchPlaceholder="Filter startup programs..."
+                  height={320}
+                  loading={isLoadingStartupAdmin}
+                  emptyTitle="No startup items detected"
+                  emptyDescription="Click Refresh to enumerate HKCU and HKLM Run keys."
+                  columns={[
+                    {
+                      key: "name",
+                      header: "Program",
+                      sortable: true,
+                      sortValue: (r) => r.name || "",
+                      render: (r) => (
+                        <div className="max-w-[230px]">
+                          <div className="font-semibold flex items-center gap-1.5 truncate" style={{ color: "var(--cs-text-primary)" }}>
+                            <PlayCircle className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--cs-accent)" }} />
+                            <span className="truncate">{r.name}</span>
+                          </div>
+                          <div className="text-[10px] font-mono truncate" style={{ color: "var(--cs-text-muted)" }}>
+                            {r.command}
+                          </div>
                         </div>
-                        <div className="text-[10px] font-mono truncate" style={{ color: "var(--cs-text-muted)" }}>
-                          {r.command}
+                      ),
+                    },
+                    {
+                      key: "signature",
+                      header: "Sig / State",
+                      render: (r) => (
+                        <div className="flex flex-col gap-1">
+                          <StatusPill tone={r.enabled ? "healthy" : "warn"} label={r.enabled ? `${r.scope} Enabled` : "Disabled"} size="sm" />
+                          <span className="text-[10px] font-mono" style={{ color: r.signatureStatus && r.signatureStatus !== "Valid" ? "var(--cs-critical-text)" : "var(--cs-text-muted)" }}>
+                            {r.signatureStatus || "N/A"}
+                          </span>
                         </div>
-                      </div>
-                    ),
-                  },
-                  {
-                    key: "location",
-                    header: "Source",
-                    render: (r) => (
-                      <span className="text-[11px] font-mono truncate block max-w-[140px]" style={{ color: "var(--cs-text-secondary)" }}>
-                        {r.location}
-                      </span>
-                    ),
-                  },
-                ]}
-              />
-            </GlassCard>
+                      ),
+                    },
+                    {
+                      key: "actions",
+                      header: "Action",
+                      align: "right",
+                      render: (r) =>
+                        r.criticalGuard || r.scope === "HKLM" ? (
+                          <span className="text-[10px]" style={{ color: "var(--cs-text-muted)" }}>
+                            {r.criticalGuard ? "OS Protected" : "Admin HKLM"}
+                          </span>
+                        ) : (
+                          <GlassButton
+                            variant={r.enabled ? "danger" : "secondary"}
+                            size="sm"
+                            onClick={() =>
+                              setPendingConsent({
+                                title: `${r.enabled ? "Disable" : "Enable"} Startup Entry`,
+                                description: `${r.enabled ? "Move HKCU Run entry to CyberShield disabled registry backup so it does not auto-launch." : "Restore HKCU Run entry to active Windows startup."} Logged to tamper-evident audit chain.`,
+                                targetLabel: `${r.name} (${r.command})`,
+                                actionLabel: r.enabled ? "Disable Startup Item" : "Restore Startup Item",
+                                danger: r.enabled,
+                                onConfirm: async () => {
+                                  const cy = (window as any).cybershield;
+                                  const res = await cy.toggleStartupOrTask({
+                                    itemKind: "STARTUP_ITEM",
+                                    id: r.id,
+                                    name: r.name,
+                                    location: r.location,
+                                    command: r.command,
+                                    enable: !r.enabled,
+                                  });
+                                  if (res?.ok) {
+                                    glassToast.success(res.message);
+                                    await loadStartupAdmin();
+                                  } else {
+                                    glassToast.error("Startup Toggle Failed", res?.error || "Access denied");
+                                  }
+                                },
+                              })
+                            }
+                          >
+                            {r.enabled ? "Disable" : "Enable"}
+                          </GlassButton>
+                        ),
+                    },
+                  ]}
+                />
+              </GlassCard>
+            </div>
+
+            <div className="xl:col-span-6">
+              <GlassCard title="User Scheduled Tasks (Non-Microsoft)" subtitle="Inspect and toggle non-OS Windows Scheduled Tasks with audit trail">
+                <DataTable<any>
+                  rows={startupAdmin.scheduledTasks}
+                  getRowKey={(r, idx) => `${r.id || r.name}-${idx}`}
+                  searchable
+                  searchPlaceholder="Search scheduled tasks..."
+                  height={320}
+                  loading={isLoadingStartupAdmin}
+                  emptyTitle="No non-Microsoft scheduled tasks found"
+                  emptyDescription="Only custom or third-party tasks outside \\Microsoft\\Windows are listed."
+                  columns={[
+                    {
+                      key: "name",
+                      header: "Task Name",
+                      sortable: true,
+                      sortValue: (r) => r.name || "",
+                      render: (r) => (
+                        <div className="max-w-[230px]">
+                          <div className="font-semibold truncate" style={{ color: "var(--cs-text-primary)" }}>{r.name}</div>
+                          <div className="text-[10px] font-mono truncate" style={{ color: "var(--cs-text-muted)" }}>{r.command || r.taskPath}</div>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: "state",
+                      header: "State",
+                      render: (r) => <StatusPill tone={r.enabled ? "healthy" : "warn"} label={r.state || "Unknown"} size="sm" />,
+                    },
+                    {
+                      key: "toggle",
+                      header: "Action",
+                      align: "right",
+                      render: (r) =>
+                        r.criticalGuard ? (
+                          <span className="text-[10px]" style={{ color: "var(--cs-text-muted)" }}>Protected</span>
+                        ) : (
+                          <GlassButton
+                            variant={r.enabled ? "danger" : "secondary"}
+                            size="sm"
+                            onClick={() =>
+                              setPendingConsent({
+                                title: `${r.enabled ? "Disable" : "Enable"} Scheduled Task`,
+                                description: "Modifies Windows Task Scheduler state and records this action in the SHA-256 policy audit chain.",
+                                targetLabel: `${r.taskPath}${r.name}`,
+                                actionLabel: r.enabled ? "Disable Task" : "Enable Task",
+                                danger: r.enabled,
+                                onConfirm: async () => {
+                                  const cy = (window as any).cybershield;
+                                  const res = await cy.toggleStartupOrTask({
+                                    itemKind: "SCHEDULED_TASK",
+                                    id: r.id,
+                                    name: r.name,
+                                    taskPath: r.taskPath || "\\",
+                                    command: r.command || "",
+                                    enable: !r.enabled,
+                                  });
+                                  if (res?.ok) {
+                                    glassToast.success(res.message);
+                                    await loadStartupAdmin();
+                                  } else {
+                                    glassToast.error("Task Toggle Failed", res?.error || "Access denied (may require Admin)");
+                                  }
+                                },
+                              })
+                            }
+                          >
+                            {r.enabled ? "Disable" : "Enable"}
+                          </GlassButton>
+                        ),
+                    },
+                  ]}
+                />
+              </GlassCard>
+            </div>
           </div>
 
-          <div className="xl:col-span-6">
-            <GlassCard title="Installed Applications Inventory" subtitle="HKLM Uninstall registry sample">
-              <DataTable<any>
-                rows={inventory?.installedSoftware || []}
-                getRowKey={(r, idx) => `${r.name}-${idx}`}
-                searchable
-                searchPlaceholder="Search installed apps or publisher..."
-                height={340}
-                loading={isLoadingInventory && !inventory}
-                columns={[
-                  {
-                    key: "name",
-                    header: "Application",
-                    sortable: true,
-                    sortValue: (r) => r.name || "",
-                    render: (r) => (
-                      <div className="max-w-[260px]">
-                        <div className="font-semibold flex items-center gap-1.5 truncate" style={{ color: "var(--cs-text-primary)" }}>
-                          <Package className="w-3.5 h-3.5 opacity-60 shrink-0" />
-                          <span className="truncate">{r.name}</span>
-                        </div>
-                        <div className="text-[10px] truncate" style={{ color: "var(--cs-text-muted)" }}>
-                          {r.publisher}
-                        </div>
+          <GlassCard title="Installed Applications Inventory" subtitle="HKLM Uninstall registry sample">
+            <DataTable<any>
+              rows={inventory?.installedSoftware || []}
+              getRowKey={(r, idx) => `${r.name}-${idx}`}
+              searchable
+              searchPlaceholder="Search installed apps or publisher..."
+              height={260}
+              loading={isLoadingInventory && !inventory}
+              columns={[
+                {
+                  key: "name",
+                  header: "Application",
+                  sortable: true,
+                  sortValue: (r) => r.name || "",
+                  render: (r) => (
+                    <div className="max-w-[260px]">
+                      <div className="font-semibold flex items-center gap-1.5 truncate" style={{ color: "var(--cs-text-primary)" }}>
+                        <Package className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                        <span className="truncate">{r.name}</span>
                       </div>
-                    ),
-                  },
-                  {
-                    key: "version",
-                    header: "Version",
-                    align: "right",
-                    render: (r) => (
-                      <span className="font-mono text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
-                        {r.version}
-                      </span>
-                    ),
-                  },
+                      <div className="text-[10px] truncate" style={{ color: "var(--cs-text-muted)" }}>
+                        {r.publisher}
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  key: "version",
+                  header: "Version",
+                  align: "right",
+                  render: (r) => (
+                    <span className="font-mono text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                      {r.version}
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </GlassCard>
+        </div>
+      )}
+
+      {/* Windows Event Log Viewer */}
+      {diagTab === "EVENTLOG" && (
+        <GlassCard
+          title="Windows Event Log Inspector"
+          subtitle="Live Win32 Event Viewer channels (Application, System, Security)"
+          headerActions={
+            <div className="flex flex-wrap items-center gap-2">
+              <SegmentedControl<"Application" | "System" | "Security">
+                size="sm"
+                ariaLabel="Event log channel"
+                value={eventLogName}
+                onChange={(val) => {
+                  setEventLogName(val);
+                  loadEventLogs(val, eventLogLevel, eventLogSearch);
+                }}
+                options={[
+                  { id: "Application", label: "Application" },
+                  { id: "System", label: "System" },
+                  { id: "Security", label: "Security" },
                 ]}
               />
-            </GlassCard>
+              <select
+                aria-label="Event log severity"
+                value={eventLogLevel}
+                onChange={(e) => {
+                  const lvl = e.target.value as any;
+                  setEventLogLevel(lvl);
+                  loadEventLogs(eventLogName, lvl, eventLogSearch);
+                }}
+                className="h-8 px-2.5 rounded-full border text-xs cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              >
+                <option value="ALL">All Levels</option>
+                <option value="CRITICAL">Critical</option>
+                <option value="ERROR">Error</option>
+                <option value="WARNING">Warning</option>
+                <option value="INFO">Info</option>
+              </select>
+              <GlassButton
+                variant="secondary"
+                size="sm"
+                loading={isLoadingEvents}
+                onClick={() => loadEventLogs()}
+              >
+                Refresh
+              </GlassButton>
+              <GlassButton
+                variant="secondary"
+                size="sm"
+                disabled={!eventLogRes?.events?.length}
+                onClick={() => {
+                  downloadCsvFile(
+                    `cybershield-eventlog-${eventLogName}-${new Date().toISOString().slice(0, 10)}.csv`,
+                    ["Time", "EventID", "Level", "Provider", "Message"],
+                    (eventLogRes?.events || []).map((ev) => [ev.timeCreated, ev.eventId, ev.level, ev.provider, ev.message])
+                  );
+                  glassToast.success("Exported Event Log CSV");
+                }}
+              >
+                Export CSV
+              </GlassButton>
+            </div>
+          }
+        >
+          {eventLogRes?.accessDenied && (
+            <div className="mb-3 p-3 rounded-2xl cs-glass-subtle text-xs" style={{ color: "var(--cs-warning-text)" }}>
+              <strong>Access Restricted:</strong> {eventLogRes.error}
+            </div>
+          )}
+          <div className="mb-3 flex gap-2">
+            <input
+              type="text"
+              value={eventLogSearch}
+              onChange={(e) => setEventLogSearch(e.target.value)}
+              placeholder="Search Event ID, provider, or message..."
+              className="flex-1 h-9 px-3 rounded-xl border text-xs cs-glass"
+              style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+            />
+            <GlassButton variant="primary" size="sm" onClick={() => loadEventLogs()}>
+              Query Log
+            </GlassButton>
+          </div>
+          <DataTable<any>
+            rows={eventLogRes?.events || []}
+            getRowKey={(r, i) => `${r.eventId}-${r.timeCreated}-${i}`}
+            height={340}
+            loading={isLoadingEvents}
+            emptyTitle={eventLogRes?.accessDenied ? "Privilege Required" : "No events matched query"}
+            emptyDescription={eventLogRes?.error || "Adjust channel or severity filter and click Query Log."}
+            columns={[
+              {
+                key: "level",
+                header: "Level / ID",
+                render: (r) => (
+                  <div className="space-y-0.5">
+                    <StatusPill
+                      tone={/critical|error/i.test(r.level) ? "critical" : /warn/i.test(r.level) ? "warn" : "neutral"}
+                      label={r.level}
+                      size="sm"
+                    />
+                    <div className="font-mono text-[10px]" style={{ color: "var(--cs-text-muted)" }}>ID {r.eventId}</div>
+                  </div>
+                ),
+              },
+              {
+                key: "provider",
+                header: "Provider & Message",
+                render: (r) => (
+                  <div className="max-w-xl">
+                    <div className="font-semibold text-xs" style={{ color: "var(--cs-text-primary)" }}>{r.provider}</div>
+                    <div className="text-[11px] line-clamp-2" style={{ color: "var(--cs-text-secondary)" }}>{r.message}</div>
+                  </div>
+                ),
+              },
+              {
+                key: "time",
+                header: "Timestamp",
+                align: "right",
+                render: (r) => (
+                  <span className="font-mono text-[10px]" style={{ color: "var(--cs-text-muted)" }}>
+                    {String(r.timeCreated || "").slice(0, 19).replace("T", " ")}
+                  </span>
+                ),
+              },
+            ]}
+          />
+        </GlassCard>
+      )}
+
+      {/* winget Software Updates */}
+      {diagTab === "UPDATES" && (
+        <GlassCard
+          title="Software Update Center (Windows winget)"
+          subtitle="Checks installed packages against official Windows Package Manager repositories; updates require consent"
+          headerActions={
+            <GlassButton variant="primary" size="sm" loading={isLoadingWinget} onClick={loadWingetUpdates}>
+              Check Updates
+            </GlassButton>
+          }
+        >
+          {wingetState && !wingetState.available ? (
+            <div className="p-4 rounded-2xl cs-glass-subtle text-xs" style={{ color: "var(--cs-warning-text)" }}>
+              <strong>winget Unavailable:</strong> {wingetState.error}
+            </div>
+          ) : (
+            <DataTable<any>
+              rows={wingetState?.updates || []}
+              getRowKey={(r, i) => `${r.id}-${i}`}
+              height={320}
+              loading={isLoadingWinget}
+              searchable
+              searchPlaceholder="Filter packages..."
+              emptyTitle="All Checked Packages Up to Date"
+              emptyDescription={wingetState?.error || "Click Check Updates to query winget for available upgrades."}
+              columns={[
+                {
+                  key: "name",
+                  header: "Package",
+                  render: (r) => (
+                    <div>
+                      <div className="font-semibold text-xs" style={{ color: "var(--cs-text-primary)" }}>{r.name}</div>
+                      <div className="font-mono text-[10px]" style={{ color: "var(--cs-text-muted)" }}>{r.id}</div>
+                    </div>
+                  ),
+                },
+                {
+                  key: "versions",
+                  header: "Current -> Available",
+                  render: (r) => (
+                    <span className="font-mono text-[11px]">
+                      {r.currentVersion} &rarr; <strong style={{ color: "var(--cs-accent)" }}>{r.availableVersion}</strong>
+                    </span>
+                  ),
+                },
+                {
+                  key: "action",
+                  header: "Upgrade",
+                  align: "right",
+                  render: (r) => (
+                    <GlassButton
+                      variant="primary"
+                      size="sm"
+                      onClick={() =>
+                        setPendingConsent({
+                          title: `Upgrade Package via winget`,
+                          description: "Runs winget upgrade cleanly without shell execution and records an audit entry.",
+                          targetLabel: `${r.name} (${r.id}: ${r.currentVersion} -> ${r.availableVersion})`,
+                          actionLabel: "Install Upgrade",
+                          onConfirm: async () => {
+                            const cy = (window as any).cybershield;
+                            const res = await cy.runWingetUpgrade({ packageId: r.id });
+                            if (res?.ok) {
+                              glassToast.success("Package Upgraded", r.id);
+                              await loadWingetUpdates();
+                            } else {
+                              glassToast.error("Upgrade Failed", res?.error || "winget error");
+                            }
+                          },
+                        })
+                      }
+                    >
+                      Update
+                    </GlassButton>
+                  ),
+                },
+              ]}
+            />
+          )}
+        </GlassCard>
+      )}
+
+      {/* TCP Connections, Local GeoIP & Virtualized Processes */}
+      {diagTab === "SOCKETS" && (
+        <div className="space-y-4">
+          <GlassCard
+            title="Offline IP Prefix / GeoIP Inspector"
+            subtitle="Checks private RFC1918 subnets or a user-loaded local GeoIP CSV file in Settings (zero network lookup)"
+          >
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <input
+                type="text"
+                value={geoIpInput}
+                onChange={(e) => setGeoIpInput(e.target.value)}
+                placeholder="Enter IP address to inspect (e.g., 1.1.1.1 or 192.168.1.1)..."
+                className="flex-1 min-w-[220px] h-9 px-3 rounded-xl border font-mono cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+              <GlassButton
+                variant="primary"
+                size="sm"
+                onClick={async () => {
+                  const cy = (window as any).cybershield;
+                  if (!cy?.lookupIpGeo || !geoIpInput.trim()) return;
+                  const res = await cy.lookupIpGeo({ ip: geoIpInput.trim() });
+                  setGeoLookupRes(res);
+                }}
+              >
+                Lookup Offline
+              </GlassButton>
+              <GlassButton
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  downloadCsvFile(
+                    `cybershield-sockets-${new Date().toISOString().slice(0, 10)}.csv`,
+                    ["Proto", "Local", "Remote", "PID", "Process", "State", "GeoIP"],
+                    filteredConnections.map((c) => [
+                      c.protocol,
+                      `${c.localAddress}:${c.localPort}`,
+                      `${c.remoteAddress}:${c.remotePort}`,
+                      c.pid,
+                      c.processName || "Unknown",
+                      c.state,
+                      c.geo?.message || "",
+                    ])
+                  );
+                  glassToast.success("Exported Network Connections CSV");
+                }}
+              >
+                Export CSV
+              </GlassButton>
+            </div>
+            {geoLookupRes && (
+              <div className="mt-2.5 p-2.5 rounded-xl cs-glass-subtle text-xs font-mono">
+                {geoLookupRes.ok ? geoLookupRes.message : geoLookupRes.error}
+              </div>
+            )}
+          </GlassCard>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div className="xl:col-span-7">
+              <GlassCard
+                title="Active TCP Connections"
+                subtitle="Read-only netstat socket table with process &amp; optional local GeoIP scope"
+                headerActions={
+                  <SegmentedControl<"ALL" | "ESTABLISHED" | "LISTENING">
+                    size="sm"
+                    ariaLabel="TCP state filter"
+                    value={socketFilter}
+                    onChange={setSocketFilter}
+                    options={[
+                      { id: "ALL", label: "All", badge: connections.length },
+                      { id: "ESTABLISHED", label: "Established" },
+                      { id: "LISTENING", label: "Listening", badge: listeningCount },
+                    ]}
+                  />
+                }
+              >
+                <DataTable<ConnectionRow>
+                  rows={filteredConnections}
+                  columns={socketCols}
+                  getRowKey={(r) => r.id}
+                  searchable
+                  searchPlaceholder="Filter by IP, port, process, or PID..."
+                  searchFilter={(r, q) =>
+                    `${r.localAddress}:${r.localPort} ${r.remoteAddress}:${r.remotePort} ${r.processName || ""} ${r.pid} ${r.state}`
+                      .toLowerCase()
+                      .includes(q)
+                  }
+                  loading={isLoadingHost && connections.length === 0}
+                  height={340}
+                  expandable
+                  emptyTitle="No sockets match filter"
+                  emptyDescription="Try switching to All or refreshing host network sockets."
+                />
+              </GlassCard>
+            </div>
+
+            <div className="xl:col-span-5">
+              <GlassCard
+                title="Host Process Table (Virtualized)"
+                subtitle={`${processes.length} active Windows processes`}
+              >
+                <DataTable<ProcessRow>
+                  rows={processes}
+                  columns={processCols}
+                  getRowKey={(r, i) => `${r.pid}-${r.name}-${i}`}
+                  searchable
+                  searchPlaceholder="Search process name or PID..."
+                  searchFilter={(r, q) =>
+                    r.name.toLowerCase().includes(q) || String(r.pid).includes(q)
+                  }
+                  loading={isLoadingHost && processes.length === 0}
+                  height={340}
+                  rowHeight={42}
+                  expandable
+                  emptyTitle="No matching processes"
+                  emptyDescription="Search by executable name or numeric PID."
+                />
+              </GlassCard>
+            </div>
           </div>
         </div>
       )}
 
-      {/* TCP Connections & Virtualized Processes */}
-      {diagTab === "SOCKETS" && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          <div className="xl:col-span-7">
-            <GlassCard
-              title="Active TCP Connections"
-              subtitle="Read-only netstat socket table"
-              headerActions={
-                <SegmentedControl<"ALL" | "ESTABLISHED" | "LISTENING">
-                  size="sm"
-                  ariaLabel="TCP state filter"
-                  value={socketFilter}
-                  onChange={setSocketFilter}
-                  options={[
-                    { id: "ALL", label: "All", badge: connections.length },
-                    { id: "ESTABLISHED", label: "Established" },
-                    { id: "LISTENING", label: "Listening", badge: listeningCount },
-                  ]}
-                />
-              }
-            >
-              <DataTable<ConnectionRow>
-                rows={filteredConnections}
-                columns={socketCols}
-                getRowKey={(r) => r.id}
-                searchable
-                searchPlaceholder="Filter by IP, port, or PID..."
-                searchFilter={(r, q) =>
-                  `${r.localAddress}:${r.localPort} ${r.remoteAddress}:${r.remotePort} ${r.pid} ${r.state}`
-                    .toLowerCase()
-                    .includes(q)
-                }
-                loading={isLoadingHost && connections.length === 0}
-                height={340}
-                expandable
-                emptyTitle="No sockets match filter"
-                emptyDescription="Try switching to All or refreshing host network sockets."
-              />
-            </GlassCard>
-          </div>
-
-          <div className="xl:col-span-5">
-            <GlassCard
-              title="Host Process Table (Virtualized)"
-              subtitle={`${processes.length} active Windows processes`}
-            >
-              <DataTable<ProcessRow>
-                rows={processes}
-                columns={processCols}
-                getRowKey={(r, i) => `${r.pid}-${r.name}-${i}`}
-                searchable
-                searchPlaceholder="Search process name or PID..."
-                searchFilter={(r, q) =>
-                  r.name.toLowerCase().includes(q) || String(r.pid).includes(q)
-                }
-                loading={isLoadingHost && processes.length === 0}
-                height={340}
-                rowHeight={42}
-                expandable
-                emptyTitle="No matching processes"
-                emptyDescription="Search by executable name or numeric PID."
-              />
-            </GlassCard>
-          </div>
-        </div>
+      {pendingConsent && (
+        <ConsentConfirmDialog
+          open={Boolean(pendingConsent)}
+          title={pendingConsent.title}
+          effectDescription={pendingConsent.description}
+          targetLabel={pendingConsent.targetLabel}
+          confirmLabel={pendingConsent.actionLabel}
+          danger={pendingConsent.danger}
+          isSubmitting={consentBusy}
+          onCancel={() => setPendingConsent(null)}
+          onConfirm={async () => {
+            setConsentBusy(true);
+            try {
+              await pendingConsent.onConfirm();
+            } finally {
+              setConsentBusy(false);
+              setPendingConsent(null);
+            }
+          }}
+        />
       )}
     </div>
   );

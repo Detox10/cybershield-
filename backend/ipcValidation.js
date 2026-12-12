@@ -87,6 +87,65 @@ const userSettingsSchema = z.object({
   turnUrl: z.string().trim().max(512).optional(),
   turnUsername: z.string().trim().max(128).optional(),
   maxTransferMb: z.number().int().min(5).max(250).optional(),
+  notifyDesktop: z.boolean().optional(),
+  webhookUrl: z.string().trim().max(512).optional(),
+  telegramChatId: z.string().trim().max(128).optional(),
+  smtpHost: z.string().trim().max(256).optional(),
+  smtpPort: z.number().int().min(1).max(65535).optional(),
+  smtpSecure: z.boolean().optional(),
+  smtpUser: z.string().trim().max(256).optional(),
+  smtpTo: z.string().trim().max(256).optional(),
+  geoIpCsvPath: z.string().trim().max(1024).optional(),
+  weeklyReportEnabled: z.boolean().optional(),
+  outboundAlertThresholdMbps: z.number().min(1).max(10000).optional(),
+  onboardingCompleted: z.boolean().optional(),
+});
+
+const alertIdSchema = z.object({
+  id: nonEmptySafeStr(128),
+});
+
+const alertSnoozeSchema = z.object({
+  id: nonEmptySafeStr(128),
+  minutes: z.number().int().min(5).max(10080).optional().default(60),
+});
+
+const alertTestSchema = z.object({
+  channel: z.enum(['desktop', 'webhook', 'telegram', 'smtp']),
+});
+
+const eventLogQuerySchema = z.object({
+  logName: z.enum(['Application', 'System', 'Security']).optional().default('Application'),
+  level: z.enum(['ALL', 'CRITICAL', 'ERROR', 'WARNING', 'INFO']).optional().default('ALL'),
+  hours: z.number().int().min(1).max(720).optional().default(48),
+  limit: z.number().int().min(10).max(250).optional().default(80),
+  search: z.string().trim().max(120).optional().default(''),
+});
+
+const startupToggleSchema = z.object({
+  itemKind: z.enum(['STARTUP_ITEM', 'SCHEDULED_TASK']),
+  id: nonEmptySafeStr(512),
+  name: nonEmptySafeStr(256),
+  location: z.string().trim().max(512).optional().default(''),
+  command: z.string().trim().max(1024).optional().default(''),
+  taskPath: z.string().trim().max(512).optional().default('\\'),
+  enable: z.boolean(),
+});
+
+const wingetUpgradeSchema = z.object({
+  packageId: z
+    .string()
+    .trim()
+    .min(2)
+    .max(128)
+    .regex(/^[A-Za-z0-9._-]+$/, 'Invalid winget package identifier'),
+});
+
+const ipLookupSchema = z.object({
+  ip: z
+    .string()
+    .trim()
+    .refine((val) => net.isIP(val) !== 0, { message: 'Must be a valid IPv4 or IPv6 address' }),
 });
 
 function validateIpcPayload(schema, payload) {
@@ -114,5 +173,12 @@ module.exports = {
   backupPassphraseSchema,
   scheduleScanSchema,
   userSettingsSchema,
+  alertIdSchema,
+  alertSnoozeSchema,
+  alertTestSchema,
+  eventLogQuerySchema,
+  startupToggleSchema,
+  wingetUpgradeSchema,
+  ipLookupSchema,
   validateIpcPayload,
 };

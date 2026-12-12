@@ -25,6 +25,7 @@ import {
   Lock,
 } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
+import { downloadCsvFile, downloadJsonFile } from "@/lib/exportUtils";
 import {
   ThemeManager,
   ThemeMode,
@@ -88,6 +89,23 @@ export const SettingsFlow: React.FC = () => {
   const [allowlistEntries, setAllowlistEntries] = useState<any[]>([]);
   const [blockedSenders, setBlockedSenders] = useState<any[]>([]);
   const [updateStatus, setUpdateStatus] = useState<any>(null);
+
+  // Prompt 6: Notification Channels, GeoIP CSV & Weekly PDF Settings
+  const [notifyDesktop, setNotifyDesktop] = useState(true);
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [webhookSecretInput, setWebhookSecretInput] = useState("");
+  const [telegramChatId, setTelegramChatId] = useState("");
+  const [telegramTokenInput, setTelegramTokenInput] = useState("");
+  const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState(587);
+  const [smtpSecure, setSmtpSecure] = useState(true);
+  const [smtpUser, setSmtpUser] = useState("");
+  const [smtpPassInput, setSmtpPassInput] = useState("");
+  const [smtpTo, setSmtpTo] = useState("");
+  const [outboundAlertThresholdMbps, setOutboundAlertThresholdMbps] = useState(50);
+  const [weeklyReportEnabled, setWeeklyReportEnabled] = useState(false);
+  const [geoIpStatus, setGeoIpStatus] = useState<any>(null);
+  const [testingChannel, setTestingChannel] = useState<string | null>(null);
 
   const handleVerifyIntegrity = async () => {
     setIsVerifyingIntegrity(true);
@@ -200,6 +218,19 @@ export const SettingsFlow: React.FC = () => {
         if (typeof s?.turnUrl === "string") setTurnUrl(s.turnUrl);
         if (typeof s?.turnUsername === "string") setTurnUsername(s.turnUsername);
         if (s?.maxTransferMb) setMaxTransferMb(s.maxTransferMb);
+        if (typeof s?.notifyDesktop === "boolean") setNotifyDesktop(s.notifyDesktop);
+        if (typeof s?.webhookUrl === "string") setWebhookUrl(s.webhookUrl);
+        if (typeof s?.telegramChatId === "string") setTelegramChatId(s.telegramChatId);
+        if (typeof s?.smtpHost === "string") setSmtpHost(s.smtpHost);
+        if (s?.smtpPort) setSmtpPort(s.smtpPort);
+        if (typeof s?.smtpSecure === "boolean") setSmtpSecure(s.smtpSecure);
+        if (typeof s?.smtpUser === "string") setSmtpUser(s.smtpUser);
+        if (typeof s?.smtpTo === "string") setSmtpTo(s.smtpTo);
+        if (s?.outboundAlertThresholdMbps) setOutboundAlertThresholdMbps(s.outboundAlertThresholdMbps);
+        if (typeof s?.weeklyReportEnabled === "boolean") setWeeklyReportEnabled(s.weeklyReportEnabled);
+      }
+      if (cy?.getGeoIpStatus) {
+        setGeoIpStatus(await cy.getGeoIpStatus());
       }
       if (cy?.getAuditLogs) {
         const logs = await cy.getAuditLogs(25);
@@ -230,7 +261,10 @@ export const SettingsFlow: React.FC = () => {
     loadKeychainAndAudit();
   }, []);
 
-  const handleSaveApiKey = async (provider: "virustotal" | "gemini" | "openai" | "hibp" | "turn", value: string) => {
+  const handleSaveApiKey = async (
+    provider: "virustotal" | "gemini" | "openai" | "hibp" | "turn" | "smtp_pass" | "telegram_token" | "webhook_secret",
+    value: string
+  ) => {
     const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
     if (!cy?.saveApiKey) return;
     setSavingKeyProvider(provider);
@@ -238,7 +272,7 @@ export const SettingsFlow: React.FC = () => {
       const res = await cy.saveApiKey({ provider, apiKey: value });
       if (res?.ok) {
         glassToast.success(
-          value.trim() ? `${provider.toUpperCase()} Key Saved` : `${provider.toUpperCase()} Key Cleared`,
+          value.trim() ? `${provider.toUpperCase()} Secret Saved` : `${provider.toUpperCase()} Secret Cleared`,
           value.trim() ? `Encrypted via ${res.protection}` : "Removed from local keystore"
         );
         if (provider === "virustotal") setVtKeyInput("");
@@ -246,12 +280,31 @@ export const SettingsFlow: React.FC = () => {
         if (provider === "openai") setOpenaiKeyInput("");
         if (provider === "hibp") setHibpKeyInput("");
         if (provider === "turn") setTurnCredInput("");
+        if (provider === "smtp_pass") setSmtpPassInput("");
+        if (provider === "telegram_token") setTelegramTokenInput("");
+        if (provider === "webhook_secret") setWebhookSecretInput("");
         await loadKeychainAndAudit();
       } else {
         glassToast.error("Key Storage Error", res?.error || "Failed");
       }
     } finally {
       setSavingKeyProvider(null);
+    }
+  };
+
+  const handleTestNotificationChannel = async (channel: "desktop" | "webhook" | "telegram" | "smtp") => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.testAlertChannel) return;
+    setTestingChannel(channel);
+    try {
+      const res = await cy.testAlertChannel({ channel });
+      if (res?.ok) {
+        glassToast.success(`${channel.toUpperCase()} Test Sent`, res.message || `Status HTTP ${res.statusCode || 200}`);
+      } else {
+        glassToast.error(`${channel.toUpperCase()} Test Failed`, res?.error || "Delivery failed");
+      }
+    } finally {
+      setTestingChannel(null);
     }
   };
 
@@ -417,6 +470,16 @@ export const SettingsFlow: React.FC = () => {
           maxTransferMb,
           cpuAlertThreshold: cpuThreshold,
           ramAlertThreshold: memThreshold,
+          notifyDesktop,
+          webhookUrl,
+          telegramChatId,
+          smtpHost,
+          smtpPort,
+          smtpSecure,
+          smtpUser,
+          smtpTo,
+          outboundAlertThresholdMbps,
+          weeklyReportEnabled,
         });
       }
       await loadKeychainAndAudit();
@@ -918,6 +981,54 @@ export const SettingsFlow: React.FC = () => {
                 </div>
               </div>
 
+              <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                <div>
+                  <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                    Offline GeoIP CSV Database
+                  </div>
+                  <div className="text-[11px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
+                    {geoIpStatus?.loaded ? `${geoIpStatus.count.toLocaleString()} prefixes loaded (${geoIpStatus.path})` : "No local GeoIP CSV loaded"}
+                  </div>
+                </div>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={async () => {
+                    const cy = (window as any).cybershield;
+                    if (!cy?.selectGeoIpCsv) return;
+                    const res = await cy.selectGeoIpCsv();
+                    if (res?.canceled) return;
+                    if (res?.ok) {
+                      setGeoIpStatus(res);
+                      glassToast.success("GeoIP CSV Loaded", `${res.count.toLocaleString()} prefixes indexed offline`);
+                    } else {
+                      glassToast.error("GeoIP Load Failed", res?.error || "Invalid CSV");
+                    }
+                  }}
+                >
+                  Load CSV
+                </GlassButton>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl cs-glass-subtle">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={weeklyReportEnabled}
+                    onChange={(e) => setWeeklyReportEnabled(e.target.checked)}
+                    className="accent-[#2F5BFF]"
+                  />
+                  <span>Auto-generate 7-day Security PDF Report weekly</span>
+                </label>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => window.dispatchEvent(new CustomEvent("cs2:open-onboarding"))}
+                >
+                  Setup Wizard
+                </GlassButton>
+              </div>
+
               <div className="pt-2 border-t flex items-center justify-between gap-2" style={{ borderColor: "var(--cs-border-subtle)" }}>
                 <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
                   Erase SQLite telemetry, incidents, scans &amp; credits
@@ -966,6 +1077,185 @@ export const SettingsFlow: React.FC = () => {
           </GlassCard>
         </div>
       </div>
+
+      {/* Notification Channels & Real Alert Correlation Rules */}
+      <GlassCard
+        title="Alert Correlation Rules &amp; Notification Channels"
+        subtitle="Real Desktop, Webhook (HMAC-SHA256), Telegram Bot, and SMTP TLS delivery; secrets encrypted via OS keychain"
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between p-3 rounded-2xl cs-glass-subtle">
+              <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                <input
+                  type="checkbox"
+                  checked={notifyDesktop}
+                  onChange={(e) => setNotifyDesktop(e.target.checked)}
+                  className="accent-[#2F5BFF]"
+                />
+                <span>Windows Desktop Toast Alerts</span>
+              </label>
+              <GlassButton
+                variant="secondary"
+                size="sm"
+                loading={testingChannel === "desktop"}
+                onClick={() => handleTestNotificationChannel("desktop")}
+              >
+                Send Test
+              </GlassButton>
+            </div>
+
+            <label className="block space-y-1 p-3 rounded-2xl cs-glass-subtle">
+              <div className="flex justify-between">
+                <span>Large Outbound Transfer Alert Threshold (Mbps)</span>
+                <span className="font-mono font-bold">{outboundAlertThresholdMbps} Mbps</span>
+              </div>
+              <input
+                type="range"
+                min={5}
+                max={500}
+                value={outboundAlertThresholdMbps}
+                onChange={(e) => setOutboundAlertThresholdMbps(Number(e.target.value))}
+                className="w-full accent-[#2F5BFF]"
+              />
+            </label>
+
+            <div className="p-3 rounded-2xl cs-glass-subtle space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">HTTPS Webhook</span>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  loading={testingChannel === "webhook"}
+                  onClick={() => handleTestNotificationChannel("webhook")}
+                >
+                  Send Test
+                </GlassButton>
+              </div>
+              <input
+                type="url"
+                value={webhookUrl}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+                placeholder="https://hooks.example.com/cybershield (Save Settings to apply)"
+                className="w-full h-8 px-3 rounded-xl border text-xs cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={webhookSecretInput}
+                  onChange={(e) => setWebhookSecretInput(e.target.value)}
+                  placeholder={apiKeysSummary?.keys?.webhook_secret?.configured ? "HMAC secret stored (enter to rotate)" : "Optional HMAC-SHA256 signing secret"}
+                  className="flex-1 h-8 px-3 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <GlassButton variant="primary" size="sm" onClick={() => handleSaveApiKey("webhook_secret", webhookSecretInput)}>
+                  Save Key
+                </GlassButton>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            <div className="p-3 rounded-2xl cs-glass-subtle space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">Telegram Bot Channel</span>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  loading={testingChannel === "telegram"}
+                  onClick={() => handleTestNotificationChannel("telegram")}
+                >
+                  Send Test
+                </GlassButton>
+              </div>
+              <input
+                type="text"
+                value={telegramChatId}
+                onChange={(e) => setTelegramChatId(e.target.value)}
+                placeholder="Telegram Chat ID (Save Settings to apply)"
+                className="w-full h-8 px-3 rounded-xl border text-xs cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={telegramTokenInput}
+                  onChange={(e) => setTelegramTokenInput(e.target.value)}
+                  placeholder={apiKeysSummary?.keys?.telegram_token?.configured ? "Bot token encrypted in keychain" : "Telegram Bot Token (encrypted)"}
+                  className="flex-1 h-8 px-3 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <GlassButton variant="primary" size="sm" onClick={() => handleSaveApiKey("telegram_token", telegramTokenInput)}>
+                  Save Token
+                </GlassButton>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-2xl cs-glass-subtle space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">SMTP Email Alerting (TLS / STARTTLS)</span>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  loading={testingChannel === "smtp"}
+                  onClick={() => handleTestNotificationChannel("smtp")}
+                >
+                  Send Test
+                </GlassButton>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={smtpHost}
+                  onChange={(e) => setSmtpHost(e.target.value)}
+                  placeholder="smtp.example.com"
+                  className="col-span-2 h-8 px-2.5 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <input
+                  type="number"
+                  value={smtpPort}
+                  onChange={(e) => setSmtpPort(Number(e.target.value) || 587)}
+                  className="h-8 px-2.5 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={smtpUser}
+                  onChange={(e) => setSmtpUser(e.target.value)}
+                  placeholder="SMTP username"
+                  className="h-8 px-2.5 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <input
+                  type="email"
+                  value={smtpTo}
+                  onChange={(e) => setSmtpTo(e.target.value)}
+                  placeholder="Recipient alert email"
+                  className="h-8 px-2.5 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={smtpPassInput}
+                  onChange={(e) => setSmtpPassInput(e.target.value)}
+                  placeholder={apiKeysSummary?.keys?.smtp_pass?.configured ? "SMTP password encrypted in keychain" : "SMTP password (encrypted)"}
+                  className="flex-1 h-8 px-3 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <GlassButton variant="primary" size="sm" onClick={() => handleSaveApiKey("smtp_pass", smtpPassInput)}>
+                  Save Pass
+                </GlassButton>
+              </div>
+            </div>
+          </div>
+        </div>
+      </GlassCard>
 
       {/* Active Allowlist & Blocked Senders Management */}
       <GlassCard
@@ -1045,15 +1335,46 @@ export const SettingsFlow: React.FC = () => {
         title="Tamper-Evident Audit Log Integrity &amp; Trail"
         subtitle="SHA-256 chained SQLite audit verification for Policy Actions &amp; Remote Support"
         headerActions={
-          <GlassButton
-            variant="primary"
-            size="sm"
-            loading={isVerifyingIntegrity}
-            onClick={handleVerifyIntegrity}
-            icon={<ShieldCheck className="w-3.5 h-3.5" />}
-          >
-            Verify audit log integrity
-          </GlassButton>
+          <div className="flex items-center gap-2">
+            <GlassButton
+              variant="secondary"
+              size="sm"
+              disabled={auditLogs.length === 0}
+              onClick={() => {
+                downloadCsvFile(
+                  `cybershield-audit-logs-${new Date().toISOString().slice(0, 10)}.csv`,
+                  ["ID", "Category", "Action", "Timestamp", "Details"],
+                  auditLogs.map((e) => [e.id, e.category, e.action, e.timestamp, JSON.stringify(e.details || {})])
+                );
+                glassToast.success("Exported Audit CSV");
+              }}
+            >
+              Export CSV
+            </GlassButton>
+            <GlassButton
+              variant="secondary"
+              size="sm"
+              disabled={auditLogs.length === 0}
+              onClick={() => {
+                downloadJsonFile(
+                  `cybershield-audit-logs-${new Date().toISOString().slice(0, 10)}.json`,
+                  auditLogs
+                );
+                glassToast.success("Exported Audit JSON");
+              }}
+            >
+              Export JSON
+            </GlassButton>
+            <GlassButton
+              variant="primary"
+              size="sm"
+              loading={isVerifyingIntegrity}
+              onClick={handleVerifyIntegrity}
+              icon={<ShieldCheck className="w-3.5 h-3.5" />}
+            >
+              Verify audit log integrity
+            </GlassButton>
+          </div>
         }
       >
         {integrityReport && (

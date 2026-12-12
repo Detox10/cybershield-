@@ -127,6 +127,23 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/remediation/unblock-sender" && method === "POST") data = await cy.unblockEmailSender(body);
             else if (url === "/api/remediation/report-phishing" && method === "POST") data = await cy.reportPhishingEmail(body);
             else if (url === "/api/remediation/undo" && method === "POST") data = await cy.undoRemediationAction(body);
+            else if (url === "/api/alerts/correlated" && method === "GET") data = await cy.listCorrelatedAlerts();
+            else if (url === "/api/alerts/evaluate" && method === "POST") data = await cy.evaluateAlertsNow();
+            else if (url === "/api/alerts/acknowledge" && method === "POST") data = await cy.acknowledgeCorrelatedAlert(body);
+            else if (url === "/api/alerts/snooze" && method === "POST") data = await cy.snoozeCorrelatedAlert(body);
+            else if (url === "/api/alerts/clear" && method === "POST") data = await cy.clearCorrelatedAlert(body);
+            else if (url === "/api/alerts/clear-acknowledged" && method === "POST") data = await cy.clearAcknowledgedAlerts();
+            else if (url === "/api/alerts/test" && method === "POST") data = await cy.testAlertChannel(body);
+            else if (url === "/api/admin/event-logs" && method === "POST") data = await cy.getEventLogs(body);
+            else if (url === "/api/admin/startup-tasks" && method === "GET") data = await cy.listStartupAndTasks();
+            else if (url === "/api/admin/startup-tasks/toggle" && method === "POST") data = await cy.toggleStartupOrTask(body);
+            else if (url === "/api/admin/winget" && method === "GET") data = await cy.checkWingetUpdates();
+            else if (url === "/api/admin/winget/upgrade" && method === "POST") data = await cy.runWingetUpgrade(body);
+            else if (url === "/api/geoip/status" && method === "GET") data = await cy.getGeoIpStatus();
+            else if (url === "/api/geoip/select" && method === "POST") data = await cy.selectGeoIpCsv();
+            else if (url === "/api/geoip/lookup" && method === "POST") data = await cy.lookupIpGeo(body);
+            else if (url === "/api/report/weekly" && method === "POST") data = await cy.generateWeeklyReport();
+            else if (url === "/api/vault/capability" && method === "GET") data = await cy.getVaultCapability();
             else if (url.startsWith("/api/virustotal")) {
                 data = await cy.analyzeFile(url);
             }

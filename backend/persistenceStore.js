@@ -273,6 +273,31 @@ const MIGRATIONS = [
       `CREATE INDEX IF NOT EXISTS idx_remediation_created ON remediation_actions(created_at DESC)`,
     ],
   },
+  {
+    version: 4,
+    name: 'add_correlated_alerts_table',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS correlated_alerts (
+        id TEXT PRIMARY KEY,
+        rule_id TEXT NOT NULL,
+        dedupe_key TEXT NOT NULL UNIQUE,
+        severity TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL,
+        target TEXT,
+        source TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'OPEN',
+        snoozed_until TEXT,
+        occurrence_count INTEGER NOT NULL DEFAULT 1,
+        metadata_json TEXT,
+        first_seen_at TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        acknowledged_at TEXT,
+        updated_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_correlated_alerts_status ON correlated_alerts(status, last_seen_at DESC)`,
+    ],
+  },
 ];
 
 class PersistenceStore {
@@ -1408,6 +1433,7 @@ class PersistenceStore {
       'allowlist_entries',
       'blocked_senders',
       'remediation_actions',
+      'correlated_alerts',
       'remote_support_sessions',
       'remote_support_audit',
       'incidents',
@@ -1835,6 +1861,179 @@ class PersistenceStore {
         undoneAt: r.undone_at,
       };
     });
+  }
+
+  // --- Prompt 6: Correlated Alerts ---
+  async upsertCorrelatedAlert(alert) {
+    if (!this.isReady() || !alert || !alert.dedupeKey) return null;
+    const p = this._requireClient();
+    const now = String(alert.timestamp || new Date().toISOString());
+    const cleanDedupe = String(alert.dedupeKey).trim();
+    const existing = await p.$queryRawUnsafe(
+      `SELECT id, status, snoozed_until, occurrence_count, first_seen_at FROM correlated_alerts WHERE dedupe_key = ? LIMIT 1`,
+      cleanDedupe
+    );
+
+    const metadataJson = alert.metadata ? JSON.stringify(alert.metadata) : null;
+    if (existing && existing[0]) {
+      const row = existing[0];
+      let nextStatus = row.status;
+      if (row.status === 'SNOOZED' && row.snoozed_until && new Date(row.snoozed_until).getTime() <= Date.now()) {
+        nextStatus = 'OPEN';
+      } else if (row.status === 'CLEARED') {
+        nextStatus = 'OPEN';
+      }
+      const nextCount = Number(row.occurrence_count || 1) + 1;
+      await p.$executeRawUnsafe(
+        `UPDATE correlated_alerts
+         SET severity = ?, title = ?, description = ?, target = ?, source = ?, status = ?,
+             occurrence_count = ?, metadata_json = ?, last_seen_at = ?, updated_at = ?
+         WHERE id = ?`,
+        String(alert.severity || 'MEDIUM'),
+        String(alert.title || ''),
+        String(alert.description || ''),
+        alert.target ? String(alert.target) : null,
+        String(alert.source || 'alert-engine'),
+        nextStatus,
+        nextCount,
+        metadataJson,
+        now,
+        now,
+        row.id
+      );
+      return {
+        id: row.id,
+        isNew: false,
+        status: nextStatus,
+        occurrenceCount: nextCount,
+        snoozedUntil: row.snoozed_until || null,
+      };
+    }
+
+    const id = String(alert.id || `calert-${crypto.randomUUID()}`);
+    await p.$executeRawUnsafe(
+      `INSERT INTO correlated_alerts (
+        id, rule_id, dedupe_key, severity, title, description, target, source,
+        status, snoozed_until, occurrence_count, metadata_json, first_seen_at, last_seen_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, 1, ?, ?, ?, ?)`,
+      id,
+      String(alert.ruleId || 'CUSTOM'),
+      cleanDedupe,
+      String(alert.severity || 'MEDIUM'),
+      String(alert.title || ''),
+      String(alert.description || ''),
+      alert.target ? String(alert.target) : null,
+      String(alert.source || 'alert-engine'),
+      metadataJson,
+      now,
+      now,
+      now
+    );
+    return { id, isNew: true, status: 'OPEN', occurrenceCount: 1, snoozedUntil: null };
+  }
+
+  async listCorrelatedAlerts({ limit = 150, status = null } = {}) {
+    if (!this.isReady()) return [];
+    const p = this._requireClient();
+    const safeLimit = Math.max(1, Math.min(300, Number(limit) || 150));
+    const nowIso = new Date().toISOString();
+    // Auto-unsnooze expired snoozed alerts
+    await p.$executeRawUnsafe(
+      `UPDATE correlated_alerts SET status = 'OPEN', snoozed_until = NULL, updated_at = ?
+       WHERE status = 'SNOOZED' AND snoozed_until IS NOT NULL AND snoozed_until <= ?`,
+      nowIso,
+      nowIso
+    );
+    const rows = status
+      ? await p.$queryRawUnsafe(
+          `SELECT * FROM correlated_alerts WHERE status = ? ORDER BY last_seen_at DESC LIMIT ?`,
+          String(status).toUpperCase(),
+          safeLimit
+        )
+      : await p.$queryRawUnsafe(
+          `SELECT * FROM correlated_alerts WHERE status != 'CLEARED' ORDER BY last_seen_at DESC LIMIT ?`,
+          safeLimit
+        );
+
+    return (rows || []).map((r) => {
+      let metadata = null;
+      if (r.metadata_json) {
+        try { metadata = JSON.parse(r.metadata_json); } catch (_) {}
+      }
+      return {
+        id: r.id,
+        ruleId: r.rule_id,
+        dedupeKey: r.dedupe_key,
+        severity: r.severity,
+        title: r.title,
+        description: r.description,
+        target: r.target,
+        source: r.source,
+        status: r.status,
+        snoozedUntil: r.snoozed_until,
+        occurrenceCount: Number(r.occurrence_count || 1),
+        metadata,
+        firstSeenAt: r.first_seen_at,
+        lastSeenAt: r.last_seen_at,
+        acknowledgedAt: r.acknowledged_at,
+        updatedAt: r.updated_at,
+      };
+    });
+  }
+
+  async acknowledgeCorrelatedAlert(id) {
+    if (!this.isReady() || !id) return { ok: false, error: 'Invalid alert ID' };
+    const p = this._requireClient();
+    const now = new Date().toISOString();
+    await p.$executeRawUnsafe(
+      `UPDATE correlated_alerts SET status = 'ACKNOWLEDGED', snoozed_until = NULL, acknowledged_at = ?, updated_at = ? WHERE id = ?`,
+      now,
+      now,
+      String(id).trim()
+    );
+    return { ok: true, id, status: 'ACKNOWLEDGED', acknowledgedAt: now };
+  }
+
+  async snoozeCorrelatedAlert(id, minutes = 60) {
+    if (!this.isReady() || !id) return { ok: false, error: 'Invalid alert ID' };
+    const p = this._requireClient();
+    const clampedMin = Math.max(5, Math.min(10080, Number(minutes) || 60));
+    const until = new Date(Date.now() + clampedMin * 60 * 1000).toISOString();
+    const now = new Date().toISOString();
+    await p.$executeRawUnsafe(
+      `UPDATE correlated_alerts SET status = 'SNOOZED', snoozed_until = ?, updated_at = ? WHERE id = ?`,
+      until,
+      now,
+      String(id).trim()
+    );
+    return { ok: true, id, status: 'SNOOZED', snoozedUntil: until };
+  }
+
+  async clearCorrelatedAlert(id) {
+    if (!this.isReady() || !id) return { ok: false };
+    const p = this._requireClient();
+    const now = new Date().toISOString();
+    await p.$executeRawUnsafe(
+      `UPDATE correlated_alerts SET status = 'CLEARED', updated_at = ? WHERE id = ?`,
+      now,
+      String(id).trim()
+    );
+    return { ok: true, id, status: 'CLEARED' };
+  }
+
+  async clearAcknowledgedCorrelatedAlerts() {
+    if (!this.isReady()) return { ok: false, cleared: 0 };
+    const p = this._requireClient();
+    const now = new Date().toISOString();
+    const rows = await p.$queryRawUnsafe(
+      `SELECT COUNT(*) as cnt FROM correlated_alerts WHERE status = 'ACKNOWLEDGED'`
+    );
+    const count = Number(rows?.[0]?.cnt || 0);
+    await p.$executeRawUnsafe(
+      `UPDATE correlated_alerts SET status = 'CLEARED', updated_at = ? WHERE status = 'ACKNOWLEDGED'`,
+      now
+    );
+    return { ok: true, cleared: count };
   }
 }
 

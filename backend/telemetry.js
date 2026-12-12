@@ -4,6 +4,7 @@ const { exec } = require('child_process');
 const { promisify } = require('util');
 const execAsync = promisify(exec);
 const { resourceGovernor } = require('./resourceGovernor');
+const { runQueuedPs, psQueue } = require('./psQueue');
 
 // Cached hardware and telemetry states
 let cachedGpu = { model: "Direct3D / Vulkan Hardware Acceleration", vram: "Dynamic", usagePercent: 0 };
@@ -69,7 +70,10 @@ function updateDiskUsage() {
  */
 async function queryGpuHardwareOnce() {
   try {
-    const { stdout } = await execAsync('powershell -NoProfile -Command "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json"', { timeout: 3000 });
+    const stdout = await runQueuedPs(
+      'Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json',
+      { timeoutMs: 3500, cacheKey: 'telemetry:gpu_hw', ttlMs: 300000 }
+    );
     let gpus = JSON.parse(stdout);
     if (!Array.isArray(gpus)) gpus = [gpus];
     const gpu = gpus[0];
@@ -122,17 +126,42 @@ updateDiskUsage();
 queryGpuHardwareOnce();
 measureNetworkRate();
 
-// Scheduled coordinated background worker
+// Scheduled coordinated background worker (pauses automatically when window hidden)
 let netRateTimer = null;
+let pollingPaused = false;
+
 function scheduleNetworkPolling() {
-  if (netRateTimer) clearTimeout(netRateTimer);
+  if (netRateTimer) {
+    clearTimeout(netRateTimer);
+    netRateTimer = null;
+  }
+  if (pollingPaused) return;
   const interval = resourceGovernor.getInterval('networkRate');
   netRateTimer = setTimeout(async () => {
-    await measureNetworkRate();
-    scheduleNetworkPolling();
+    if (!pollingPaused) {
+      await measureNetworkRate();
+      scheduleNetworkPolling();
+    }
   }, interval);
   if (netRateTimer.unref) netRateTimer.unref();
 }
+
+function setPollingPaused(paused) {
+  const next = Boolean(paused);
+  if (next === pollingPaused) return;
+  pollingPaused = next;
+  if (pollingPaused) {
+    if (netRateTimer) {
+      clearTimeout(netRateTimer);
+      netRateTimer = null;
+    }
+  } else {
+    measureNetworkRate().finally(() => {
+      if (!pollingPaused) scheduleNetworkPolling();
+    });
+  }
+}
+
 scheduleNetworkPolling();
 
 /**
@@ -278,26 +307,44 @@ async function getNetworkConnections() {
     }
 
     try {
-      const { stdout } = await execAsync('netstat -ano | findstr ESTABLISHED', { timeout: 3000 });
-      const lines = stdout.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-      const conns = lines.map(line => {
+      const [{ stdout }, procs] = await Promise.all([
+        execAsync('netstat -ano -p tcp', { timeout: 3500, maxBuffer: 4 * 1024 * 1024 }),
+        cachedProcesses ? Promise.resolve(cachedProcesses) : getProcesses().catch(() => []),
+      ]);
+      const pidNameMap = new Map();
+      for (const p of procs || []) {
+        if (p && p.pid) pidNameMap.set(Number(p.pid), p.name || 'Unknown');
+      }
+
+      const lines = stdout.split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith('TCP'));
+      const conns = [];
+      for (const line of lines) {
         const parts = line.split(/\s+/);
+        if (parts.length < 5) continue;
+        const state = (parts[3] || '').toUpperCase();
+        if (state !== 'ESTABLISHED' && state !== 'LISTENING') continue;
         const local = parts[1] || '';
         const remote = parts[2] || '';
         const lastLocalColon = local.lastIndexOf(':');
         const lastRemoteColon = remote.lastIndexOf(':');
-        return {
+        const pid = parseInt(parts[4], 10) || 0;
+        const localAddress = lastLocalColon > 0 ? local.substring(0, lastLocalColon) : local;
+        const localPort = lastLocalColon > 0 ? local.substring(lastLocalColon + 1) : '';
+        const remoteAddress = lastRemoteColon > 0 ? remote.substring(0, lastRemoteColon) : remote;
+        const remotePort = lastRemoteColon > 0 ? remote.substring(lastRemoteColon + 1) : '';
+        conns.push({
           protocol: parts[0] || 'TCP',
-          localAddress: lastLocalColon > 0 ? local.substring(0, lastLocalColon) : local,
-          localPort: lastLocalColon > 0 ? local.substring(lastLocalColon + 1) : '',
-          remoteAddress: lastRemoteColon > 0 ? remote.substring(0, lastRemoteColon) : remote,
-          remotePort: lastRemoteColon > 0 ? remote.substring(lastRemoteColon + 1) : '',
+          localAddress,
+          localPort,
+          remoteAddress,
+          remotePort,
           rawLocal: local,
           rawRemote: remote,
-          state: parts[3] || 'ESTABLISHED',
-          pid: parseInt(parts[4]) || 0
-        };
-      });
+          state,
+          pid,
+          processName: pidNameMap.get(pid) || (pid === 4 ? 'System' : 'Unknown'),
+        });
+      }
 
       cachedConnections = conns;
       cachedConnectionsTime = Date.now();
@@ -311,5 +358,8 @@ async function getNetworkConnections() {
 module.exports = { 
   getStats, 
   getProcesses, 
-  getNetworkConnections 
+  getNetworkConnections,
+  setPollingPaused,
+  isPollingPaused: () => pollingPaused,
+  getPsQueueStats: () => psQueue.getStats(),
 };

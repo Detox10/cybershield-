@@ -215,20 +215,111 @@ async function collectTelemetry() {
   };
 }
 
+function parseLinuxProcMeminfo(raw) {
+  const map = {};
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const m = line.match(/^([A-Za-z0-9_()]+):\s+(\d+)\s*kB/i);
+    if (m) map[m[1]] = Number(m[2]) * 1024;
+  }
+  return map;
+}
+
+function parseLinuxOsRelease(raw) {
+  const out = {};
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const idx = line.indexOf('=');
+    if (idx <= 0) continue;
+    const k = line.slice(0, idx).trim();
+    const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+    out[k] = v;
+  }
+  return out;
+}
+
+function getAgentCapabilities(platform = os.platform()) {
+  if (platform === 'win32') {
+    return {
+      platform: 'win32',
+      telemetry: true,
+      diagnosticsCollect: true,
+      linuxProcMetrics: false,
+      defenderFirewallQuery: 'host-app-only',
+      remoteDiagnosticsNote: 'Zero-shell Node built-in CPU/RAM/disk/interface collector; Windows Defender/EventLog stay on CyberShield Desktop host.',
+    };
+  }
+  if (platform === 'linux') {
+    return {
+      platform: 'linux',
+      telemetry: true,
+      diagnosticsCollect: true,
+      linuxProcMetrics: true,
+      defenderFirewallQuery: false,
+      remoteDiagnosticsNote: 'Supports Linux /proc/meminfo & /etc/os-release metrics; Windows Defender/Firewall/EventLog unavailable on Linux.',
+    };
+  }
+  if (platform === 'darwin') {
+    return {
+      platform: 'darwin',
+      telemetry: true,
+      diagnosticsCollect: true,
+      linuxProcMetrics: false,
+      defenderFirewallQuery: false,
+      remoteDiagnosticsNote: 'Supports macOS Darwin CPU/RAM/disk/network diagnostics; Windows-specific controls unavailable on macOS.',
+    };
+  }
+  return {
+    platform,
+    telemetry: true,
+    diagnosticsCollect: true,
+    linuxProcMetrics: false,
+    defenderFirewallQuery: false,
+    remoteDiagnosticsNote: 'Generic POSIX telemetry only.',
+  };
+}
+
 /**
  * Collect read-only structured system diagnostics strictly via Node.js built-ins.
  * Zero child_process / shell execution.
  */
-function collectSystemDiagnostics() {
+function collectSystemDiagnostics(opts = {}) {
+  const platform = opts.platform || os.platform();
   const cpus = os.cpus();
   const totalMem = os.totalmem();
-  const freeMem = os.freemem();
+  let freeMem = os.freemem();
+  let linuxMeta = null;
+
+  if (platform === 'linux') {
+    try {
+      const memRaw = typeof opts.procMeminfoRaw === 'string'
+        ? opts.procMeminfoRaw
+        : fs.existsSync('/proc/meminfo')
+        ? fs.readFileSync('/proc/meminfo', 'utf8')
+        : '';
+      const osRelRaw = typeof opts.osReleaseRaw === 'string'
+        ? opts.osReleaseRaw
+        : fs.existsSync('/etc/os-release')
+        ? fs.readFileSync('/etc/os-release', 'utf8')
+        : '';
+      const parsedMem = parseLinuxProcMeminfo(memRaw);
+      if (parsedMem.MemAvailable > 0) {
+        freeMem = parsedMem.MemAvailable;
+      }
+      const osRel = parseLinuxOsRelease(osRelRaw);
+      linuxMeta = {
+        distro: osRel.PRETTY_NAME || osRel.NAME || 'Linux',
+        versionId: osRel.VERSION_ID || null,
+        memAvailableBytes: parsedMem.MemAvailable || null,
+        cachedBytes: parsedMem.Cached || null,
+      };
+    } catch (_) {}
+  }
+
   const usedMem = Math.max(0, totalMem - freeMem);
 
   let disk = null;
   try {
     if (typeof fs.statfsSync === 'function') {
-      const targetRoot = process.platform === 'win32'
+      const targetRoot = platform === 'win32'
         ? `${process.env.SystemDrive || 'C:'}\\`
         : '/';
       const st = fs.statfsSync(targetRoot);
@@ -265,12 +356,14 @@ function collectSystemDiagnostics() {
     collectedAt: new Date().toISOString(),
     agentVersion: AGENT_VERSION,
     hostname: os.hostname(),
-    platform: os.platform(),
+    platform,
     release: os.release(),
     osVersion: typeof os.version === 'function' ? os.version() : os.type(),
     arch: os.arch(),
     uptimeSeconds: Math.floor(os.uptime()),
     loadavg: os.loadavg(),
+    capabilities: getAgentCapabilities(platform),
+    linux: linuxMeta,
     cpu: {
       model: cpus[0]?.model || 'Unknown CPU',
       cores: cpus.length,
@@ -466,14 +559,23 @@ async function handleRun(flags) {
   }
 }
 
-(async () => {
-  const { command, flags } = parseArgs(process.argv);
-  if (command === 'enroll') {
-    await handleEnroll(flags);
-  } else if (command === 'run') {
-    await handleRun(flags);
-  } else {
-    printUsage();
-    process.exit(1);
-  }
-})();
+if (require.main === module) {
+  (async () => {
+    const { command, flags } = parseArgs(process.argv);
+    if (command === 'enroll') {
+      await handleEnroll(flags);
+    } else if (command === 'run') {
+      await handleRun(flags);
+    } else {
+      printUsage();
+      process.exit(1);
+    }
+  })();
+}
+
+module.exports = {
+  collectSystemDiagnostics,
+  getAgentCapabilities,
+  parseLinuxProcMeminfo,
+  parseLinuxOsRelease,
+};

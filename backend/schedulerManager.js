@@ -5,7 +5,9 @@ const { persistenceStore } = require('./persistenceStore');
 const { scanDirectory } = require('./extendedScanner');
 
 const LAST_RETENTION_SETTING_KEY = 'last_retention_prune_at';
+const LAST_WEEKLY_REPORT_SETTING_KEY = 'last_weekly_report_at';
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const SEVEN_DAYS_MS = 7 * ONE_DAY_MS;
 
 function computeNextRunAt({ frequency, runHour = 2, runMinute = 0, dayOfWeek = 0, nowMs = Date.now() }) {
   const cleanFreq = String(frequency || 'OFF').toUpperCase();
@@ -47,16 +49,18 @@ class SchedulerManager {
     this.getRetentionDaysFn = options.getRetentionDaysFn || (() => 30);
     this.onThreatDetected = options.onThreatDetected || null;
     this.validatePathFn = options.validatePathFn || null;
+    this.onWeeklyReportFn = options.onWeeklyReportFn || null;
     this.nowFn = typeof options.nowFn === 'function' ? options.nowFn : () => Date.now();
     this._timer = null;
     this._ticking = false;
   }
 
-  setHooks({ recordScanFn, getRetentionDaysFn, onThreatDetected, validatePathFn } = {}) {
+  setHooks({ recordScanFn, getRetentionDaysFn, onThreatDetected, validatePathFn, onWeeklyReportFn } = {}) {
     if (recordScanFn) this.recordScanFn = recordScanFn;
     if (getRetentionDaysFn) this.getRetentionDaysFn = getRetentionDaysFn;
     if (onThreatDetected) this.onThreatDetected = onThreatDetected;
     if (validatePathFn) this.validatePathFn = validatePathFn;
+    if (onWeeklyReportFn) this.onWeeklyReportFn = onWeeklyReportFn;
   }
 
   start({ tickIntervalMs = 60000, runCatchupNow = true } = {}) {
@@ -296,6 +300,18 @@ class SchedulerManager {
       if (!lastRetMs || nowMs - lastRetMs >= ONE_DAY_MS) {
         await this.runRetentionNow({});
         ranRetention = true;
+      }
+
+      // Weekly security PDF report schedule check
+      if (typeof this.onWeeklyReportFn === 'function') {
+        const lastRepIso = await this.persistence.getSetting(LAST_WEEKLY_REPORT_SETTING_KEY, null);
+        const lastRepMs = lastRepIso ? new Date(lastRepIso).getTime() : 0;
+        if (!lastRepMs || nowMs - lastRepMs >= SEVEN_DAYS_MS) {
+          const ran = await this.onWeeklyReportFn();
+          if (ran) {
+            await this.persistence.setSetting(LAST_WEEKLY_REPORT_SETTING_KEY, new Date(nowMs).toISOString());
+          }
+        }
       }
     } finally {
       this._ticking = false;

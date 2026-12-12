@@ -20,6 +20,7 @@ import {
   Clock,
 } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
+import { downloadCsvFile, downloadJsonFile } from "@/lib/exportUtils";
 import {
   DataTable,
   DataTableColumn,
@@ -1127,7 +1128,51 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
       )}
 
       {/* Persisted SQLite Scan History */}
-      <GlassCard title="Recent File Scans" subtitle="Persisted SHA-256 & PE inspections in local SQLite">
+      <GlassCard
+        title="Recent File Scans"
+        subtitle="Persisted SHA-256 & PE inspections in local SQLite"
+        headerActions={
+          <div className="flex items-center gap-2">
+            <GlassButton
+              variant="secondary"
+              size="sm"
+              disabled={scans.length === 0}
+              onClick={() => {
+                downloadCsvFile(
+                  `cybershield-scans-${new Date().toISOString().slice(0, 10)}.csv`,
+                  ["Name", "SHA-256", "Type", "Severity", "Verdict", "Entropy", "Timestamp"],
+                  scans.map((s: any) => [
+                    s.name,
+                    s.sha256,
+                    s.type,
+                    s.severity,
+                    s.verdict,
+                    s.entropy,
+                    s.timestamp,
+                  ])
+                );
+                glassToast.success("Exported Scan History CSV", `${scans.length} record(s)`);
+              }}
+            >
+              Export CSV
+            </GlassButton>
+            <GlassButton
+              variant="secondary"
+              size="sm"
+              disabled={scans.length === 0}
+              onClick={() => {
+                downloadJsonFile(
+                  `cybershield-scans-${new Date().toISOString().slice(0, 10)}.json`,
+                  scans
+                );
+                glassToast.success("Exported Scan History JSON", `${scans.length} record(s)`);
+              }}
+            >
+              Export JSON
+            </GlassButton>
+          </div>
+        }
+      >
         <DataTable<any>
           rows={scans}
           columns={historyCols}

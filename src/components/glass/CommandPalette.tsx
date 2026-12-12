@@ -1,11 +1,11 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Search, ArrowRight, Terminal, Laptop, FileSearch, Mail, Compass } from "lucide-react";
+import { Search, ArrowRight, Terminal, Laptop, FileSearch, Mail, Compass, Bell, ShieldAlert } from "lucide-react";
 
 export interface CommandPaletteEntry {
   id: string;
-  category: "Page" | "Action" | "Device" | "Scan" | "Email";
+  category: "Page" | "Action" | "Device" | "Scan" | "Email" | "Alert" | "Incident";
   label: string;
   detail?: string;
   onSelect: () => void;
@@ -80,6 +80,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose, e
         return <FileSearch className="w-3.5 h-3.5" />;
       case "Email":
         return <Mail className="w-3.5 h-3.5" />;
+      case "Alert":
+        return <Bell className="w-3.5 h-3.5" />;
+      case "Incident":
+        return <ShieldAlert className="w-3.5 h-3.5" />;
       default:
         return <Terminal className="w-3.5 h-3.5" />;
     }

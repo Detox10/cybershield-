@@ -1,12 +1,12 @@
 "use client";
 
 import React, { useState } from "react";
-import { ShieldCheck, CheckCircle2, ArrowRight, Sparkles, Lock } from "lucide-react";
+import { ShieldCheck, CheckCircle2, ArrowRight, Sparkles, Lock, Gauge } from "lucide-react";
 import { GlassButton, GlassCard, StatusPill } from "@/components/glass";
 
 export interface OnboardingWizardProps {
   open: boolean;
-  onComplete: () => void;
+  onComplete: (prefs?: { governorMode: string; notifyDesktop: boolean; weeklyReportEnabled: boolean }) => void;
   onRunInitialCheck: () => Promise<void>;
 }
 
@@ -18,6 +18,9 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [checking, setChecking] = useState(false);
   const [checked, setChecked] = useState(false);
+  const [governorMode, setGovernorMode] = useState<"BALANCED" | "LOW_POWER" | "PERFORMANCE">("BALANCED");
+  const [notifyDesktop, setNotifyDesktop] = useState(true);
+  const [weeklyReportEnabled, setWeeklyReportEnabled] = useState(false);
 
   if (!open) return null;
 
@@ -52,7 +55,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 Welcome to CyberShield 2.0
               </h2>
               <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
-                Step {step} of 3 • Offline-First Endpoint Security OS
+                Step {step} of 3 &bull; Offline-First Endpoint Security OS
               </p>
             </div>
           </div>
@@ -62,7 +65,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
         {step === 1 && (
           <div className="space-y-3 text-xs">
             <p style={{ color: "var(--cs-text-secondary)" }}>
-              CyberShield inspects your local Windows posture, executable PE/Authenticode signatures, network connections, and emails <strong>100% locally</strong> with zero telemetry upload.
+              CyberShield inspects your local Windows posture, executable PE/Authenticode signatures, network connections, Event Logs, and emails <strong>100% locally</strong> in SQLite with zero telemetry upload.
             </p>
             <div className="p-3.5 rounded-2xl cs-glass-subtle space-y-2">
               <div className="font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
@@ -72,7 +75,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               <ul className="space-y-1 text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
                 <li>• LAN Fleet Receiver &amp; Compute Pool start <strong>OFF</strong> until you opt in.</li>
                 <li>• Attended Remote Support requires explicit consent + screen selection.</li>
-                <li>• Press <kbd className="font-mono px-1 rounded bg-black/10">Ctrl+K</kbd> anytime to search pages, devices, scans &amp; actions.</li>
+                <li>• Press <kbd className="font-mono px-1 rounded bg-black/10">Ctrl+K</kbd> to search everywhere or <kbd className="font-mono px-1 rounded bg-black/10">Ctrl+/</kbd> for shortcuts.</li>
               </ul>
             </div>
           </div>
@@ -89,7 +92,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                   Baseline Posture Scan
                 </div>
                 <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
-                  {checked ? "Initial posture verified and recorded." : "Ready to verify SEC-001 to SEC-003."}
+                  {checked ? "Initial posture verified and recorded." : "Ready to verify Defender, Firewall & Secure Boot."}
                 </div>
               </div>
               <GlassButton
@@ -107,16 +110,56 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
         {step === 3 && (
           <div className="space-y-3 text-xs">
-            <p style={{ color: "var(--cs-text-secondary)" }}>
-              You&apos;re ready! Use the floating dark rail on the left to inspect the live <strong>Threat Graph</strong>, scan executables, check DNS/Wi-Fi security, or collaborate safely with <strong>Remote Support</strong> and <strong>Compute Pool</strong>.
-            </p>
+            <div className="font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+              <Gauge className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
+              <span>Performance &amp; Alert Preferences (Saved in SQLite)</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {(["LOW_POWER", "BALANCED", "PERFORMANCE"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setGovernorMode(m)}
+                  className="p-2.5 rounded-xl cs-glass-subtle text-left cursor-pointer border transition-all"
+                  style={{
+                    borderColor: governorMode === m ? "var(--cs-accent)" : "transparent",
+                    backgroundColor: governorMode === m ? "var(--cs-accent-bg)" : undefined,
+                  }}
+                >
+                  <div className="text-[11px] font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                    {m.replace("_", " ")}
+                  </div>
+                  <div className="text-[10px]" style={{ color: "var(--cs-text-muted)" }}>
+                    {m === "LOW_POWER" ? "Quiet battery mode" : m === "BALANCED" ? "Recommended" : "Fast polling"}
+                  </div>
+                </button>
+              ))}
+            </div>
+            <label className="flex items-center justify-between p-2.5 rounded-xl cs-glass-subtle cursor-pointer">
+              <span style={{ color: "var(--cs-text-primary)" }}>Desktop notifications for critical security alerts</span>
+              <input
+                type="checkbox"
+                checked={notifyDesktop}
+                onChange={(e) => setNotifyDesktop(e.target.checked)}
+                className="accent-blue-600"
+              />
+            </label>
+            <label className="flex items-center justify-between p-2.5 rounded-xl cs-glass-subtle cursor-pointer">
+              <span style={{ color: "var(--cs-text-primary)" }}>Auto-generate weekly offline PDF security report</span>
+              <input
+                type="checkbox"
+                checked={weeklyReportEnabled}
+                onChange={(e) => setWeeklyReportEnabled(e.target.checked)}
+                className="accent-blue-600"
+              />
+            </label>
           </div>
         )}
 
         <div className="flex items-center justify-between pt-2 border-t" style={{ borderColor: "var(--cs-border-subtle)" }}>
           <button
             type="button"
-            onClick={onComplete}
+            onClick={() => onComplete()}
             className="text-xs font-medium hover:underline cursor-pointer"
             style={{ color: "var(--cs-text-muted)" }}
           >
@@ -139,7 +182,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 Next
               </GlassButton>
             ) : (
-              <GlassButton variant="primary" size="sm" onClick={onComplete}>
+              <GlassButton
+                variant="primary"
+                size="sm"
+                onClick={() => onComplete({ governorMode, notifyDesktop, weeklyReportEnabled })}
+              >
                 Enter CyberShield
               </GlassButton>
             )}

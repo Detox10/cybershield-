@@ -113,7 +113,7 @@ export function DataTable<T>({
   };
 
   const effectiveHeight = isFullscreen ? 560 : height;
-  const shouldVirtualize = sorted.length > 100;
+  const shouldVirtualize = sorted.length > 50;
   const totalHeight = sorted.length * rowHeight;
   const startIdx = shouldVirtualize ? Math.max(0, Math.floor(scrollTop / rowHeight) - 5) : 0;
   const visibleCount = shouldVirtualize ? Math.ceil(effectiveHeight / rowHeight) + 10 : sorted.length;

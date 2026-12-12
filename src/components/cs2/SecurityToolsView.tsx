@@ -47,6 +47,18 @@ export const SecurityToolsView: React.FC<SecurityToolsViewProps> = ({ initialPro
   const [aiExplanation, setAiExplanation] = useState<any>(null);
   const [isExplaining, setIsExplaining] = useState(false);
 
+  // 4. Vault capability & Weekly PDF report state
+  const [vaultCap, setVaultCap] = useState<{ available: boolean; reason?: string } | null>(null);
+  const [weeklyReportResult, setWeeklyReportResult] = useState<any>(null);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+
+  useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (cy?.getVaultCapability) {
+      cy.getVaultCapability().then((v: any) => v && setVaultCap(v)).catch(() => {});
+    }
+  }, []);
+
   useEffect(() => {
     if (initialPromptAlert) {
       setAlertTitle(initialPromptAlert.title);
@@ -279,7 +291,16 @@ export const SecurityToolsView: React.FC<SecurityToolsViewProps> = ({ initialPro
               </GlassButton>
             </form>
 
-            <div className="md:col-span-6">
+            <div className="md:col-span-6 space-y-3">
+              {vaultCap && !vaultCap.available && (
+                <div className="p-3 rounded-2xl cs-glass-subtle text-[11px] space-y-1">
+                  <div className="font-bold flex items-center gap-1.5" style={{ color: "var(--cs-warning-text)" }}>
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Offline Argon2id Password Vault Unavailable</span>
+                  </div>
+                  <p style={{ color: "var(--cs-text-secondary)" }}>{vaultCap.reason}</p>
+                </div>
+              )}
               {!hibpResult ? (
                 <div className="p-6 rounded-2xl cs-glass-subtle text-center text-xs" style={{ color: "var(--cs-text-muted)" }}>
                   Submit a password on the left to test local k-anonymity matching against Have I Been Pwned range data.
@@ -429,12 +450,41 @@ export const SecurityToolsView: React.FC<SecurityToolsViewProps> = ({ initialPro
       {/* 4. Weekly Executive Security Report */}
       {activeTool === "REPORT" && (
         <GlassCard
-          title="Weekly Executive Security Report"
-          subtitle="Printable endpoint compliance summary synthesized directly from SQLite &amp; OS checks"
+          title="Weekly Executive Security Report (7-Day PDF)"
+          subtitle="Printable endpoint compliance summary &amp; real A4 PDF synthesized directly from SQLite &amp; OS checks"
           headerActions={
-            <GlassButton variant="primary" size="sm" onClick={() => window.print()} icon={<Printer className="w-3.5 h-3.5" />}>
-              Print / Save PDF
-            </GlassButton>
+            <div className="flex items-center gap-2">
+              <GlassButton
+                variant="primary"
+                size="sm"
+                loading={isGeneratingPdf}
+                onClick={async () => {
+                  const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                  if (!cy?.generateWeeklyReport) {
+                    window.print();
+                    return;
+                  }
+                  setIsGeneratingPdf(true);
+                  try {
+                    const res = await cy.generateWeeklyReport();
+                    setWeeklyReportResult(res);
+                    if (res?.pdfGenerated) {
+                      glassToast.success("Weekly PDF Report Saved", res.pdfPath || "Saved to userData/reports");
+                    } else if (res?.ok) {
+                      glassToast.warning("HTML Report Saved", res?.pdfError || "PDF engine unavailable");
+                    }
+                  } finally {
+                    setIsGeneratingPdf(false);
+                  }
+                }}
+                icon={<FileBarChart2 className="w-3.5 h-3.5" />}
+              >
+                Generate 7-Day PDF
+              </GlassButton>
+              <GlassButton variant="secondary" size="sm" onClick={() => window.print()} icon={<Printer className="w-3.5 h-3.5" />}>
+                Print / Save PDF
+              </GlassButton>
+            </div>
           }
         >
           <div className="space-y-4 text-xs">
@@ -474,6 +524,31 @@ export const SecurityToolsView: React.FC<SecurityToolsViewProps> = ({ initialPro
                 </div>
               </div>
             </div>
+
+            {weeklyReportResult && (
+              <div className="p-3.5 rounded-2xl cs-glass-subtle flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-bold" style={{ color: "var(--cs-healthy-text)" }}>
+                    {weeklyReportResult.pdfGenerated ? "7-Day PDF Report Generated" : "7-Day HTML Report Generated"}
+                  </div>
+                  <div className="font-mono text-[10px] truncate" style={{ color: "var(--cs-text-secondary)" }}>
+                    {weeklyReportResult.pdfPath || weeklyReportResult.htmlPath}
+                  </div>
+                </div>
+                {weeklyReportResult.pdfPath && (
+                  <GlassButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      const cy = (window as any).cybershield;
+                      if (cy?.revealWeeklyReport) cy.revealWeeklyReport({ filePath: weeklyReportResult.pdfPath });
+                    }}
+                  >
+                    Open Folder
+                  </GlassButton>
+                )}
+              </div>
+            )}
           </div>
         </GlassCard>
       )}

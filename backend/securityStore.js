@@ -5,7 +5,16 @@ const crypto = require('crypto');
 
 const { persistenceStore } = require('./persistenceStore');
 
-const ALLOWED_KEY_NAMES = new Set(['virustotal', 'gemini', 'openai', 'hibp', 'turn']);
+const ALLOWED_KEY_NAMES = new Set([
+  'virustotal',
+  'gemini',
+  'openai',
+  'hibp',
+  'turn',
+  'smtp_pass',
+  'telegram_token',
+  'webhook_secret',
+]);
 const DEFAULT_SETTINGS = {
   retentionDays: 30,
   cpuAlertThreshold: 88,
@@ -16,6 +25,18 @@ const DEFAULT_SETTINGS = {
   turnUrl: '',
   turnUsername: '',
   maxTransferMb: 50,
+  notifyDesktop: true,
+  webhookUrl: '',
+  telegramChatId: '',
+  smtpHost: '',
+  smtpPort: 587,
+  smtpSecure: true,
+  smtpUser: '',
+  smtpTo: '',
+  geoIpCsvPath: '',
+  weeklyReportEnabled: false,
+  outboundAlertThresholdMbps: 50,
+  onboardingCompleted: false,
 };
 
 class SecurityStore {
@@ -256,6 +277,42 @@ class SecurityStore {
       }
       if (partial.maxTransferMb !== undefined) {
         next.maxTransferMb = Math.min(250, Math.max(1, Number(partial.maxTransferMb) || 50));
+      }
+      if (typeof partial.notifyDesktop === 'boolean') {
+        next.notifyDesktop = partial.notifyDesktop;
+      }
+      if (typeof partial.webhookUrl === 'string') {
+        next.webhookUrl = partial.webhookUrl.trim().slice(0, 512);
+      }
+      if (typeof partial.telegramChatId === 'string') {
+        next.telegramChatId = partial.telegramChatId.trim().slice(0, 128);
+      }
+      if (typeof partial.smtpHost === 'string') {
+        next.smtpHost = partial.smtpHost.trim().slice(0, 256);
+      }
+      if (partial.smtpPort !== undefined) {
+        next.smtpPort = Math.min(65535, Math.max(1, Number(partial.smtpPort) || 587));
+      }
+      if (typeof partial.smtpSecure === 'boolean') {
+        next.smtpSecure = partial.smtpSecure;
+      }
+      if (typeof partial.smtpUser === 'string') {
+        next.smtpUser = partial.smtpUser.trim().slice(0, 256);
+      }
+      if (typeof partial.smtpTo === 'string') {
+        next.smtpTo = partial.smtpTo.trim().slice(0, 256);
+      }
+      if (typeof partial.geoIpCsvPath === 'string') {
+        next.geoIpCsvPath = partial.geoIpCsvPath.trim().slice(0, 1024);
+      }
+      if (typeof partial.weeklyReportEnabled === 'boolean') {
+        next.weeklyReportEnabled = partial.weeklyReportEnabled;
+      }
+      if (partial.outboundAlertThresholdMbps !== undefined) {
+        next.outboundAlertThresholdMbps = Math.min(10000, Math.max(1, Number(partial.outboundAlertThresholdMbps) || 50));
+      }
+      if (typeof partial.onboardingCompleted === 'boolean') {
+        next.onboardingCompleted = partial.onboardingCompleted;
       }
     }
     fs.writeFileSync(this._getSettingsFilePath(), JSON.stringify(next, null, 2));

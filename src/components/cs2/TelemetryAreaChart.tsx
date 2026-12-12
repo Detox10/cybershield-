@@ -55,7 +55,7 @@ const GlassChartTooltip = ({ active, payload, label }: any) => {
   );
 };
 
-export const TelemetryAreaChart: React.FC<TelemetryAreaChartProps> = ({
+const TelemetryAreaChartInner: React.FC<TelemetryAreaChartProps> = ({
   ringBuffer,
   selectedWindow,
   scrubTimestamp,
@@ -197,3 +197,5 @@ export const TelemetryAreaChart: React.FC<TelemetryAreaChartProps> = ({
     </div>
   );
 };
+
+export const TelemetryAreaChart = React.memo(TelemetryAreaChartInner);

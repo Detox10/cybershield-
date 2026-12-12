@@ -110,4 +110,29 @@ contextBridge.exposeInMainWorld('cybershield', {
   unblockEmailSender: (payload) => ipcRenderer.invoke('remediation:unblockSender', payload),
   reportPhishingEmail: (payload) => ipcRenderer.invoke('remediation:reportPhishing', payload),
   undoRemediationAction: (payload) => ipcRenderer.invoke('remediation:undoAction', payload),
+  listCorrelatedAlerts: () => ipcRenderer.invoke('alerts:list'),
+  evaluateAlertsNow: () => ipcRenderer.invoke('alerts:evaluateNow'),
+  acknowledgeCorrelatedAlert: (payload) => ipcRenderer.invoke('alerts:acknowledge', payload),
+  snoozeCorrelatedAlert: (payload) => ipcRenderer.invoke('alerts:snooze', payload),
+  clearCorrelatedAlert: (payload) => ipcRenderer.invoke('alerts:clear', payload),
+  clearAcknowledgedAlerts: () => ipcRenderer.invoke('alerts:clearAcknowledged'),
+  testAlertChannel: (payload) => ipcRenderer.invoke('alerts:testChannel', payload),
+  getEventLogs: (payload) => ipcRenderer.invoke('admin:getEventLogs', payload),
+  listStartupAndTasks: () => ipcRenderer.invoke('admin:listStartupAndTasks'),
+  toggleStartupOrTask: (payload) => ipcRenderer.invoke('admin:toggleStartupOrTask', payload),
+  checkWingetUpdates: () => ipcRenderer.invoke('admin:checkWingetUpdates'),
+  runWingetUpgrade: (payload) => ipcRenderer.invoke('admin:runWingetUpgrade', payload),
+  getGeoIpStatus: () => ipcRenderer.invoke('geoip:getStatus'),
+  selectGeoIpCsv: () => ipcRenderer.invoke('geoip:selectCsv'),
+  lookupIpGeo: (payload) => ipcRenderer.invoke('geoip:lookupIp', payload),
+  generateWeeklyReport: () => ipcRenderer.invoke('report:generateWeekly'),
+  revealWeeklyReport: (payload) => ipcRenderer.invoke('report:revealPdf', payload),
+  getVaultCapability: () => ipcRenderer.invoke('vault:getCapability'),
+  isWindowVisible: () => ipcRenderer.invoke('system:isWindowVisible'),
+  onWindowVisibilityChanged: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, state) => cb(state);
+    ipcRenderer.on('window:visibility-changed', listener);
+    return () => ipcRenderer.removeListener('window:visibility-changed', listener);
+  },
 });

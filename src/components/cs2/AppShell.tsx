@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   LayoutDashboard,
@@ -22,6 +23,7 @@ import {
   Save,
   FolderOpen,
   SlidersHorizontal,
+  Keyboard,
 } from "lucide-react";
 import {
   AlertDrawer,
@@ -43,21 +45,66 @@ import {
   glassToast,
 } from "@/components/glass";
 import { OverviewDashboard } from "./OverviewDashboard";
-import { ThreatGraphView } from "./ThreatGraphView";
-import { IncidentsView } from "./IncidentsView";
-import { DevicesView } from "./DevicesView";
-import { RemoteSupportView } from "./RemoteSupportView";
-import { ComputePoolView } from "./ComputePoolView";
-import { SystemIntelligenceMap } from "./SystemIntelligenceMap";
-import { SecurityToolsView } from "./SecurityToolsView";
-import { OnboardingWizard } from "./OnboardingWizard";
+import { ShortcutsModal } from "./ShortcutsModal";
 import { Cs2Tab } from "./types";
-import { ScanFlow } from "@/components/flows/ScanFlow";
-import EmailSecurityFlow from "@/components/flows/EmailSecurityFlow";
-import { DeviceDiagnosticsFlow } from "@/components/flows/DeviceDiagnosticsFlow";
-import { SettingsFlow } from "@/components/flows/SettingsFlow";
 import { ThemeManager } from "@/tokens/themeManager";
 import { useTelemetryStore } from "@/store/telemetryStore";
+
+const TabLoadingFallback = () => (
+  <div className="p-6 rounded-[22px] cs-glass space-y-3 animate-pulse">
+    <div className="h-4 w-44 rounded bg-slate-400/20" />
+    <div className="h-28 w-full rounded-2xl bg-slate-400/10" />
+  </div>
+);
+
+const ThreatGraphView = dynamic(
+  () => import("./ThreatGraphView").then((m) => m.ThreatGraphView),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const IncidentsView = dynamic(
+  () => import("./IncidentsView").then((m) => m.IncidentsView),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const DevicesView = dynamic(
+  () => import("./DevicesView").then((m) => m.DevicesView),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const RemoteSupportView = dynamic(
+  () => import("./RemoteSupportView").then((m) => m.RemoteSupportView),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const ComputePoolView = dynamic(
+  () => import("./ComputePoolView").then((m) => m.ComputePoolView),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const SystemIntelligenceMap = dynamic(
+  () => import("./SystemIntelligenceMap").then((m) => m.SystemIntelligenceMap),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const SecurityToolsView = dynamic(
+  () => import("./SecurityToolsView").then((m) => m.SecurityToolsView),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const OnboardingWizard = dynamic(
+  () => import("./OnboardingWizard").then((m) => m.OnboardingWizard),
+  { ssr: false }
+);
+const ScanFlow = dynamic(
+  () => import("@/components/flows/ScanFlow").then((m) => m.ScanFlow),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const EmailSecurityFlow = dynamic(
+  () => import("@/components/flows/EmailSecurityFlow"),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const DeviceDiagnosticsFlow = dynamic(
+  () => import("@/components/flows/DeviceDiagnosticsFlow").then((m) => m.DeviceDiagnosticsFlow),
+  { ssr: false, loading: TabLoadingFallback }
+);
+const SettingsFlow = dynamic(
+  () => import("@/components/flows/SettingsFlow").then((m) => m.SettingsFlow),
+  { ssr: false, loading: TabLoadingFallback }
+);
 
 const NAV_ITEMS: Array<RailNavItem<Cs2Tab>> = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -114,6 +161,8 @@ export const AppShell: React.FC = () => {
   const [presets, setPresets] = useState<SavedViewPreset[]>([]);
   const [ackNotifications, setAckNotifications] = useState<Record<string, boolean>>({});
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [correlatedAlerts, setCorrelatedAlerts] = useState<any[]>([]);
   const [aiExplainTarget, setAiExplainTarget] = useState<{ title: string; summary: string } | null>(null);
 
   const {
@@ -134,14 +183,36 @@ export const AppShell: React.FC = () => {
     fetchData,
   } = useTelemetryStore();
 
+  const refreshCorrelatedAlerts = useCallback(async () => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.listCorrelatedAlerts) return;
+    try {
+      const list = await cy.listCorrelatedAlerts();
+      if (Array.isArray(list)) setCorrelatedAlerts(list);
+    } catch (_) {}
+  }, []);
+
   useEffect(() => {
     try {
       const raw = localStorage.getItem(PRESETS_KEY);
       if (raw) setPresets(JSON.parse(raw));
-      if (!localStorage.getItem(ONBOARDING_KEY)) {
-        setOnboardingOpen(true);
-      }
     } catch (_) {}
+
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (cy?.getUserSettings) {
+      cy.getUserSettings()
+        .then((s: any) => {
+          const lsDone = (() => {
+            try { return Boolean(localStorage.getItem(ONBOARDING_KEY)); } catch (_) { return false; }
+          })();
+          if (s && s.onboardingCompleted === false && !lsDone) {
+            setOnboardingOpen(true);
+          } else if (lsDone && s && !s.onboardingCompleted && cy.updateUserSettings) {
+            cy.updateUserSettings({ onboardingCompleted: true }).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
   }, []);
 
   useEffect(() => {
@@ -160,25 +231,55 @@ export const AppShell: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    fetchSystemStats();
-    fetchData();
-    const timer = setInterval(() => {
+    let windowHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+
+    const runRefresh = () => {
+      if (windowHidden) return;
       fetchSystemStats();
       fetchData();
-    }, 5000);
+      refreshCorrelatedAlerts();
+    };
+
+    runRefresh();
+    const timer = setInterval(runRefresh, 5000);
+
+    const onVisibility = () => {
+      windowHidden = document.visibilityState === "hidden";
+      if (!windowHidden) runRefresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    const unsubVisibility = cy?.onWindowVisibilityChanged
+      ? cy.onWindowVisibilityChanged((state: { hidden?: boolean }) => {
+          windowHidden = Boolean(state?.hidden);
+          if (!windowHidden) runRefresh();
+        })
+      : () => {};
 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((o) => !o);
+      } else if (
+        ((e.ctrlKey || e.metaKey) && e.key === "/") ||
+        (e.key === "?" && !["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement)?.tagName || ""))
+      ) {
+        e.preventDefault();
+        setShortcutsOpen((o) => !o);
       }
     };
+    const onOpenOnboarding = () => setOnboardingOpen(true);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("cs2:open-onboarding", onOpenOnboarding);
     return () => {
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (typeof unsubVisibility === "function") unsubVisibility();
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("cs2:open-onboarding", onOpenOnboarding);
     };
-  }, [fetchSystemStats, fetchData]);
+  }, [fetchSystemStats, fetchData, refreshCorrelatedAlerts]);
 
   const handleToggleTheme = useCallback(() => {
     const current = ThemeManager.getTheme();
@@ -286,6 +387,35 @@ export const AppShell: React.FC = () => {
 
   const notifications = useMemo<NotificationItem[]>(() => {
     const out: NotificationItem[] = [];
+    correlatedAlerts.slice(0, 10).forEach((ca) => {
+      const sevUpper = String(ca.severity || "MEDIUM").toUpperCase();
+      const severity: NotificationItem["severity"] =
+        sevUpper === "CRITICAL" || sevUpper === "HIGH"
+          ? "CRITICAL"
+          : sevUpper === "MEDIUM" || sevUpper === "WARNING"
+          ? "WARNING"
+          : "HEALTHY";
+      out.push({
+        id: `n-calert-${ca.id}`,
+        correlatedAlertId: ca.id,
+        status: ca.status,
+        title: ca.title,
+        subtitle: `${ca.ruleId} • ${ca.target || ca.source} (${ca.occurrenceCount || 1}x)`,
+        severity,
+        kind: "correlated",
+        timestamp: ca.lastSeenAt || ca.firstSeenAt,
+        drawerPayload: {
+          id: `calert-${ca.id}`,
+          kind: "incident",
+          title: ca.title,
+          subtitle: ca.description,
+          severity,
+          timestamp: ca.lastSeenAt,
+          source: ca.source,
+          evidence: ca,
+        },
+      });
+    });
     incidents.slice(0, 6).forEach((inc) => {
       const sev = String(inc.severity || "LOW").toUpperCase();
       const severity: NotificationItem["severity"] =
@@ -333,7 +463,7 @@ export const AppShell: React.FC = () => {
         });
       });
     return out;
-  }, [incidents, emails]);
+  }, [correlatedAlerts, incidents, emails]);
 
   const timelineMarkers = useMemo<TimelineSeverityMarker[]>(() => {
     const out: TimelineSeverityMarker[] = [];
@@ -450,9 +580,42 @@ export const AppShell: React.FC = () => {
             evidence: em,
           }),
       })),
+      ...correlatedAlerts.slice(0, 10).map((ca: any) => ({
+        id: `calert-${ca.id}`,
+        category: "Alert" as const,
+        label: ca.title,
+        detail: `${ca.severity} • ${ca.ruleId} • ${ca.status}`,
+        onSelect: () =>
+          openAlertWithPolicy({
+            id: `calert-${ca.id}`,
+            kind: "incident",
+            title: ca.title,
+            subtitle: ca.description,
+            severity: ca.severity === "CRITICAL" || ca.severity === "HIGH" ? "CRITICAL" : "WARNING",
+            timestamp: ca.lastSeenAt,
+            source: ca.source,
+            evidence: ca,
+          }),
+      })),
+      ...incidents.slice(0, 8).map((inc: any) => ({
+        id: `inc-pal-${inc.id}`,
+        category: "Incident" as const,
+        label: inc.threatName || inc.title || "Incident",
+        detail: `${inc.severity || "LOW"} • ${inc.vector || "Endpoint Defense"}`,
+        onSelect: () =>
+          openAlertWithPolicy({
+            id: `inc-${inc.id}`,
+            kind: "incident",
+            title: inc.threatName || inc.title || "Incident",
+            subtitle: inc.vector,
+            severity: inc.severity === "CRITICAL" || inc.severity === "HIGH" ? "CRITICAL" : "WARNING",
+            timestamp: inc.timestamp,
+            evidence: inc,
+          }),
+      })),
     ];
     return entries;
-  }, [isDark, handleToggleTheme, fleet, scans, emails, openAlertWithPolicy]);
+  }, [isDark, handleToggleTheme, fleet, scans, emails, correlatedAlerts, incidents, openAlertWithPolicy]);
 
   const meta = TAB_META[activeTab];
 
@@ -556,17 +719,74 @@ export const AppShell: React.FC = () => {
                     </kbd>
                   </button>
 
+                  <button
+                    type="button"
+                    onClick={() => setShortcutsOpen(true)}
+                    aria-label="Keyboard shortcuts (Ctrl+/)"
+                    title="Keyboard shortcuts (Ctrl+/ or ?)"
+                    className="w-8 h-8 rounded-full cs-glass-subtle flex items-center justify-center hover:brightness-95 transition-all cursor-pointer"
+                    style={{ color: "var(--cs-text-secondary)" }}
+                  >
+                    <Keyboard className="w-3.5 h-3.5" />
+                  </button>
+
                   <NotificationCenter
                     notifications={notifications}
                     acknowledgedIds={ackNotifications}
-                    onAcknowledgeAll={() => {
-                      const next: Record<string, boolean> = {};
-                      notifications.forEach((n) => {
-                        next[n.id] = true;
-                      });
-                      setAckNotifications(next);
+                    onEvaluateNow={async () => {
+                      const cy = (window as any).cybershield;
+                      if (!cy?.evaluateAlertsNow) return;
+                      const res = await cy.evaluateAlertsNow();
+                      if (Array.isArray(res?.alerts)) setCorrelatedAlerts(res.alerts);
+                      glassToast.info(
+                        "Alert Rules Evaluated",
+                        `${res?.triggered?.length || 0} new correlated alert(s)`
+                      );
                     }}
-                    onOpenNotification={(n) => {
+                    onAcknowledgeOne={async (n) => {
+                      const cy = (window as any).cybershield;
+                      if (n.correlatedAlertId && cy?.acknowledgeCorrelatedAlert) {
+                        await cy.acknowledgeCorrelatedAlert({ id: n.correlatedAlertId });
+                        await refreshCorrelatedAlerts();
+                      }
+                      setAckNotifications((p) => ({ ...p, [n.id]: true }));
+                    }}
+                    onSnoozeOne={async (n, minutes = 60) => {
+                      const cy = (window as any).cybershield;
+                      if (n.correlatedAlertId && cy?.snoozeCorrelatedAlert) {
+                        await cy.snoozeCorrelatedAlert({ id: n.correlatedAlertId, minutes });
+                        await refreshCorrelatedAlerts();
+                        glassToast.info("Alert Snoozed", `Snoozed for ${minutes} minutes`);
+                      }
+                    }}
+                    onClearOne={async (n) => {
+                      const cy = (window as any).cybershield;
+                      if (n.correlatedAlertId && cy?.clearCorrelatedAlert) {
+                        await cy.clearCorrelatedAlert({ id: n.correlatedAlertId });
+                        await refreshCorrelatedAlerts();
+                      }
+                    }}
+                    onClearAcknowledged={async () => {
+                      const cy = (window as any).cybershield;
+                      if (cy?.clearAcknowledgedAlerts) {
+                        await cy.clearAcknowledgedAlerts();
+                        await refreshCorrelatedAlerts();
+                      }
+                      setAckNotifications({});
+                    }}
+                    onAcknowledgeAll={async () => {
+                      const cy = (window as any).cybershield;
+                      const next: Record<string, boolean> = {};
+                      for (const n of notifications) {
+                        next[n.id] = true;
+                        if (n.correlatedAlertId && cy?.acknowledgeCorrelatedAlert) {
+                          await cy.acknowledgeCorrelatedAlert({ id: n.correlatedAlertId }).catch(() => {});
+                        }
+                      }
+                      setAckNotifications(next);
+                      await refreshCorrelatedAlerts();
+                    }}
+                    onOpenNotification={async (n) => {
                       setAckNotifications((p) => ({ ...p, [n.id]: true }));
                       openAlertWithPolicy(n.drawerPayload);
                     }}
@@ -747,13 +967,29 @@ export const AppShell: React.FC = () => {
           if (cy?.diagnoseSystem) await cy.diagnoseSystem();
           await fetchSystemStats();
         }}
-        onComplete={() => {
+        onComplete={async (prefs) => {
           try {
             localStorage.setItem(ONBOARDING_KEY, "1");
           } catch (_) {}
+          const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+          if (prefs?.governorMode && cy?.setGovernorMode) {
+            await cy.setGovernorMode(prefs.governorMode).catch(() => {});
+          }
+          if (cy?.updateUserSettings) {
+            await cy
+              .updateUserSettings({
+                onboardingCompleted: true,
+                notifyDesktop: prefs?.notifyDesktop ?? true,
+                weeklyReportEnabled: prefs?.weeklyReportEnabled ?? false,
+              })
+              .catch(() => {});
+          }
           setOnboardingOpen(false);
         }}
       />
+
+      {/* Keyboard Shortcuts Modal */}
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 };
