@@ -1,0 +1,48 @@
+# CyberShield 1.0.0 — Security Threat Model (STRIDE)
+
+This threat model analyzes CyberShield's three highest-privilege subsystems—**Attended Remote Support**, **Multi-Device LAN Fleet**, and **Bounded Compute Pool**—alongside IPC containment, implemented mitigations, and residual risks.
+
+---
+
+## 1. Renderer & IPC Boundary
+
+| STRIDE Threat | Attack Vector | Implemented Mitigation | Residual Risk |
+| --- | --- | --- | --- |
+| **Tampering / XSS Injection** | Untrusted email HTML, filenames, or malicious script injection in UI | Hash-locked CSP (`script-src 'self' app: 'sha256-...'`, **zero** `'unsafe-inline'` or `'unsafe-eval'`), `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, DOM `textContent` construction in browser extension | `style-src` permits `'unsafe-inline'` for React/Framer Motion inline style props; React/DOM escaping protects style attributes |
+| **Elevation of Privilege** | Malicious IPC payload or navigation to external site gaining Node access | `will-navigate` blocks non-`app://-/` origins; `setWindowOpenHandler` denies popups; `validateSender(event)` verifies `app://` sender frame; `backend/ipcValidation.js` enforces Zod schemas (`net.isIP`, winget regex, path guards) | Compromised Electron main process OS user account itself retains user-level filesystem privileges |
+| **Information Disclosure** | Scanning `.env`, `cybershield.db`, or leaking API keys | `validateReadableUserFile()` blocks `userData` paths and secret filenames; `securityStore` encrypts keys with OS keychain (`safeStorage`) or CSPRNG key (`0o600`); `.csbackup` uses PBKDF2-SHA256 (120k) + AES-256-GCM | Local malware running under the same Windows user session could query `CryptUnprotectData` (`safeStorage`) |
+
+---
+
+## 2. Attended Remote Support (`backend/remoteSupportManager.js`, `main.js`)
+
+| STRIDE Threat | Attack Vector | Implemented Mitigation | Residual Risk |
+| --- | --- | --- | --- |
+| **Spoofing** | MITM on LAN HTTPS `:18495` or rogue helper claiming an active session | Self-signed TLS X.509 cert (`tlsManager.js`) pinned by explicit lowercase/uppercase SHA-256 fingerprint check in Node `tls` (`checkServerIdentity` + cert digest equality); single-use 10m CSPRNG codes (`SUP-*` / 9-digit PIN); `inspectInvite()` displays Helper name prior to approval | Peer-to-peer WebRTC media relies on DTLS-SRTP; signaling across internet requires self-hosted `coturn` TLS (`turns:`) |
+| **Repudiation** | Disputed remote actions or covert session history | Append-only SHA-256 hash-chained `remote_support_audit` & `policy_audit` tables verified via `Settings -> Verify audit log integrity` | Root DB deletion (`DELETE FROM` externally) could reset all tables; hash chain still proves truncation vs clean genesis |
+| **Information Disclosure** | Silent screen capture or leaking private alert windows during screen share | `setDisplayMediaRequestHandler` requires explicit source selection; `audio: false` (view-only); optional **Privacy Mask** hides sensitive panels before capture starts; prominent active banner + instant Kill Switch | OS desktop capture still captures any visible third-party application window chosen in the monitor picker |
+| **Tampering / EoP** | Unauthorized remote input or malicious dropped file execution | Remote control defaults **OFF**, requires separate Recipient toggle + per-message DataChannel check + OS main-process `controlConsent` gate; dangerous extensions blocked cleanly, transferred bytes SHA-256 verified, manual accept required before disk write & quarantine/PE scan | When Recipient explicitly turns Remote Control ON, helper input runs under the logged-in user's desktop privilege until toggled OFF |
+
+---
+
+## 3. Multi-Device LAN Fleet (`backend/fleetManager.js`, `agent/cybershield-agent.js`)
+
+| STRIDE Threat | Attack Vector | Implemented Mitigation | Residual Risk |
+| --- | --- | --- | --- |
+| **Spoofing** | Reusing leaked setup token or brute-forcing heartbeat tokens | Single-use 10m CSPRNG `CS-*` code; 32-byte random device tokens stored strictly as `SHA-256` hashes; `crypto.timingSafeEqual`; LAN listener OFF by default; TLS SHA-256 pinning on agent CLI | LAN passive sniffers see encrypted TLS payloads; compromised enrolled endpoint can push telemetry until **Revoke Access** (`401`) |
+| **Elevation of Privilege** | Arbitrarily executing commands on enrolled machines | Agent enforces **zero `child_process` calls**; host accepts **only** allowlisted `COLLECT_SYSTEM_DIAGNOSTICS`; command results verified against `command.agentId === authenticatedDeviceId` | None within agent protocol; OS compromise of host PC requires separate OS remediation |
+
+---
+
+## 4. Bounded Compute Pool (`backend/computePoolManager.js`, `backend/computeWorkerThread.js`)
+
+| STRIDE Threat | Attack Vector | Implemented Mitigation | Residual Risk |
+| --- | --- | --- | --- |
+| **Denial of Service (CPU/RAM/Battery)** | Unbounded compute draining battery, locking UI, or exhausting RAM | Default contribution **`OFF`**; `acPowerOnly` enforced via Electron `powerMonitor`; `idleOnly` threshold gating; `worker_threads` V8 `resourceLimits` (`maxOldGenerationSizeMb`, catching `ERR_WORKER_OUT_OF_MEMORY`); hard job timeout (`<=15s`) -> `worker.terminate()`; `BandwidthLimiter` token bucket | Host CPU thermal headroom on multi-core laptops remains bounded by OS scheduler and `maxCpuPercent` worker concurrency |
+| **Tampering / Abuse** | Executing arbitrary JS/shell or password-cracking jobs | Worker rejects non-allowlisted workloads (`HASH_CRACK`, `ARBITRARY_SCRIPT`, `CRYPTO_MINE` logged to `compute_rejected_log`); strictly accepts bounded batch SHA-256, entropy, manifest verify, or log-pattern scans | None known inside worker allowlist |
+
+---
+
+## 5. Software Distribution Residual Risk
+
+- Uncertified NSIS builds (`dist/CyberShield Setup 1.0.0.exe`) report `Authenticode = NotSigned` and trigger Windows SmartScreen warnings until built cleanly with EV/OV certificate / Azure Trusted Signing (`docs/SIGNING.md`). Users verify local integrity using `dist/SHA256SUMS.txt`.

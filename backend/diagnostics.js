@@ -284,7 +284,7 @@ async function executeSafeRemediation(actionId) {
       const { stdout } = await execFileAsync('ipconfig', ['/flushdns'], { timeout: 4000 });
       return { ok: true, action, message: stdout.trim() || 'DNS resolver cache flushed.' };
     }
-    return { ok: true, action, message: 'DNS flush simulated (non-Windows host).' };
+    return { ok: false, action, error: 'DNS flush requires Windows ipconfig.exe.' };
   }
 
   if (action === 'CLEAR_TEMP_CACHE') {

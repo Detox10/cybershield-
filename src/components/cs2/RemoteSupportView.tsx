@@ -607,7 +607,12 @@ export const RemoteSupportView: React.FC = () => {
           if (msg.kind === "chat") {
             setChatMessages((prev) => [
               ...prev,
-              { id: String(Date.now() + Math.random()), sender: msg.sender || "Peer", text: msg.text, time: new Date().toLocaleTimeString() },
+              {
+                id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${prev.length}`,
+                sender: msg.sender || "Peer",
+                text: msg.text,
+                time: new Date().toLocaleTimeString(),
+              },
             ]);
           } else if (msg.kind === "control-consent" && role === "helper") {
             setHelperSession((prev) =>

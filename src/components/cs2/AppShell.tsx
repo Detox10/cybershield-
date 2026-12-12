@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
-import { AnimatePresence, motion } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   LayoutDashboard,
   GitBranch,
@@ -893,14 +893,12 @@ export const AppShell: React.FC = () => {
 
             {/* Active Page Content */}
             <main className="pb-6">
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={activeTab}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.16 }}
-                >
+              <motion.div
+                key={activeTab}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.14 }}
+              >
                   {activeTab === "overview" && (
                     <OverviewDashboard
                       onNavigateTab={setActiveTab}
@@ -929,8 +927,7 @@ export const AppShell: React.FC = () => {
                     <SystemIntelligenceMap onNavigateTab={setActiveTab} />
                   )}
                   {activeTab === "settings" && <SettingsFlow />}
-                </motion.div>
-              </AnimatePresence>
+              </motion.div>
             </main>
           </div>
         </div>

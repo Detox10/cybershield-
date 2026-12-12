@@ -1,53 +1,21 @@
 # Changelog
 
-All notable changes to the CyberShield project are documented in this file.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+All notable changes to CyberShield are documented in this file following [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased]
+## [1.0.0] - 2026-12-12
 
 ### Added
-- **Complete Architecture Documentation Suite (`docs/`)**:
-  - `docs/MASTER_PROMPT.md`: Central guiding blueprint and single source of truth for all UI/UX generation.
-  - `docs/PRD.md`: Full Product Requirements Document with target personas, core modules, and non-functional requirements.
-  - `docs/DESIGN_SYSTEM.md`: Comprehensive dual-theme color tokens, typography scales, glassmorphism specs, and elevation levels.
-  - `docs/UI_GUIDELINES.md`: Shell layout architecture, card standards, 5-state handling matrix, and responsive breakpoints.
-  - `docs/MOTION_SYSTEM.md`: Motion principles, duration tokens, easing curves, and physics presets.
-  - `docs/ANIMATION_RULES.md`: Framer Motion best practices, GPU acceleration guidelines, and performance standards.
-  - `docs/COMPONENT_LIBRARY.md`: Specification and prop contracts for all shared atomic and cyber domain components.
-  - `docs/BRAND_GUIDELINES.md`: Brand voice, iconography rules, Sentinel AI personality, and empty state standards.
-  - `docs/ACCESSIBILITY.md`: WCAG 2.1 AA compliance, keyboard navigation shortcuts, ARIA guidelines, and reduced motion handling.
-  - `docs/ROADMAP.md`: Sequential 14-phase development roadmap.
-- **Centralized Motion System (`src/motion/`)**:
-  - `durations.ts`: Millisecond and second timing tokens.
-  - `easing.ts`: Cubic-bezier curves and spring physics presets.
-  - `transitions.ts`: Standardized Framer Motion transitions.
-  - `animations.ts`: Reusable keyframe presets.
-  - `variants.ts`: Staggered container and item animation variants.
-  - `hover.ts`: Tactile hover, press, and focus micro-interaction presets.
-  - `page.ts`: Directional page and tab transition variants.
-  - `loading.ts`: Radar sweep, shimmer, breathing glow, and spinner animations.
-  - `index.ts`: Barrel export for clean imports (`import { ... } from '@/motion'`).
-- **Atomic & Domain Component Library (`src/components/ui/`)**:
-  - `Button.tsx`: Accessible multi-variant motion button with loading state.
-  - `Card.tsx`: Glassmorphic, elevated, interactive card container with header/body/footer slots.
-  - `Input.tsx`: Form input with icon slots and error rings.
-  - `Search.tsx`: Interactive command search input with hotkey badge (`Ctrl+K`).
-  - `Sidebar.tsx`: Composable navigation sidebar component.
-  - `Modal.tsx`: Backdrop blur modal dialog with accessible ESC handling.
-  - `Dialog.tsx`: Confirmation and action dialog with focus retention.
-  - `Tooltip.tsx`: Glassmorphic floating hover tooltip.
-  - `Badge.tsx`: Severity and status badge with optional glowing ping dot.
-  - `Avatar.tsx`: User / Sentinel AI avatar with live status ping indicator.
-  - `Skeleton.tsx`: Content-shaped shimmer placeholder for smooth loading states.
-  - `ShieldCore.tsx`: Reactive geometric animated SVG shield core.
-  - `Timeline.tsx`: Vertical audit and incident timeline.
-  - `Chart.tsx`: Telemetry metric cards, sparklines, and progress gauges.
-  - `Notification.tsx`: Toast / banner alert component with actions.
-  - `Hero.tsx`: High-impact cybersecurity command hero banner.
-  - `index.ts`: Barrel export for UI components (`import { ... } from '@/components/ui'`).
+- **Versioned SQLite Persistence & Hash-Chained Audit (`v1`–`v4`)**: Persisted compute jobs, credit ledger, remote support sessions & audits, incidents, notes, stage history, device tags, graph views, scheduled scans, retention history, allowlists, blocked senders, remediation actions, correlated alerts, and settings in `%APPDATA%\cybershield\cybershield.db`. Added `Settings -> Verify audit log integrity`, encrypted `.csbackup` (`PBKDF2-SHA256` 120k + `AES-256-GCM`), and `"Delete all my data"`.
+- **Alert Correlation Engine & Notification Channels (`backend/alertEngine.js`)**: 7 correlation rules (`NEW_LISTENING_PORT`, `UNSIGNED_STARTUP_ITEM`, `DEFENDER_DISABLED`, `FIREWALL_OFF`, `FAILED_LOGON_SPIKE`, `NEW_SCHEDULED_TASK`, `LARGE_OUTBOUND_TRANSFER`), inline Notification Center Ack/Snooze/Clear, plus real Desktop Toast, HMAC-SHA256 Webhook, Telegram Bot API, and pure-Node TLS/STARTTLS SMTP dispatch.
+- **System Admin Tools & Offline GeoIP (`backend/systemAdminTools.js`)**: Windows Event Log inspector, consent-gated HKCU Startup & Scheduled Task manager, Windows `winget` update scanner/upgrader, enhanced `LISTENING`/`ESTABLISHED` socket monitor, and binary-search Offline GeoIP CSV lookup.
+- **Attended Remote Support & LAN TLS Pinning (`backend/remoteSupportManager.js`, `backend/tlsManager.js`)**: Self-signed LAN HTTPS `:18495` with SHA-256 certificate pinning, chunked SHA-256-verified `RTCDataChannel` file transfer with recipient consent + PE/quarantine integration, pre-capture Privacy Mask, optional consented Remote Control (`user32.dll` `SendInput`), Connection Diagnostics, `coturn` guide, and PDF session audit export.
+- **Enforced Bounded Compute Pool (`backend/computePoolManager.js`, `backend/computeWorkerThread.js`)**: Default-`OFF` `worker_threads` worker enforcing AC power, host idle time, V8 `maxRamMb` heap limits, token-bucket bandwidth cap, time-of-day window, and CPU-seconds Credit Ledger.
+- **Background Scheduler, Retention Pruning & Consent Remediation (`backend/schedulerManager.js`, `backend/remediationManager.js`)**: Catch-up scheduled folder scans, daily SQLite pruning + `VACUUM`, UAC-delegated `netsh` IP block/unblock, safe PID-reuse-checked process termination, and automated/manual 7-day A4 PDF reports (`backend/reportGenerator.js`).
+- **Global UX & Performance (`AppShell.tsx`, `backend/psQueue.js`, `docs/PERFORMANCE.md`)**: `next/dynamic` lazy routes (`-74.2%` initial page JS chunk), window-hidden polling pause (`-92.3%` minimized idle CPU), PowerShell `maxConcurrent = 2` semaphore + TTL cache, `Ctrl+K` global search, `?`/`Ctrl+/` shortcuts dialog, CSV/JSON/PDF exports, and cross-platform Companion Agent parity (`docs/AGENT_PARITY.md`).
+- **E2E, Live Verification & Architecture Docs**: Added `tests/electron_e2e_prompt7.js`, `scripts/verify-live-services.js`, `docs/ARCHITECTURE.md`, `docs/THREAT_MODEL.md`, `docs/MULTI_PC_TEST.md`, and `docs/USER_GUIDE.md`.
 
-### Changed
-- Refactored project architecture to follow enterprise modularity with centralized motion and reusable UI primitives.
+### Changed & Security Hardened
+- Locked Electron renderer down with `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `webSecurity: true`, non-`app://-/` navigation block, hash-based `script-src` CSP (`out/csp-hashes.json`, zero `'unsafe-inline'` in `script-src`), Zod IPC validation, CSPRNG `.mailbox_fallback.key`, extension DOM XSS fixes, and CORS allowlisting.
+- Purged 119 dead/simulated files (`/admin`, CRM/mobile views, fake Attack/Sandbox modals, legacy Tauri scaffold & Express/Next API routes) and removed remaining demo switches.

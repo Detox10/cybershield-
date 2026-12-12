@@ -1,7 +1,7 @@
 {
   "name": "cybershield-agent",
-  "version": "2.0.0",
-  "description": "Cross-platform zero-dependency endpoint companion agent for CyberShield 2.0",
+  "version": "1.0.0",
+  "description": "Cross-platform zero-dependency endpoint companion agent for CyberShield 1.0.0",
   "main": "cybershield-agent.js",
   "bin": "cybershield-agent.js",
   "scripts": {

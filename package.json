@@ -1,6 +1,8 @@
 {
   "name": "cybershield",
-  "version": "0.1.0",
+  "version": "1.0.0",
+  "description": "Offline-first endpoint security, remote support, and bounded compute workstation.",
+  "author": "CyberShield Engineering",
   "private": true,
   "main": "main.js",
   "scripts": {
@@ -128,7 +130,9 @@
     ],
     "win": {
       "target": "nsis",
-      "rfc3161TimeStampServer": "http://timestamp.digicert.com"
+      "signtoolOptions": {
+        "rfc3161TimeStampServer": "http://timestamp.digicert.com"
+      }
     }
   }
 }

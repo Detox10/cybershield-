@@ -673,7 +673,7 @@ export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProp
                           <div key={idx} className="flex items-center justify-between gap-2 text-[11px] font-mono">
                             <span className="truncate inline-flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
                               <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
-                              <span className="truncate">{typeof u === "string" ? u : u.url || u.href || JSON.stringify(u)}</span>
+                              <span className="truncate">{typeof u === "string" ? u : u.url || u.href || `${u.domain || ""}${u.path || ""}` || "URL indicator"}</span>
                             </span>
                             {u?.suspicious && <StatusPill tone="warn" label="Suspicious" />}
                           </div>
