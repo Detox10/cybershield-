@@ -11,6 +11,8 @@ agent/node_modules
 # next.js
 /.next/
 /out/
+out/
+dist/
 
 # production
 /build
@@ -23,19 +25,36 @@ agent/node_modules
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+*.log
 
 # local env files
 .env*.local
+.env.local
 .env
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
 
-# compiled agents
+# compiled agents & binaries
 *.exe
+rustup-init.exe
 
 # database files
 *.db
+*.db-journal
+prisma/dev.db
+prisma/cybershield.db
 cybershield_data.json
+
+# secrets & local credentials
 authToken.json
+agent/authToken.json
+agent/credentials.json
+agent/*.credentials.json
+
+# temporary clutter & test artifacts
+temp_app/
+temp_data/
+test-results.txt
+test-hash-file.txt

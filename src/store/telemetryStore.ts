@@ -1,4 +1,77 @@
 import { create } from 'zustand';
+import type { TimeWindowId } from '@/components/glass/TimelineScrubber';
+import type { PolicyActionStatus } from '@/components/glass/AlertDrawer';
+import { ThemeManager } from '@/tokens/themeManager';
+
+export interface TelemetrySample {
+  timestamp: number;
+  cpu: number | null;
+  ram: number | null;
+  rxKbps: number | null;
+  txKbps: number | null;
+  processCount: number | null;
+}
+
+export interface PolicyAuditEntry {
+  status: PolicyActionStatus;
+  actionLabel: string;
+  timestamp: string;
+}
+
+const MAX_RING_SAMPLES = 60;
+const LEGACY_KEYS = [
+  'cybershield_incident_stages_v1',
+  'cybershield_incident_notes_v1',
+  'cybershield_device_tags_v1',
+  'cybershield_saved_graph_views_v1',
+  'cybershield_policy_audit_v1',
+] as const;
+
+let legacyMigrationAttempted = false;
+
+async function migrateLegacyLocalStorageOnce() {
+  if (typeof window === 'undefined' || legacyMigrationAttempted) return;
+  legacyMigrationAttempted = true;
+  const cy = (window as any).cybershield;
+  if (!cy?.migrateLocalStorage) return;
+
+  const parseKey = (k: string) => {
+    try {
+      const raw = localStorage.getItem(k);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const incidentStages = parseKey('cybershield_incident_stages_v1');
+  const incidentNotes = parseKey('cybershield_incident_notes_v1');
+  const deviceTags = parseKey('cybershield_device_tags_v1');
+  const graphViews = parseKey('cybershield_saved_graph_views_v1');
+  const policyAudit = parseKey('cybershield_policy_audit_v1');
+
+  const hasAny = Boolean(incidentStages || incidentNotes || deviceTags || graphViews || policyAudit);
+  if (hasAny) {
+    try {
+      const res = await cy.migrateLocalStorage({
+        incidentStages,
+        incidentNotes,
+        deviceTags,
+        graphViews,
+        policyAudit,
+      });
+      if (res?.ok) {
+        LEGACY_KEYS.forEach((k) => {
+          try {
+            localStorage.removeItem(k);
+          } catch (_) {}
+        });
+      }
+    } catch (err) {
+      console.error('Legacy localStorage migration error:', err);
+    }
+  }
+}
 
 export interface BarData {
   month: string;
@@ -55,6 +128,7 @@ interface TelemetryState {
   txMbps: number | null;
 
   // Phase 2 Advanced Telemetry
+  hostname: string | null;
   osBuild: string | null;
   processes: any[];
   networkConnections: any[];
@@ -63,8 +137,19 @@ interface TelemetryState {
   // Phase 5 Enterprise Fleet
   fleet: any[];
 
-  // History for CPU graph
+  // History for CPU graph & 60-sample timeline ring buffer
   cpuHistory: (number | null)[];
+  ringBuffer: TelemetrySample[];
+  scrubTimestamp: number | null;
+  selectedWindow: TimeWindowId;
+
+  scans: any[];
+  emails: any[];
+  policyActions: Record<string, PolicyAuditEntry>;
+
+  setScrubTimestamp: (ts: number | null) => void;
+  setSelectedWindow: (windowId: TimeWindowId) => void;
+  recordPolicyAction: (itemId: string, status: PolicyActionStatus, actionLabel: string) => void;
   
   monthDataThreats: BarData[];
   monthDataQuarantine: BarData[];
@@ -74,6 +159,9 @@ interface TelemetryState {
 
   ebpfAvailable: boolean;
   ebpfReason: string;
+
+  systemLoadWarning: boolean;
+  governorReason: string;
 
   lastTriggeredSpike: number;
 
@@ -104,6 +192,7 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
   rxMbps: null,
   txMbps: null,
   
+  hostname: null,
   osBuild: "Windows 11 (Unknown)",
   processes: [],
   networkConnections: [],
@@ -112,6 +201,41 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
   fleet: [],
 
   cpuHistory: Array(30).fill(0),
+  ringBuffer: [],
+  scrubTimestamp: null,
+  selectedWindow: "live",
+  scans: [],
+  emails: [],
+  policyActions: {},
+
+  setScrubTimestamp: (ts) => set({ scrubTimestamp: ts }),
+  setSelectedWindow: (windowId) => set({ selectedWindow: windowId }),
+  recordPolicyAction: (itemId, status, actionLabel) => {
+    const nextEntry: PolicyAuditEntry = {
+      status,
+      actionLabel,
+      timestamp: new Date().toISOString(),
+    };
+    const updated = { ...get().policyActions, [itemId]: nextEntry };
+    set({ policyActions: updated });
+    if (typeof window !== 'undefined') {
+      const cy = (window as any).cybershield;
+      if (cy?.recordPolicyAction) {
+        cy.recordPolicyAction({
+          itemId,
+          status,
+          actionLabel,
+          timestamp: nextEntry.timestamp,
+        }).catch((err: any) => console.error('Failed to persist policy audit:', err));
+      } else {
+        fetch('/api/persistence/policy-audit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ itemId, status, actionLabel, timestamp: nextEntry.timestamp }),
+        }).catch(() => {});
+      }
+    }
+  },
   
   monthDataThreats: [],
   monthDataQuarantine: [],
@@ -121,6 +245,8 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
 
   ebpfAvailable: false,
   ebpfReason: "Checking...",
+  systemLoadWarning: false,
+  governorReason: "",
   lastTriggeredSpike: 0,
 
   fetchSystemStats: async () => {
@@ -136,6 +262,8 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
           kernelOps: null,
           ebpfAvailable: false,
           ebpfReason: "Waiting for agent...",
+          systemLoadWarning: false,
+          governorReason: "",
           kernelLatency: null,
           cpuLoad: null,
           cpuModel: null,
@@ -150,6 +278,7 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
           rxMbps: null,
           txMbps: null,
           cpuHistory: [...state.cpuHistory.slice(1), null],
+          hostname: null,
           osBuild: null,
           processes: [],
           networkConnections: [],
@@ -159,6 +288,20 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
         return;
       }
       
+      const govLow = Boolean(
+        data.resourceGovernor?.mode === 'LOW_RESOURCE' || data.systemLoadWarning
+      );
+      ThemeManager.syncGovernorLowResource(govLow);
+
+      const sample: TelemetrySample = {
+        timestamp: Date.now(),
+        cpu: data.cpu?.loadPercent ?? null,
+        ram: data.memory?.usagePercent ?? null,
+        rxKbps: typeof data.network?.rxMbps === 'number' ? Math.round(data.network.rxMbps * 1000) : null,
+        txKbps: typeof data.network?.txMbps === 'number' ? Math.round(data.network.txMbps * 1000) : null,
+        processCount: Array.isArray(data.advanced?.processes) ? data.advanced.processes.length : null,
+      };
+
       set((state) => ({
         telemetryStatus: "LIVE",
         securityScore: 100, // Or derive from actual threat analysis
@@ -166,6 +309,8 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
         ebpfAvailable: data.ebpf?.available || false,
         ebpfReason: data.ebpf?.available ? "Ring-0 hooks active" : "Windows provider not installed",
         kernelLatency: data.ebpf?.available ? "0.12ms" : null,
+        systemLoadWarning: Boolean(data.systemLoadWarning || data.resourceGovernor?.systemLoadWarning),
+        governorReason: data.resourceGovernor?.throttleReason || "",
 
         cpuLoad: data.cpu?.loadPercent ?? null,
         cpuModel: data.cpu?.model ?? null,
@@ -181,7 +326,9 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
         txMbps: data.network?.txMbps ?? null,
 
         cpuHistory: [...state.cpuHistory.slice(1), data.cpu?.loadPercent ?? null],
+        ringBuffer: [...state.ringBuffer, sample].slice(-MAX_RING_SAMPLES),
 
+        hostname: data.host?.hostname ?? state.hostname,
         osBuild: data.host?.osBuild ?? null,
         processes: data.advanced?.processes || [],
         networkConnections: data.advanced?.networkConnections || [],
@@ -196,15 +343,37 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
 
   fetchData: async () => {
     try {
-      const [incRes, evtRes, scanRes] = await Promise.all([
+      await migrateLegacyLocalStorageOnce();
+      const [incRes, evtRes, scanRes, emailRes, policyRes] = await Promise.all([
         fetch('/api/db/incidents'),
         fetch('/api/db/timeline'),
-        fetch('/api/db/scans')
+        fetch('/api/db/scans'),
+        fetch('/api/email/history').catch(() => null),
+        fetch('/api/persistence/policy-audit').catch(() => null),
       ]);
 
-      const incidents = await incRes.json();
-      const timelineEvents = await evtRes.json();
-      const scans = await scanRes.json();
+      const rawIncidents = await incRes.json();
+      const rawTimelineEvents = await evtRes.json();
+      const rawScans = await scanRes.json();
+      const rawEmails = emailRes?.ok ? await emailRes.json().catch(() => []) : [];
+      const rawPolicy = policyRes?.ok ? await policyRes.json().catch(() => null) : null;
+      const persistedPolicyMap =
+        rawPolicy && rawPolicy.latestByItem && typeof rawPolicy.latestByItem === 'object'
+          ? rawPolicy.latestByItem
+          : get().policyActions;
+
+      const incidents = (Array.isArray(rawIncidents) ? rawIncidents : []).map((inc: any) => ({
+        ...inc,
+        threatName: inc.threatName || inc.title || "Security Incident",
+        title: inc.title || inc.threatName || "Security Incident",
+        cveTtp: inc.cveTtp || "T1059",
+        targetHost: inc.targetHost || "localhost",
+        vector: inc.vector || "Endpoint Engine",
+        timestamp: inc.timestamp || (inc.createdAt ? new Date(inc.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "Recently")
+      }));
+      const timelineEvents = Array.isArray(rawTimelineEvents) ? rawTimelineEvents : [];
+      const scans = Array.isArray(rawScans) ? rawScans : [];
+      const emails = Array.isArray(rawEmails) ? rawEmails : [];
 
       const threatsNeutralized = incidents.length;
       const quarantinedPayloads = scans.filter((s: any) => s.quarantined).length;
@@ -267,6 +436,9 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
       set({
         incidents,
         timelineEvents,
+        scans,
+        emails,
+        policyActions: persistedPolicyMap,
         threatsNeutralized,
         quarantinedPayloads,
         aiRemediationRate,

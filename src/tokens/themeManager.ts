@@ -8,29 +8,41 @@ export type GradientTheme =
   | "neon-cyber"
   | "deep-space"
   | "emerald-pulse";
+export type GlassPerformanceMode = "auto" | "glass" | "low-resource";
 
 export interface ThemeConfig {
   mode: ThemeMode;
   accent: AccentColor;
   gradient: GradientTheme;
+  reducedMotion?: boolean;
+  performanceMode?: GlassPerformanceMode;
 }
 
 export const DEFAULT_THEME: ThemeConfig = {
-  mode: "dark",
-  accent: "amber",
-  gradient: "cyber-aurora",
+  mode: "light",
+  accent: "indigo",
+  gradient: "deep-space",
+  reducedMotion: false,
+  performanceMode: "auto",
 };
 
 export const ACCENT_PALETTES: Record<
   AccentColor,
   { name: string; hex: string; lightBg: string; border: string; glow: string }
 > = {
+  indigo: {
+    name: "Royal Blue (Reference)",
+    hex: "#2F5BFF",
+    lightBg: "rgba(47, 91, 255, 0.12)",
+    border: "#2F5BFF",
+    glow: "rgba(47, 91, 255, 0.38)",
+  },
   amber: {
     name: "Cyber Amber",
-    hex: "#FF7A00",
-    lightBg: "rgba(255, 122, 0, 0.12)",
-    border: "#FF7A00",
-    glow: "rgba(255, 122, 0, 0.35)",
+    hex: "#F59E0B",
+    lightBg: "rgba(245, 158, 11, 0.12)",
+    border: "#F59E0B",
+    glow: "rgba(245, 158, 11, 0.35)",
   },
   cyan: {
     name: "Electric Cyan",
@@ -40,18 +52,11 @@ export const ACCENT_PALETTES: Record<
     glow: "rgba(6, 182, 212, 0.35)",
   },
   emerald: {
-    name: "Neon Emerald",
+    name: "Emerald",
     hex: "#10B981",
     lightBg: "rgba(16, 185, 129, 0.12)",
     border: "#10B981",
     glow: "rgba(16, 185, 129, 0.35)",
-  },
-  indigo: {
-    name: "Royal Indigo",
-    hex: "#6366F1",
-    lightBg: "rgba(99, 102, 241, 0.12)",
-    border: "#6366F1",
-    glow: "rgba(99, 102, 241, 0.35)",
   },
   crimson: {
     name: "Crimson Sentinel",
@@ -66,30 +71,30 @@ export const GRADIENT_THEMES: Record<
   GradientTheme,
   { name: string; css: string; preview: string }
 > = {
+  "deep-space": {
+    name: "Pastel Glass (Mint / Lavender / Sky)",
+    css: "linear-gradient(135deg, #EAF6F3 0%, #F1EEFB 50%, #EEF2FB 100%)",
+    preview: "from-[#EAF6F3] via-[#F1EEFB] to-[#EEF2FB]",
+  },
   "cyber-aurora": {
-    name: "Cyber Aurora",
-    css: "linear-gradient(135deg, #FF7A00 0%, #06B6D4 50%, #8B5CF6 100%)",
-    preview: "from-[#FF7A00] via-[#06B6D4] to-[#8B5CF6]",
+    name: "Aurora Soft",
+    css: "linear-gradient(135deg, #E0F2FE 0%, #F3E8FF 50%, #DCFCE7 100%)",
+    preview: "from-[#E0F2FE] via-[#F3E8FF] to-[#DCFCE7]",
   },
   "solar-flare": {
-    name: "Solar Flare",
-    css: "linear-gradient(135deg, #FF4500 0%, #FF7A00 50%, #FBBF24 100%)",
-    preview: "from-[#FF4500] via-[#FF7A00] to-[#FBBF24]",
+    name: "Warm Daylight",
+    css: "linear-gradient(135deg, #FFF7ED 0%, #F1EEFB 50%, #EEF2FB 100%)",
+    preview: "from-[#FFF7ED] via-[#F1EEFB] to-[#EEF2FB]",
   },
   "neon-cyber": {
-    name: "Neon Cyber",
-    css: "linear-gradient(135deg, #06B6D4 0%, #3B82F6 50%, #10B981 100%)",
-    preview: "from-[#06B6D4] via-[#3B82F6] to-[#10B981]",
-  },
-  "deep-space": {
-    name: "Deep Space Indigo",
-    css: "linear-gradient(135deg, #6366F1 0%, #8B5CF6 50%, #EC4899 100%)",
-    preview: "from-[#6366F1] via-[#8B5CF6] to-[#EC4899]",
+    name: "Ocean Breeze",
+    css: "linear-gradient(135deg, #ECFEFF 0%, #EEF2FF 50%, #F0FDF4 100%)",
+    preview: "from-[#ECFEFF] via-[#EEF2FF] to-[#F0FDF4]",
   },
   "emerald-pulse": {
-    name: "Emerald Sentinel Pulse",
-    css: "linear-gradient(135deg, #10B981 0%, #059669 50%, #06B6D4 100%)",
-    preview: "from-[#10B981] via-[#059669] to-[#06B6D4]",
+    name: "Mint Pulse",
+    css: "linear-gradient(135deg, #ECFDF5 0%, #EEF2FB 50%, #F5F3FF 100%)",
+    preview: "from-[#ECFDF5] via-[#EEF2FB] to-[#F5F3FF]",
   },
 };
 
@@ -109,22 +114,30 @@ export class ThemeManager {
     return DEFAULT_THEME;
   }
 
+  static syncGovernorLowResource(isLowResourceGovernor: boolean) {
+    if (typeof window === "undefined") return;
+    const cfg = this.getTheme();
+    if ((cfg.performanceMode || "auto") === "auto") {
+      document.documentElement.dataset.lowResource = isLowResourceGovernor ? "true" : "false";
+    }
+  }
+
   static applyTheme(config: ThemeConfig) {
     if (typeof window === "undefined") return;
 
-    // Save to storage
-    localStorage.setItem(this.STORAGE_KEY, JSON.stringify(config));
+    const merged: ThemeConfig = { ...DEFAULT_THEME, ...config };
+    localStorage.setItem(this.STORAGE_KEY, JSON.stringify(merged));
 
-    // Resolve effective mode (handle "system")
-    let effectiveMode: "light" | "dark" = "dark";
-    if (config.mode === "light") {
-      effectiveMode = "light";
-    } else if (config.mode === "system") {
+    let effectiveMode: "light" | "dark" = "light";
+    if (merged.mode === "dark") {
+      effectiveMode = "dark";
+    } else if (merged.mode === "system") {
       effectiveMode = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     }
 
-    // Handle dark/light mode class on <html>
     const root = document.documentElement;
+    root.dataset.theme = effectiveMode;
+
     if (effectiveMode === "light") {
       root.classList.remove("dark");
       root.classList.add("light");
@@ -133,55 +146,18 @@ export class ThemeManager {
       root.classList.add("dark");
     }
 
-    // Inject semantic surface tokens so all components respond to theme
-    if (effectiveMode === "light") {
-      root.style.setProperty("--cs-bg-base", "#F1F5F9");
-      root.style.setProperty("--cs-bg-sidebar", "#E8EDF5");
-      root.style.setProperty("--cs-bg-card", "#FFFFFF");
-      root.style.setProperty("--cs-bg-surface", "#F8FAFC");
-      root.style.setProperty("--cs-bg-input", "#F1F5F9");
-      root.style.setProperty("--cs-bg-hover", "#E2E8F0");
-      root.style.setProperty("--cs-bg-chip", "#EFF3F8");
-      root.style.setProperty("--cs-text-primary", "#0F172A");
-      root.style.setProperty("--cs-text-secondary", "#334155");
-      root.style.setProperty("--cs-text-muted", "#64748B");
-      root.style.setProperty("--cs-border", "rgba(15,23,42,0.10)");
-      root.style.setProperty("--cs-border-strong", "rgba(15,23,42,0.16)");
-      root.style.setProperty("--cs-terminal-bg", "#1E293B");
-      root.style.setProperty("--cs-terminal-surface", "#0F172A");
-      root.style.setProperty("--background", "#F1F5F9");
-      root.style.setProperty("--foreground", "#0F172A");
-    } else {
-      root.style.setProperty("--cs-bg-base", "#0B0C10");
-      root.style.setProperty("--cs-bg-sidebar", "#0E1014");
-      root.style.setProperty("--cs-bg-card", "#111317");
-      root.style.setProperty("--cs-bg-surface", "#151820");
-      root.style.setProperty("--cs-bg-input", "#0E1015");
-      root.style.setProperty("--cs-bg-hover", "#1A1F2C");
-      root.style.setProperty("--cs-bg-chip", "#161922");
-      root.style.setProperty("--cs-text-primary", "#F1F5F9");
-      root.style.setProperty("--cs-text-secondary", "#CBD5E1");
-      root.style.setProperty("--cs-text-muted", "#64748B");
-      root.style.setProperty("--cs-border", "rgba(255,255,255,0.08)");
-      root.style.setProperty("--cs-border-strong", "rgba(255,255,255,0.12)");
-      root.style.setProperty("--cs-terminal-bg", "#0C0E12");
-      root.style.setProperty("--cs-terminal-surface", "#12151D");
-      root.style.setProperty("--background", "#0B0C10");
-      root.style.setProperty("--foreground", "#F1F5F9");
+    const perf = merged.performanceMode || "auto";
+    if (perf === "low-resource") {
+      root.dataset.lowResource = "true";
+    } else if (perf === "glass") {
+      root.dataset.lowResource = "false";
+    } else if (!root.dataset.lowResource) {
+      root.dataset.lowResource = "false";
     }
 
-    // Apply accent CSS variables
-    const palette = ACCENT_PALETTES[config.accent] || ACCENT_PALETTES.amber;
-    root.style.setProperty("--cs-accent", palette.hex);
-    root.style.setProperty("--cs-accent-glow", palette.glow);
-    root.style.setProperty("--cs-accent-bg", palette.lightBg);
+    root.dataset.reducedMotion = merged.reducedMotion ? "true" : "false";
 
-    // Apply gradient CSS variable
-    const grad = GRADIENT_THEMES[config.gradient] || GRADIENT_THEMES["cyber-aurora"];
-    root.style.setProperty("--cs-gradient", grad.css);
-
-    // Trigger custom event for real-time reactivity
-    window.dispatchEvent(new CustomEvent("cybershield_theme_changed", { detail: config }));
+    window.dispatchEvent(new CustomEvent("cybershield_theme_changed", { detail: merged }));
   }
 
   static resetToDefault(): ThemeConfig {

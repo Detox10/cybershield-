@@ -1,16 +1,25 @@
 {
   "name": "cybershield",
-  "version": "0.1.0",
+  "version": "1.0.0",
+  "description": "Offline-first endpoint security, remote support, and bounded compute workstation.",
+  "author": "CyberShield Engineering",
   "private": true,
+  "main": "main.js",
   "scripts": {
     "dev": "next dev",
     "gateway": "tsx src/gateway/server.ts",
-    "build": "prisma generate && next build",
+    "build": "prisma generate && next build && node scripts/generate_csp_hashes.js",
+    "pack": "node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js --dir",
+    "dist": "node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js",
+    "dist:checksums": "node scripts/release_verify.js",
+    "dist:release": "npm run build && node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js --win && node scripts/package_extension.js && node scripts/release_verify.js --require-signed",
+    "sbom": "node scripts/generate_sbom.js",
     "build:agent": "cd agent && npm install && npm run build",
     "start": "next start",
     "lint": "next lint"
   },
   "dependencies": {
+    "@prisma/client": "^5.14.0",
     "@google/genai": "^2.17.1",
     "@hookform/resolvers": "^3.10.0",
     "@radix-ui/react-dialog": "^1.1.6",
@@ -33,25 +42,97 @@
     "recharts": "^2.15.1",
     "sonner": "^1.7.4",
     "tailwind-merge": "^3.0.1",
+    "mailparser": "^3.9.17",
     "ws": "^8.21.3",
     "zod": "^3.24.1",
     "zustand": "^5.0.3"
   },
   "devDependencies": {
-    "@prisma/client": "^5.14.0",
     "@types/mailparser": "^3.4.6",
     "@types/node": "^20",
     "@types/react": "^18",
     "@types/react-dom": "^18",
     "@types/ws": "^8.18.1",
     "autoprefixer": "^10.4.20",
+    "electron": "^44.4.5",
+    "electron-builder": "^26.15.3",
     "eslint": "^8",
     "eslint-config-next": "14.2.24",
-    "mailparser": "^3.9.17",
     "postcss": "^8.4.49",
     "prisma": "^5.14.0",
     "tailwindcss": "^3.4.17",
     "tsx": "^4.23.13",
-    "typescript": "^5"
+    "typescript": "^5",
+    "wait-on": "^9.1.0"
+  },
+  "build": {
+    "appId": "com.cybershield.dashboard",
+    "productName": "CyberShield",
+    "asar": true,
+    "asarUnpack": [
+      "**/*.node",
+      "**/node_modules/.prisma/client/**/*",
+      "**/prisma/**/*"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "backend/**/*",
+      "out/**/*",
+      "public/**/*",
+      "prisma/**/*",
+      "node_modules/@prisma/**/*",
+      "node_modules/.prisma/**/*",
+      "node_modules/@selderee/**/*",
+      "node_modules/@zone-eu/**/*",
+      "node_modules/deepmerge-ts/**/*",
+      "node_modules/dom-serializer/**/*",
+      "node_modules/domelementtype/**/*",
+      "node_modules/domhandler/**/*",
+      "node_modules/domutils/**/*",
+      "node_modules/encoding-japanese/**/*",
+      "node_modules/entities/**/*",
+      "node_modules/he/**/*",
+      "node_modules/html-to-text/**/*",
+      "node_modules/htmlparser2/**/*",
+      "node_modules/iconv-lite/**/*",
+      "node_modules/leac/**/*",
+      "node_modules/libbase64/**/*",
+      "node_modules/libmime/**/*",
+      "node_modules/libqp/**/*",
+      "node_modules/linkify-it/**/*",
+      "node_modules/mailparser/**/*",
+      "node_modules/nodemailer/**/*",
+      "node_modules/parseley/**/*",
+      "node_modules/peberminta/**/*",
+      "node_modules/punycode.js/**/*",
+      "node_modules/safer-buffer/**/*",
+      "node_modules/selderee/**/*",
+      "node_modules/tlds/**/*",
+      "node_modules/uc.micro/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "node_modules/.prisma/client",
+        "to": "app/node_modules/.prisma/client"
+      },
+      {
+        "from": "node_modules/.prisma/client",
+        "to": "node_modules/.prisma/client"
+      },
+      {
+        "from": "node_modules/@prisma/client",
+        "to": "node_modules/@prisma/client"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "signtoolOptions": {
+        "rfc3161TimeStampServer": "http://timestamp.digicert.com"
+      }
+    }
   }
 }

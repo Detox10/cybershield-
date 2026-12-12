@@ -1,446 +1,1510 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Sliders,
-  Key,
-  Database,
-  Globe,
-  Sparkles,
   Save,
-  CheckCircle2,
-  Lock,
   Sun,
   Moon,
   Laptop,
-  Palette,
   RotateCcw,
+  Cpu,
+  Gauge,
+  Activity,
+  Sparkles,
+  CheckCircle2,
+  KeyRound,
+  Download,
+  Upload,
+  Shield,
+  Keyboard,
+  History,
+  ShieldCheck,
+  AlertTriangle,
+  Trash2,
+  Lock,
 } from "lucide-react";
+import { useTelemetryStore } from "@/store/telemetryStore";
+import { downloadCsvFile, downloadJsonFile } from "@/lib/exportUtils";
 import {
   ThemeManager,
   ThemeMode,
-  AccentColor,
-  GradientTheme,
-  ACCENT_PALETTES,
-  GRADIENT_THEMES,
+  GlassPerformanceMode,
 } from "@/tokens/themeManager";
+import {
+  GlassButton,
+  GlassCard,
+  MetricCard,
+  SegmentedControl,
+  StatusPill,
+  StructuredDataTree,
+  glassToast,
+} from "@/components/glass";
 
 export const SettingsFlow: React.FC = () => {
-  // Theme state
-  const [themeMode, setThemeMode] = useState<ThemeMode>("dark");
-  const [accentColor, setAccentColor] = useState<AccentColor>("amber");
-  const [gradientTheme, setGradientTheme] = useState<GradientTheme>("cyber-aurora");
+  const [themeMode, setThemeMode] = useState<ThemeMode>("light");
+  const [reducedMotion, setReducedMotion] = useState<boolean>(false);
+  const [performanceMode, setPerformanceMode] = useState<GlassPerformanceMode>("auto");
 
-  // API credentials state
-  const [vtApiKey, setVtApiKey] = useState("");
-  const [geminiApiKey, setGeminiApiKey] = useState("");
-  const [supabaseUrl, setSupabaseUrl] = useState("");
-  const [supabaseKey, setSupabaseKey] = useState("");
-
-  // Sensitivity parameters
+  // Detection & Resource Governor State
   const [entropyThreshold, setEntropyThreshold] = useState(7.5);
   const [ebpfInterval, setEbpfInterval] = useState(250);
+  const [governorMode, setGovernorMode] = useState<"NORMAL" | "BALANCED" | "LOW_RESOURCE">("NORMAL");
+  const [cpuThreshold, setCpuThreshold] = useState(70);
+  const [processCpuBudget, setProcessCpuBudget] = useState(15);
+  const [memThreshold, setMemThreshold] = useState(95);
+  const [maxConcurrentScans, setMaxConcurrentScans] = useState(2);
+  const [liveGovernorStatus, setLiveGovernorStatus] = useState<any>(null);
 
-  // Status banners
-  const [savedSuccess, setSavedSuccess] = useState(false);
-  const [resetSuccess, setResetSuccess] = useState(false);
+  // OS Keychain API Keys, Privacy & Audit State
+  const [apiKeysSummary, setApiKeysSummary] = useState<any>(null);
+  const [vtKeyInput, setVtKeyInput] = useState("");
+  const [geminiKeyInput, setGeminiKeyInput] = useState("");
+  const [openaiKeyInput, setOpenaiKeyInput] = useState("");
+  const [hibpKeyInput, setHibpKeyInput] = useState("");
+  const [retentionDays, setRetentionDays] = useState(30);
+  const [privacyMasking, setPrivacyMasking] = useState(false);
+  const [stunUrl, setStunUrl] = useState("");
+  const [turnUrl, setTurnUrl] = useState("");
+  const [turnUsername, setTurnUsername] = useState("");
+  const [turnCredInput, setTurnCredInput] = useState("");
+  const [maxTransferMb, setMaxTransferMb] = useState(50);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [savingKeyProvider, setSavingKeyProvider] = useState<string | null>(null);
 
-  // Test states
-  const [testingGemini, setTestingGemini] = useState(false);
-  const [geminiTestResult, setGeminiTestResult] = useState<string | null>(null);
-  const [testingVt, setTestingVt] = useState(false);
-  const [vtTestResult, setVtTestResult] = useState<string | null>(null);
+  // Tamper-Evident Audit Integrity, Encrypted .csbackup & Wipe Data State
+  const fetchTelemetryData = useTelemetryStore((s) => s.fetchData);
+  const [integrityReport, setIntegrityReport] = useState<any>(null);
+  const [isVerifyingIntegrity, setIsVerifyingIntegrity] = useState(false);
+  const [backupPassphrase, setBackupPassphrase] = useState("");
+  const [isProcessingBackup, setIsProcessingBackup] = useState(false);
+  const [showWipeModal, setShowWipeModal] = useState(false);
+  const [wipeConfirmText, setWipeConfirmText] = useState("");
+  const [isWiping, setIsWiping] = useState(false);
+
+  // Prompt 4: Scheduled Scans, Retention History, Allowlist & Blocked Senders
+  const [retentionHistory, setRetentionHistory] = useState<any[]>([]);
+  const [isPruning, setIsPruning] = useState(false);
+  const [scheduledScans, setScheduledScans] = useState<any[]>([]);
+  const [allowlistEntries, setAllowlistEntries] = useState<any[]>([]);
+  const [blockedSenders, setBlockedSenders] = useState<any[]>([]);
+  const [updateStatus, setUpdateStatus] = useState<any>(null);
+
+  // Prompt 6: Notification Channels, GeoIP CSV & Weekly PDF Settings
+  const [notifyDesktop, setNotifyDesktop] = useState(true);
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [webhookSecretInput, setWebhookSecretInput] = useState("");
+  const [telegramChatId, setTelegramChatId] = useState("");
+  const [telegramTokenInput, setTelegramTokenInput] = useState("");
+  const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState(587);
+  const [smtpSecure, setSmtpSecure] = useState(true);
+  const [smtpUser, setSmtpUser] = useState("");
+  const [smtpPassInput, setSmtpPassInput] = useState("");
+  const [smtpTo, setSmtpTo] = useState("");
+  const [outboundAlertThresholdMbps, setOutboundAlertThresholdMbps] = useState(50);
+  const [weeklyReportEnabled, setWeeklyReportEnabled] = useState(false);
+  const [geoIpStatus, setGeoIpStatus] = useState<any>(null);
+  const [testingChannel, setTestingChannel] = useState<string | null>(null);
+
+  const handleVerifyIntegrity = async () => {
+    setIsVerifyingIntegrity(true);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const res = cy?.verifyAuditIntegrity
+        ? await cy.verifyAuditIntegrity()
+        : await fetch("/api/persistence/verify-integrity").then((r) => r.json());
+      setIntegrityReport(res);
+      if (res?.valid) {
+        glassToast.success(
+          "Audit Log Integrity Verified",
+          `Policy (${res.policyAudit?.count ?? 0}) & Support (${res.remoteSupportAudit?.count ?? 0}) hash chains intact.`
+        );
+      } else {
+        glassToast.error("Audit Tamper / Integrity Break Detected", res?.policyAudit?.reason || res?.remoteSupportAudit?.reason || "Chain verification failed");
+      }
+    } catch (err: any) {
+      glassToast.error("Integrity Check Failed", String(err));
+    } finally {
+      setIsVerifyingIntegrity(false);
+    }
+  };
+
+  const handleEncryptedBackup = async () => {
+    if (backupPassphrase.length < 6) {
+      glassToast.warning("Passphrase Too Short", "Enter at least 6 characters to encrypt the .csbackup archive.");
+      return;
+    }
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.exportCsBackup) {
+      glassToast.error("Desktop Required", "Encrypted .csbackup export requires Electron desktop runtime.");
+      return;
+    }
+    setIsProcessingBackup(true);
+    try {
+      const res = await cy.exportCsBackup({ passphrase: backupPassphrase });
+      if (res?.canceled) return;
+      if (res?.ok) {
+        setBackupPassphrase("");
+        glassToast.success("Encrypted .csbackup Exported", `Saved AES-256-GCM archive cleanly.`);
+        await loadKeychainAndAudit();
+      } else {
+        glassToast.error("Backup Export Failed", res?.error || "Failed");
+      }
+    } finally {
+      setIsProcessingBackup(false);
+    }
+  };
+
+  const handleEncryptedRestore = async () => {
+    if (!backupPassphrase) {
+      glassToast.warning("Passphrase Required", "Enter the passphrase used when creating the .csbackup file.");
+      return;
+    }
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.importCsBackup) {
+      glassToast.error("Desktop Required", "Encrypted .csbackup restore requires Electron desktop runtime.");
+      return;
+    }
+    setIsProcessingBackup(true);
+    try {
+      const res = await cy.importCsBackup({ passphrase: backupPassphrase });
+      if (res?.canceled) return;
+      if (res?.ok) {
+        setBackupPassphrase("");
+        await fetchTelemetryData();
+        await loadKeychainAndAudit();
+        glassToast.success("Encrypted .csbackup Restored", "SQLite records restored and integrity audited.");
+      } else {
+        glassToast.error("Restore Rejected", res?.error || "Invalid passphrase or tampered file");
+      }
+    } finally {
+      setIsProcessingBackup(false);
+    }
+  };
+
+  const handleWipeAllData = async () => {
+    if (wipeConfirmText.trim().toUpperCase() !== "DELETE") return;
+    setIsWiping(true);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const res = cy?.deleteAllUserData
+        ? await cy.deleteAllUserData()
+        : await fetch("/api/persistence/wipe", { method: "POST" }).then((r) => r.json());
+      if (res?.ok) {
+        setShowWipeModal(false);
+        setWipeConfirmText("");
+        setIntegrityReport(null);
+        await fetchTelemetryData();
+        await loadKeychainAndAudit();
+        glassToast.success("All Local Data Deleted", "SQLite tables cleared and fresh genesis audit record written.");
+      } else {
+        glassToast.error("Delete Failed", res?.error || "Unable to wipe local database");
+      }
+    } finally {
+      setIsWiping(false);
+    }
+  };
+
+  const loadKeychainAndAudit = async () => {
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.getApiKeysSummary) setApiKeysSummary(await cy.getApiKeysSummary());
+      if (cy?.getUserSettings) {
+        const s = await cy.getUserSettings();
+        if (s?.retentionDays) setRetentionDays(s.retentionDays);
+        if (typeof s?.privacyMasking === "boolean") setPrivacyMasking(s.privacyMasking);
+        if (typeof s?.stunUrl === "string") setStunUrl(s.stunUrl);
+        if (typeof s?.turnUrl === "string") setTurnUrl(s.turnUrl);
+        if (typeof s?.turnUsername === "string") setTurnUsername(s.turnUsername);
+        if (s?.maxTransferMb) setMaxTransferMb(s.maxTransferMb);
+        if (typeof s?.notifyDesktop === "boolean") setNotifyDesktop(s.notifyDesktop);
+        if (typeof s?.webhookUrl === "string") setWebhookUrl(s.webhookUrl);
+        if (typeof s?.telegramChatId === "string") setTelegramChatId(s.telegramChatId);
+        if (typeof s?.smtpHost === "string") setSmtpHost(s.smtpHost);
+        if (s?.smtpPort) setSmtpPort(s.smtpPort);
+        if (typeof s?.smtpSecure === "boolean") setSmtpSecure(s.smtpSecure);
+        if (typeof s?.smtpUser === "string") setSmtpUser(s.smtpUser);
+        if (typeof s?.smtpTo === "string") setSmtpTo(s.smtpTo);
+        if (s?.outboundAlertThresholdMbps) setOutboundAlertThresholdMbps(s.outboundAlertThresholdMbps);
+        if (typeof s?.weeklyReportEnabled === "boolean") setWeeklyReportEnabled(s.weeklyReportEnabled);
+      }
+      if (cy?.getGeoIpStatus) {
+        setGeoIpStatus(await cy.getGeoIpStatus());
+      }
+      if (cy?.getAuditLogs) {
+        const logs = await cy.getAuditLogs(25);
+        if (Array.isArray(logs)) setAuditLogs(logs);
+      }
+      if (cy?.getRetentionHistory) {
+        const hist = await cy.getRetentionHistory(15);
+        if (Array.isArray(hist)) setRetentionHistory(hist);
+      }
+      if (cy?.listScheduledScans) {
+        const sc = await cy.listScheduledScans();
+        if (Array.isArray(sc)) setScheduledScans(sc);
+      }
+      if (cy?.getRemediationState) {
+        const rem = await cy.getRemediationState();
+        if (rem) {
+          setAllowlistEntries(Array.isArray(rem.allowlist) ? rem.allowlist : []);
+          setBlockedSenders(Array.isArray(rem.blockedSenders) ? rem.blockedSenders : []);
+        }
+      }
+      if (cy?.getUpdateStatus) {
+        setUpdateStatus(await cy.getUpdateStatus());
+      }
+    } catch (_) {}
+  };
 
   useEffect(() => {
-    // Load stored theme configuration
-    const currentTheme = ThemeManager.getTheme();
-    setThemeMode(currentTheme.mode);
-    setAccentColor(currentTheme.accent);
-    setGradientTheme(currentTheme.gradient);
-
-    // Load from local storage if existing
-    setVtApiKey(localStorage.getItem("cybershield_vt_key") || "");
-    setGeminiApiKey(localStorage.getItem("cybershield_gemini_key") || "");
-    setSupabaseUrl(localStorage.getItem("cybershield_supabase_url") || "");
-    setSupabaseKey(localStorage.getItem("cybershield_supabase_key") || "");
-    const savedEntropy = localStorage.getItem("cybershield_entropy_threshold");
-    if (savedEntropy) setEntropyThreshold(parseFloat(savedEntropy));
-    const savedEbpf = localStorage.getItem("cybershield_ebpf_interval");
-    if (savedEbpf) setEbpfInterval(parseInt(savedEbpf));
+    loadKeychainAndAudit();
   }, []);
 
-  const handleThemeModeChange = (mode: ThemeMode) => {
-    setThemeMode(mode);
+  const handleSaveApiKey = async (
+    provider: "virustotal" | "gemini" | "openai" | "hibp" | "turn" | "smtp_pass" | "telegram_token" | "webhook_secret",
+    value: string
+  ) => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.saveApiKey) return;
+    setSavingKeyProvider(provider);
+    try {
+      const res = await cy.saveApiKey({ provider, apiKey: value });
+      if (res?.ok) {
+        glassToast.success(
+          value.trim() ? `${provider.toUpperCase()} Secret Saved` : `${provider.toUpperCase()} Secret Cleared`,
+          value.trim() ? `Encrypted via ${res.protection}` : "Removed from local keystore"
+        );
+        if (provider === "virustotal") setVtKeyInput("");
+        if (provider === "gemini") setGeminiKeyInput("");
+        if (provider === "openai") setOpenaiKeyInput("");
+        if (provider === "hibp") setHibpKeyInput("");
+        if (provider === "turn") setTurnCredInput("");
+        if (provider === "smtp_pass") setSmtpPassInput("");
+        if (provider === "telegram_token") setTelegramTokenInput("");
+        if (provider === "webhook_secret") setWebhookSecretInput("");
+        await loadKeychainAndAudit();
+      } else {
+        glassToast.error("Key Storage Error", res?.error || "Failed");
+      }
+    } finally {
+      setSavingKeyProvider(null);
+    }
+  };
+
+  const handleTestNotificationChannel = async (channel: "desktop" | "webhook" | "telegram" | "smtp") => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.testAlertChannel) return;
+    setTestingChannel(channel);
+    try {
+      const res = await cy.testAlertChannel({ channel });
+      if (res?.ok) {
+        glassToast.success(`${channel.toUpperCase()} Test Sent`, res.message || `Status HTTP ${res.statusCode || 200}`);
+      } else {
+        glassToast.error(`${channel.toUpperCase()} Test Failed`, res?.error || "Delivery failed");
+      }
+    } finally {
+      setTestingChannel(null);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    const backup = cy?.exportConfigBackup ? await cy.exportConfigBackup() : { exportedAt: new Date().toISOString() };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `cybershield-settings-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    glassToast.success("Config Backup Exported", "Saved settings backup JSON (keys remain safely masked).");
+  };
+
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const res = cy?.restoreConfigBackup ? await cy.restoreConfigBackup(parsed) : null;
+      if (res?.ok) {
+        glassToast.success("Settings Restored", "Applied configuration backup locally.");
+        await loadKeychainAndAudit();
+      } else {
+        glassToast.error("Restore Failed", res?.error || "Invalid backup format");
+      }
+    } catch (err: any) {
+      glassToast.error("Import Error", String(err));
+    }
+  };
+
+  useEffect(() => {
+    const currentTheme = ThemeManager.getTheme();
+    setThemeMode(currentTheme.mode);
+    setReducedMotion(Boolean(currentTheme.reducedMotion));
+    setPerformanceMode(currentTheme.performanceMode || "auto");
+
+    const savedEntropy = localStorage.getItem("cybershield_entropy_threshold");
+    if (savedEntropy) setEntropyThreshold(Number.parseFloat(savedEntropy));
+    const savedEbpf = localStorage.getItem("cybershield_ebpf_interval");
+    if (savedEbpf) setEbpfInterval(Number.parseInt(savedEbpf, 10));
+    const savedCpu = localStorage.getItem("cybershield_cpu_threshold");
+    if (savedCpu) setCpuThreshold(Number.parseInt(savedCpu, 10));
+    const savedMode = localStorage.getItem("cybershield_governor_mode") as any;
+    if (savedMode) setGovernorMode(savedMode);
+    const savedProcBudget = localStorage.getItem("cybershield_proc_budget");
+    if (savedProcBudget) setProcessCpuBudget(Number.parseInt(savedProcBudget, 10));
+    const savedMem = localStorage.getItem("cybershield_mem_threshold");
+    if (savedMem) setMemThreshold(Number.parseInt(savedMem, 10));
+    const savedConcurrency = localStorage.getItem("cybershield_scan_concurrency");
+    if (savedConcurrency) setMaxConcurrentScans(Number.parseInt(savedConcurrency, 10));
+
+    const fetchGov = async () => {
+      try {
+        const res = await fetch("/api/governor");
+        if (res.ok) {
+          const data = await res.json();
+          setLiveGovernorStatus(data);
+          if (data.mode && !savedMode) setGovernorMode(data.mode);
+          if (data.cpuThreshold && !savedCpu) setCpuThreshold(data.cpuThreshold);
+          if (data.processCpuBudget && !savedProcBudget) setProcessCpuBudget(data.processCpuBudget);
+          if (data.memThreshold && !savedMem) setMemThreshold(data.memThreshold);
+          if (data.maxConcurrentScans && !savedConcurrency) setMaxConcurrentScans(data.maxConcurrentScans);
+        }
+      } catch (_) {}
+    };
+    fetchGov();
+    const interval = setInterval(fetchGov, 2500);
+    return () => clearInterval(interval);
+  }, []);
+
+  const applyThemePatch = (patch: Partial<{ mode: ThemeMode; reducedMotion: boolean; performanceMode: GlassPerformanceMode }>) => {
+    const cur = ThemeManager.getTheme();
     ThemeManager.applyTheme({
-      mode,
-      accent: accentColor,
-      gradient: gradientTheme,
+      ...cur,
+      mode: patch.mode ?? themeMode,
+      reducedMotion: patch.reducedMotion ?? reducedMotion,
+      performanceMode: patch.performanceMode ?? performanceMode,
     });
   };
 
-  const handleAccentChange = (accent: AccentColor) => {
-    setAccentColor(accent);
-    ThemeManager.applyTheme({
-      mode: themeMode,
-      accent,
-      gradient: gradientTheme,
-    });
+  const handleGovernorModeSelect = (nextMode: "NORMAL" | "BALANCED" | "LOW_RESOURCE") => {
+    setGovernorMode(nextMode);
+    if (nextMode === "LOW_RESOURCE" && performanceMode === "auto") {
+      ThemeManager.syncGovernorLowResource(true);
+    } else if (performanceMode === "auto") {
+      ThemeManager.syncGovernorLowResource(false);
+    }
   };
 
-  const handleGradientChange = (gradient: GradientTheme) => {
-    setGradientTheme(gradient);
-    ThemeManager.applyTheme({
-      mode: themeMode,
-      accent: accentColor,
-      gradient,
-    });
-  };
-
-  const handleResetToDefaults = () => {
+  const handleResetToDefaults = async () => {
     const defaultConf = ThemeManager.resetToDefault();
     setThemeMode(defaultConf.mode);
-    setAccentColor(defaultConf.accent);
-    setGradientTheme(defaultConf.gradient);
+    setReducedMotion(false);
+    setPerformanceMode("auto");
     setEntropyThreshold(7.5);
     setEbpfInterval(250);
-    setGeminiTestResult(null);
-    setVtTestResult(null);
+    setCpuThreshold(70);
+    setGovernorMode("NORMAL");
+    setProcessCpuBudget(15);
+    setMemThreshold(95);
+    setMaxConcurrentScans(2);
 
     localStorage.setItem("cybershield_entropy_threshold", "7.5");
     localStorage.setItem("cybershield_ebpf_interval", "250");
+    localStorage.setItem("cybershield_cpu_threshold", "70");
+    localStorage.setItem("cybershield_governor_mode", "NORMAL");
+    localStorage.setItem("cybershield_proc_budget", "15");
+    localStorage.setItem("cybershield_mem_threshold", "95");
+    localStorage.setItem("cybershield_scan_concurrency", "2");
 
-    setResetSuccess(true);
-    setTimeout(() => setResetSuccess(false), 3500);
-  };
-
-  const handleTestGemini = async () => {
-    if (!geminiApiKey) {
-      setGeminiTestResult("⚠️ Please enter a Google Gemini API key first.");
-      return;
-    }
-    setTestingGemini(true);
-    setGeminiTestResult(null);
     try {
-      const res = await fetch("/api/ai-diagnose", {
+      await fetch("/api/governor/preferences", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          prompt: "Verify CyberShield Zero-Trust connection and status.",
-          apiKey: geminiApiKey,
+          mode: "NORMAL",
+          cpuThreshold: 70,
+          processCpuBudget: 15,
+          memThreshold: 95,
+          maxConcurrentScans: 2,
         }),
       });
-      const data = await res.json();
-      if (data.success && data.source?.includes("GEMINI")) {
-        setGeminiTestResult(`✓ Connected to ${data.source}! Live AI ready.`);
-      } else if (data.success) {
-        setGeminiTestResult("✓ Fallback reasoning engine verified.");
-      } else {
-        setGeminiTestResult(`⚠️ ${data.error || "Connection test returned an error."}`);
-      }
-    } catch (e: any) {
-      setGeminiTestResult(`⚠️ Error testing key: ${e.message}`);
-    } finally {
-      setTestingGemini(false);
-    }
+    } catch (_) {}
+
+    glassToast.info("Restored Default Preferences", "Light Glass & Normal Resource Governor active");
   };
 
-  const handleTestVt = async () => {
-    if (!vtApiKey) {
-      setVtTestResult("⚠️ Please enter a VirusTotal API key first.");
-      return;
-    }
-    setTestingVt(true);
-    setVtTestResult(null);
-    try {
-      const res = await fetch("/api/virustotal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          hash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          apiKey: vtApiKey,
-        }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        setVtTestResult(`✓ Connected to ${data.source}! Ready for live scans.`);
-      } else {
-        setVtTestResult(`⚠️ ${data.error || "VirusTotal test failed."}`);
-      }
-    } catch (e: any) {
-      setVtTestResult(`⚠️ Error testing key: ${e.message}`);
-    } finally {
-      setTestingVt(false);
-    }
-  };
-  const handleSaveConfig = (e: React.FormEvent) => {
+  const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     localStorage.setItem("cybershield_entropy_threshold", entropyThreshold.toString());
     localStorage.setItem("cybershield_ebpf_interval", ebpfInterval.toString());
+    localStorage.setItem("cybershield_cpu_threshold", cpuThreshold.toString());
+    localStorage.setItem("cybershield_governor_mode", governorMode);
+    localStorage.setItem("cybershield_proc_budget", processCpuBudget.toString());
+    localStorage.setItem("cybershield_mem_threshold", memThreshold.toString());
+    localStorage.setItem("cybershield_scan_concurrency", maxConcurrentScans.toString());
 
-    ThemeManager.applyTheme({
-      mode: themeMode,
-      accent: accentColor,
-      gradient: gradientTheme,
-    });
+    try {
+      await fetch("/api/governor/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: governorMode,
+          cpuThreshold,
+          processCpuBudget,
+          memThreshold,
+          maxConcurrentScans,
+        }),
+      });
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.updateUserSettings) {
+        await cy.updateUserSettings({
+          retentionDays,
+          privacyMasking,
+          stunUrl,
+          turnUrl,
+          turnUsername,
+          maxTransferMb,
+          cpuAlertThreshold: cpuThreshold,
+          ramAlertThreshold: memThreshold,
+          notifyDesktop,
+          webhookUrl,
+          telegramChatId,
+          smtpHost,
+          smtpPort,
+          smtpSecure,
+          smtpUser,
+          smtpTo,
+          outboundAlertThresholdMbps,
+          weeklyReportEnabled,
+        });
+      }
+      await loadKeychainAndAudit();
+    } catch (_) {}
 
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 3000);
+    applyThemePatch({ mode: themeMode, reducedMotion, performanceMode });
+    glassToast.success("Preferences Saved", "Theme, accessibility, and Resource Governor updated.");
   };
 
   return (
-    <div className="space-y-6 select-none" style={{ color: 'var(--cs-text-primary)' }}>
-      {/* Header with Save & Reset buttons */}
-      <div className="rounded-3xl p-6 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4" style={{ backgroundColor: 'var(--cs-bg-card)', border: '1px solid var(--cs-border)' }}>
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: 'var(--cs-accent)' }} />
-            <h2 className="text-xl font-bold tracking-tight" style={{ color: 'var(--cs-text-primary)' }}>
-              Defense Engine, Theme &amp; Integration Settings
-            </h2>
-            <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded" style={{ backgroundColor: 'var(--cs-accent-bg)', border: '1px solid var(--cs-accent)', color: 'var(--cs-accent)' }}>
-              SENTINEL v2.4
-            </span>
+    <form onSubmit={handleSaveConfig} className="space-y-4">
+      {/* Live Resource Governor Metric Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <MetricCard
+          label="Governor Mode"
+          value={liveGovernorStatus?.mode || governorMode}
+          delta={liveGovernorStatus?.isThrottled ? "Throttling Active" : "Operating Normally"}
+          deltaTone={liveGovernorStatus?.isThrottled ? "warn" : "healthy"}
+          icon={<Gauge className="w-4 h-4" />}
+        />
+        <MetricCard
+          label="System CPU Load"
+          value={
+            liveGovernorStatus?.systemCpuPercent !== undefined
+              ? `${liveGovernorStatus.systemCpuPercent}%`
+              : null
+          }
+          delta={`Threshold: ${cpuThreshold}%`}
+          icon={<Cpu className="w-4 h-4" />}
+        />
+        <MetricCard
+          label="CyberShield Process Budget"
+          value={
+            liveGovernorStatus?.processCpuPercent !== undefined
+              ? `${liveGovernorStatus.processCpuPercent}%`
+              : null
+          }
+          delta={`${liveGovernorStatus?.processMemMb ?? "—"} MB working set`}
+          icon={<Activity className="w-4 h-4" />}
+        />
+        <MetricCard
+          label="Active Concurrent Scans"
+          value={`${liveGovernorStatus?.activeScans ?? 0} / ${maxConcurrentScans}`}
+          delta={`Queue: ${liveGovernorStatus?.queuedScans ?? 0} waiting`}
+          icon={<Sliders className="w-4 h-4" />}
+        />
+      </div>
+
+      {/* Appearance & Accessibility (Theme, Reduced Motion, Blur Performance Mode) */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <GlassCard
+          title="Glassmorphism Theme & Accessibility"
+          subtitle="Unified across every page in Light Glass or Dark Glass"
+        >
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                  Color Theme
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                  Light Glass (pastel mint/lavender/sky) or Dark Glass
+                </div>
+              </div>
+              <SegmentedControl<ThemeMode>
+                ariaLabel="Theme mode"
+                value={themeMode}
+                onChange={(m) => {
+                  setThemeMode(m);
+                  applyThemePatch({ mode: m });
+                }}
+                options={[
+                  { id: "light", label: "Light Glass" },
+                  { id: "dark", label: "Dark Glass" },
+                  { id: "system", label: "System" },
+                ]}
+              />
+            </div>
+
+            <div
+              className="pt-3 border-t flex flex-wrap items-center justify-between gap-3"
+              style={{ borderColor: "var(--cs-border-subtle)" }}
+            >
+              <div>
+                <div className="font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                  <Sparkles className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
+                  <span>Blur / Performance Mode</span>
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                  Auto disables backdrop-filter blur (`0px`) whenever Resource Governor enters LOW_RESOURCE
+                </div>
+              </div>
+              <SegmentedControl<GlassPerformanceMode>
+                ariaLabel="Blur performance mode"
+                value={performanceMode}
+                onChange={(pm) => {
+                  setPerformanceMode(pm);
+                  applyThemePatch({ performanceMode: pm });
+                }}
+                options={[
+                  { id: "auto", label: "Auto (Governor)" },
+                  { id: "glass", label: "Full Blur" },
+                  { id: "low-resource", label: "Opaque (0px)" },
+                ]}
+              />
+            </div>
+
+            <label
+              className="pt-3 border-t flex items-center justify-between gap-3 cursor-pointer"
+              style={{ borderColor: "var(--cs-border-subtle)" }}
+            >
+              <div>
+                <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                  Reduced Motion
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                  Disable spring animations and transitions across all glass surfaces
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={reducedMotion}
+                onChange={(e) => {
+                  setReducedMotion(e.target.checked);
+                  applyThemePatch({ reducedMotion: e.target.checked });
+                }}
+                className="w-4 h-4 accent-[#2F5BFF] cursor-pointer"
+              />
+            </label>
           </div>
-          <p className="text-xs mt-1" style={{ color: 'var(--cs-text-muted)' }}>
-            Customize appearance, light/dark themes, accent colors, and connect Google Gemini &amp; VirusTotal APIs.
-          </p>
+        </GlassCard>
+
+        {/* Resource Governor & Thresholds */}
+        <GlassCard
+          title="Resource Governor Policy"
+          subtitle="Adaptive CPU/RAM throttling & scan concurrency limits"
+        >
+          <div className="space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                  Governor Profile
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                  LOW_RESOURCE reduces polling frequency and disables glass blur when in Auto mode
+                </div>
+              </div>
+              <SegmentedControl<"NORMAL" | "BALANCED" | "LOW_RESOURCE">
+                ariaLabel="Resource governor mode"
+                value={governorMode}
+                onChange={handleGovernorModeSelect}
+                options={[
+                  { id: "NORMAL", label: "Normal" },
+                  { id: "BALANCED", label: "Balanced" },
+                  { id: "LOW_RESOURCE", label: "Low Resource" },
+                ]}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t" style={{ borderColor: "var(--cs-border-subtle)" }}>
+              <label className="space-y-1">
+                <div className="flex justify-between">
+                  <span style={{ color: "var(--cs-text-secondary)" }}>Host CPU Threshold</span>
+                  <span className="font-mono font-bold">{cpuThreshold}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={20}
+                  max={95}
+                  value={cpuThreshold}
+                  onChange={(e) => setCpuThreshold(Number(e.target.value))}
+                  className="w-full accent-[#2F5BFF] cursor-pointer"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex justify-between">
+                  <span style={{ color: "var(--cs-text-secondary)" }}>Process CPU Soft Budget</span>
+                  <span className="font-mono font-bold">{processCpuBudget}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={50}
+                  value={processCpuBudget}
+                  onChange={(e) => setProcessCpuBudget(Number(e.target.value))}
+                  className="w-full accent-[#2F5BFF] cursor-pointer"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex justify-between">
+                  <span style={{ color: "var(--cs-text-secondary)" }}>Memory Pressure Cap</span>
+                  <span className="font-mono font-bold">{memThreshold}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={60}
+                  max={98}
+                  value={memThreshold}
+                  onChange={(e) => setMemThreshold(Number(e.target.value))}
+                  className="w-full accent-[#2F5BFF] cursor-pointer"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex justify-between">
+                  <span style={{ color: "var(--cs-text-secondary)" }}>Max Concurrent Scans</span>
+                  <span className="font-mono font-bold">{maxConcurrentScans}</span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={4}
+                  value={maxConcurrentScans}
+                  onChange={(e) => setMaxConcurrentScans(Number(e.target.value))}
+                  className="w-full accent-[#2F5BFF] cursor-pointer"
+                />
+              </label>
+            </div>
+          </div>
+        </GlassCard>
+      </div>
+
+      {/* OS Keychain API Keys, Privacy & Retention */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+        <div className="xl:col-span-7">
+          <GlassCard
+            title="OS Keychain API Integrations"
+            subtitle={
+              apiKeysSummary?.keychainAvailable
+                ? "Encrypted via Electron OS safeStorage (DPAPI). Keys never return to UI in plaintext."
+                : "Encrypted locally with AES-256-GCM per-install key. Optional integrations only."
+            }
+          >
+            <div className="space-y-3 text-xs">
+              {[
+                {
+                  id: "virustotal" as const,
+                  label: "VirusTotal v3 Hash Lookup Key",
+                  val: vtKeyInput,
+                  setVal: setVtKeyInput,
+                  placeholder: "Paste VirusTotal API key (optional)",
+                },
+                {
+                  id: "gemini" as const,
+                  label: "Google Gemini AI Explainer Key",
+                  val: geminiKeyInput,
+                  setVal: setGeminiKeyInput,
+                  placeholder: "Paste Gemini API key (optional, offline fallback built-in)",
+                },
+                {
+                  id: "openai" as const,
+                  label: "OpenAI Alert Explainer Key",
+                  val: openaiKeyInput,
+                  setVal: setOpenaiKeyInput,
+                  placeholder: "Paste OpenAI API key (optional)",
+                },
+                {
+                  id: "hibp" as const,
+                  label: "HaveIBeenPwned API Key (Optional Email Breach Check)",
+                  val: hibpKeyInput,
+                  setVal: setHibpKeyInput,
+                  placeholder: "Paste HIBP API key (optional; k-anonymity password check is keyless)",
+                },
+                {
+                  id: "turn" as const,
+                  label: "TURN Server Credential (Keychain Protected)",
+                  val: turnCredInput,
+                  setVal: setTurnCredInput,
+                  placeholder: "TURN password / HMAC secret (encrypted via safeStorage)",
+                },
+              ].map((item) => {
+                const info = apiKeysSummary?.keys?.[item.id];
+                return (
+                  <div key={item.id} className="p-3 rounded-2xl cs-glass-subtle space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                        <KeyRound className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
+                        <span>{item.label}</span>
+                      </span>
+                      <StatusPill
+                        tone={info?.configured ? "healthy" : "neutral"}
+                        label={info?.configured ? `Configured (${info.last4})` : "Not Set"}
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={item.val}
+                        onChange={(e) => item.setVal(e.target.value)}
+                        placeholder={item.placeholder}
+                        className="flex-1 h-8 px-3 rounded-xl border text-xs cs-glass"
+                        style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                      />
+                      <GlassButton
+                        variant="primary"
+                        size="sm"
+                        loading={savingKeyProvider === item.id}
+                        onClick={() => handleSaveApiKey(item.id, item.val)}
+                      >
+                        Save
+                      </GlassButton>
+                      {info?.configured && (
+                        <GlassButton
+                          variant="danger"
+                          size="sm"
+                          onClick={() => handleSaveApiKey(item.id, "")}
+                        >
+                          Clear
+                        </GlassButton>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </GlassCard>
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={handleResetToDefaults}
-            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer hover:opacity-80"
-            style={{ backgroundColor: 'var(--cs-bg-surface)', border: '1px solid var(--cs-border)', color: 'var(--cs-text-secondary)' }}
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset to Defaults</span>
-          </button>
+        <div className="xl:col-span-5 space-y-4">
+          <GlassCard title="Privacy, Retention &amp; Backup" subtitle="Local log retention &amp; portable config export">
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <div className="flex justify-between">
+                  <span style={{ color: "var(--cs-text-secondary)" }}>Local Telemetry Retention (Days)</span>
+                  <span className="font-mono font-bold">{retentionDays}d</span>
+                </div>
+                <input
+                  type="range"
+                  min={7}
+                  max={180}
+                  value={retentionDays}
+                  onChange={(e) => setRetentionDays(Number(e.target.value))}
+                  className="w-full accent-[#2F5BFF] cursor-pointer"
+                />
+              </label>
 
-          {savedSuccess && (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-950/80 border border-emerald-700 text-emerald-400 text-xs font-semibold">
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Config Saved</span>
-            </div>
-          )}
+              <div className="p-3 rounded-2xl cs-glass-subtle space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                      SQLite Auto-Pruning &amp; Scheduled Scans
+                    </div>
+                    <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                      Prunes scans, alerts, emails &amp; telemetry &gt; {retentionDays}d; open incidents &amp; audit chains preserved.
+                    </div>
+                  </div>
+                  <GlassButton
+                    variant="secondary"
+                    size="sm"
+                    loading={isPruning}
+                    onClick={async () => {
+                      setIsPruning(true);
+                      try {
+                        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                        const res = cy?.runRetentionPruneNow
+                          ? await cy.runRetentionPruneNow({ retentionDays })
+                          : await fetch("/api/scheduler/retention", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ retentionDays }),
+                            }).then((r) => r.json());
+                        if (res?.ok) {
+                          glassToast.success("Retention Prune Complete", res.summary);
+                          await loadKeychainAndAudit();
+                        } else {
+                          glassToast.error("Retention Prune Failed", res?.error || "Failed");
+                        }
+                      } finally {
+                        setIsPruning(false);
+                      }
+                    }}
+                  >
+                    Run Retention Prune Now
+                  </GlassButton>
+                </div>
+                {scheduledScans[0] && (
+                  <div className="text-[11px] font-mono pt-1 border-t" style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-secondary)" }}>
+                    Scheduled Folder ({scheduledScans[0].frequency}): {scheduledScans[0].nextRunAt ? `Next run ${new Date(scheduledScans[0].nextRunAt).toLocaleString()}` : "Paused"}
+                  </div>
+                )}
+                {retentionHistory.length > 0 && (
+                  <div className="text-[10px] font-mono space-y-1 pt-1 border-t" style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-muted)" }}>
+                    <div>Last Prune: {new Date(retentionHistory[0].ranAt).toLocaleString()}</div>
+                    <div>{retentionHistory[0].summary}</div>
+                  </div>
+                )}
+              </div>
 
-          {resetSuccess && (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-950/80 border border-amber-700 text-amber-400 text-xs font-semibold">
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Restored Defaults</span>
+              <div className="p-3 rounded-2xl cs-glass-subtle space-y-2 text-xs">
+                <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                  WebRTC STUN/TURN &amp; Co-Work Transfer Cap
+                </div>
+                <input
+                  type="text"
+                  value={stunUrl}
+                  onChange={(e) => setStunUrl(e.target.value)}
+                  placeholder="Optional STUN URL (e.g. stun:turn.example.com:3478)"
+                  className="w-full h-8 px-2.5 rounded-xl border text-xs font-mono cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={turnUrl}
+                    onChange={(e) => setTurnUrl(e.target.value)}
+                    placeholder="Optional TURN URL (turns:...:5349)"
+                    className="h-8 px-2.5 rounded-xl border text-xs font-mono cs-glass"
+                    style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                  />
+                  <input
+                    type="text"
+                    value={turnUsername}
+                    onChange={(e) => setTurnUsername(e.target.value)}
+                    placeholder="TURN Username"
+                    className="h-8 px-2.5 rounded-xl border text-xs font-mono cs-glass"
+                    style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                  />
+                </div>
+                <label className="block space-y-1">
+                  <div className="flex justify-between">
+                    <span style={{ color: "var(--cs-text-secondary)" }}>Max Support File Transfer Size</span>
+                    <span className="font-mono font-bold">{maxTransferMb} MB</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={5}
+                    max={250}
+                    step={5}
+                    value={maxTransferMb}
+                    onChange={(e) => setMaxTransferMb(Number(e.target.value))}
+                    className="w-full accent-[#2F5BFF] cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              <div className="p-3 rounded-2xl cs-glass-subtle flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                    <Shield className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
+                    <span>Default Screen Privacy Masking</span>
+                  </div>
+                  <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                    Auto-enable sensitive blur overlay during Attended Support
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={privacyMasking}
+                  onChange={(e) => setPrivacyMasking(e.target.checked)}
+                  className="w-4 h-4 accent-[#2F5BFF] cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-2.5 pt-2 border-t" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                <div className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                  <Lock className="w-3.5 h-3.5" style={{ color: "var(--cs-accent)" }} />
+                  <span>Encrypted Full Data Backup (.csbackup · AES-256-GCM)</span>
+                </div>
+                <input
+                  type="password"
+                  value={backupPassphrase}
+                  onChange={(e) => setBackupPassphrase(e.target.value)}
+                  placeholder="Enter backup passphrase (min 6 chars)..."
+                  className="w-full h-8 px-3 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <div className="flex flex-wrap gap-2">
+                  <GlassButton
+                    variant="primary"
+                    size="sm"
+                    loading={isProcessingBackup}
+                    onClick={handleEncryptedBackup}
+                    icon={<Download className="w-3.5 h-3.5" />}
+                  >
+                    Export .csbackup
+                  </GlassButton>
+                  <GlassButton
+                    variant="secondary"
+                    size="sm"
+                    loading={isProcessingBackup}
+                    onClick={handleEncryptedRestore}
+                    icon={<Upload className="w-3.5 h-3.5" />}
+                  >
+                    Restore .csbackup
+                  </GlassButton>
+                  <GlassButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleDownloadBackup}
+                  >
+                    Config JSON
+                  </GlassButton>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium cs-glass-elevated cursor-pointer">
+                    <span>Import Config</span>
+                    <input type="file" accept=".json" onChange={handleImportBackup} className="hidden" />
+                  </label>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-2" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                <div>
+                  <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                    Offline GeoIP CSV Database
+                  </div>
+                  <div className="text-[11px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
+                    {geoIpStatus?.loaded ? `${geoIpStatus.count.toLocaleString()} prefixes loaded (${geoIpStatus.path})` : "No local GeoIP CSV loaded"}
+                  </div>
+                </div>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={async () => {
+                    const cy = (window as any).cybershield;
+                    if (!cy?.selectGeoIpCsv) return;
+                    const res = await cy.selectGeoIpCsv();
+                    if (res?.canceled) return;
+                    if (res?.ok) {
+                      setGeoIpStatus(res);
+                      glassToast.success("GeoIP CSV Loaded", `${res.count.toLocaleString()} prefixes indexed offline`);
+                    } else {
+                      glassToast.error("GeoIP Load Failed", res?.error || "Invalid CSV");
+                    }
+                  }}
+                >
+                  Load CSV
+                </GlassButton>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl cs-glass-subtle">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={weeklyReportEnabled}
+                    onChange={(e) => setWeeklyReportEnabled(e.target.checked)}
+                    className="accent-[#2F5BFF]"
+                  />
+                  <span>Auto-generate 7-day Security PDF Report weekly</span>
+                </label>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => window.dispatchEvent(new CustomEvent("cs2:open-onboarding"))}
+                >
+                  Setup Wizard
+                </GlassButton>
+              </div>
+
+              <div className="pt-2 border-t flex items-center justify-between gap-2" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                  Erase SQLite telemetry, incidents, scans &amp; credits
+                </span>
+                <GlassButton
+                  variant="danger"
+                  size="sm"
+                  onClick={() => {
+                    setWipeConfirmText("");
+                    setShowWipeModal(true);
+                  }}
+                  icon={<Trash2 className="w-3.5 h-3.5" />}
+                >
+                  Delete all my data
+                </GlassButton>
+              </div>
+              {updateStatus && (
+                <div className="p-2.5 rounded-xl cs-glass-subtle flex items-center justify-between gap-2 text-[11px]">
+                  <span style={{ color: "var(--cs-text-secondary)" }}>Auto-Update &amp; Code Signing:</span>
+                  <StatusPill
+                    tone={updateStatus.autoUpdateEnabled ? "healthy" : "warn"}
+                    label={updateStatus.notice || "Auto-update disabled: installer is unsigned"}
+                  />
+                </div>
+              )}
             </div>
-          )}
+          </GlassCard>
+
+          <GlassCard title="Keyboard Shortcuts" subtitle="Quick navigation controls">
+            <div className="grid grid-cols-2 gap-2 text-[11px]">
+              {[
+                { key: "Ctrl + K", desc: "Command Palette Search" },
+                { key: "Esc", desc: "Close Drawer / Modal" },
+                { key: "← / →", desc: "Switch Segmented Tabs" },
+                { key: "Drag", desc: "Reorder Widgets & Graph" },
+              ].map((sc) => (
+                <div key={sc.key} className="p-2.5 rounded-xl cs-glass-subtle flex items-center gap-2">
+                  <Keyboard className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--cs-accent)" }} />
+                  <div>
+                    <div className="font-mono font-bold">{sc.key}</div>
+                    <div style={{ color: "var(--cs-text-muted)" }}>{sc.desc}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </GlassCard>
         </div>
       </div>
 
-      <form onSubmit={handleSaveConfig} className="space-y-6">
-        {/* 1. Appearance, Light/Dark Theme & Color Swatches */}
-        <div className="rounded-3xl p-6 shadow-xl space-y-6" style={{ backgroundColor: 'var(--cs-bg-card)', border: '1px solid var(--cs-border)' }}>
-          <div className="flex items-center justify-between pb-3" style={{ borderBottom: '1px solid var(--cs-border)' }}>
-            <div className="flex items-center gap-2 text-xs font-bold uppercase font-mono tracking-wider" style={{ color: 'var(--cs-text-primary)' }}>
-              <Palette className="w-4 h-4" style={{ color: 'var(--cs-accent)' }} />
-              <span>Appearance, Theme Mode &amp; Color Accent</span>
+      {/* Notification Channels & Real Alert Correlation Rules */}
+      <GlassCard
+        title="Alert Correlation Rules &amp; Notification Channels"
+        subtitle="Real Desktop, Webhook (HMAC-SHA256), Telegram Bot, and SMTP TLS delivery; secrets encrypted via OS keychain"
+      >
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between p-3 rounded-2xl cs-glass-subtle">
+              <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                <input
+                  type="checkbox"
+                  checked={notifyDesktop}
+                  onChange={(e) => setNotifyDesktop(e.target.checked)}
+                  className="accent-[#2F5BFF]"
+                />
+                <span>Windows Desktop Toast Alerts</span>
+              </label>
+              <GlassButton
+                variant="secondary"
+                size="sm"
+                loading={testingChannel === "desktop"}
+                onClick={() => handleTestNotificationChannel("desktop")}
+              >
+                Send Test
+              </GlassButton>
             </div>
-            <span className="text-[10px] font-mono" style={{ color: 'var(--cs-text-muted)' }}>
-              Live Real-Time Reactive
-            </span>
+
+            <label className="block space-y-1 p-3 rounded-2xl cs-glass-subtle">
+              <div className="flex justify-between">
+                <span>Large Outbound Transfer Alert Threshold (Mbps)</span>
+                <span className="font-mono font-bold">{outboundAlertThresholdMbps} Mbps</span>
+              </div>
+              <input
+                type="range"
+                min={5}
+                max={500}
+                value={outboundAlertThresholdMbps}
+                onChange={(e) => setOutboundAlertThresholdMbps(Number(e.target.value))}
+                className="w-full accent-[#2F5BFF]"
+              />
+            </label>
+
+            <div className="p-3 rounded-2xl cs-glass-subtle space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">HTTPS Webhook</span>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  loading={testingChannel === "webhook"}
+                  onClick={() => handleTestNotificationChannel("webhook")}
+                >
+                  Send Test
+                </GlassButton>
+              </div>
+              <input
+                type="url"
+                value={webhookUrl}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+                placeholder="https://hooks.example.com/cybershield (Save Settings to apply)"
+                className="w-full h-8 px-3 rounded-xl border text-xs cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={webhookSecretInput}
+                  onChange={(e) => setWebhookSecretInput(e.target.value)}
+                  placeholder={apiKeysSummary?.keys?.webhook_secret?.configured ? "HMAC secret stored (enter to rotate)" : "Optional HMAC-SHA256 signing secret"}
+                  className="flex-1 h-8 px-3 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <GlassButton variant="primary" size="sm" onClick={() => handleSaveApiKey("webhook_secret", webhookSecretInput)}>
+                  Save Key
+                </GlassButton>
+              </div>
+            </div>
           </div>
 
-          {/* Theme Mode Selector (Dark, Light, System) */}
           <div className="space-y-3">
-            <span className="text-xs font-semibold" style={{ color: 'var(--cs-text-secondary)' }}>Application Canvas Mode</span>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div
-                onClick={() => handleThemeModeChange("dark")}
-                className="p-4 rounded-2xl transition-all cursor-pointer flex items-center gap-3"
-                style={{
-                  backgroundColor: themeMode === "dark" ? 'var(--cs-bg-hover)' : 'var(--cs-bg-surface)',
-                  border: themeMode === "dark" ? '2px solid var(--cs-accent)' : '1px solid var(--cs-border)',
-                  boxShadow: themeMode === "dark" ? '0 0 15px var(--cs-accent-glow)' : 'none',
-                }}
-              >
-                <div className="p-2.5 rounded-xl" style={{ backgroundColor: 'rgba(0,0,0,0.3)', border: '1px solid var(--cs-border)', color: 'var(--cs-accent)' }}>
-                  <Moon className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold" style={{ color: 'var(--cs-text-primary)' }}>Dark Obsidian</div>
-                  <div className="text-[10px]" style={{ color: 'var(--cs-text-muted)' }}>Deep luxury glassmorphism</div>
-                </div>
+            <div className="p-3 rounded-2xl cs-glass-subtle space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">Telegram Bot Channel</span>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  loading={testingChannel === "telegram"}
+                  onClick={() => handleTestNotificationChannel("telegram")}
+                >
+                  Send Test
+                </GlassButton>
               </div>
-
-              <div
-                onClick={() => handleThemeModeChange("light")}
-                className="p-4 rounded-2xl transition-all cursor-pointer flex items-center gap-3"
-                style={{
-                  backgroundColor: themeMode === "light" ? 'var(--cs-bg-hover)' : 'var(--cs-bg-surface)',
-                  border: themeMode === "light" ? '2px solid var(--cs-accent)' : '1px solid var(--cs-border)',
-                  boxShadow: themeMode === "light" ? '0 0 15px var(--cs-accent-glow)' : 'none',
-                }}
-              >
-                <div className="p-2.5 rounded-xl bg-amber-500/20 border border-amber-500/30 text-amber-500">
-                  <Sun className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold" style={{ color: 'var(--cs-text-primary)' }}>Light Enterprise</div>
-                  <div className="text-[10px]" style={{ color: 'var(--cs-text-muted)' }}>Ultra-crisp off-white canvas</div>
-                </div>
+              <input
+                type="text"
+                value={telegramChatId}
+                onChange={(e) => setTelegramChatId(e.target.value)}
+                placeholder="Telegram Chat ID (Save Settings to apply)"
+                className="w-full h-8 px-3 rounded-xl border text-xs cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={telegramTokenInput}
+                  onChange={(e) => setTelegramTokenInput(e.target.value)}
+                  placeholder={apiKeysSummary?.keys?.telegram_token?.configured ? "Bot token encrypted in keychain" : "Telegram Bot Token (encrypted)"}
+                  className="flex-1 h-8 px-3 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <GlassButton variant="primary" size="sm" onClick={() => handleSaveApiKey("telegram_token", telegramTokenInput)}>
+                  Save Token
+                </GlassButton>
               </div>
+            </div>
 
-              <div
-                onClick={() => handleThemeModeChange("system")}
-                className="p-4 rounded-2xl transition-all cursor-pointer flex items-center gap-3"
-                style={{
-                  backgroundColor: themeMode === "system" ? 'var(--cs-bg-hover)' : 'var(--cs-bg-surface)',
-                  border: themeMode === "system" ? '2px solid var(--cs-accent)' : '1px solid var(--cs-border)',
-                  boxShadow: themeMode === "system" ? '0 0 15px var(--cs-accent-glow)' : 'none',
-                }}
-              >
-                <div className="p-2.5 rounded-xl bg-sky-500/20 border border-sky-500/30 text-sky-400">
-                  <Laptop className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold" style={{ color: 'var(--cs-text-primary)' }}>System Auto</div>
-                  <div className="text-[10px]" style={{ color: 'var(--cs-text-muted)' }}>Synchronize with OS</div>
-                </div>
+            <div className="p-3 rounded-2xl cs-glass-subtle space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold">SMTP Email Alerting (TLS / STARTTLS)</span>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  loading={testingChannel === "smtp"}
+                  onClick={() => handleTestNotificationChannel("smtp")}
+                >
+                  Send Test
+                </GlassButton>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={smtpHost}
+                  onChange={(e) => setSmtpHost(e.target.value)}
+                  placeholder="smtp.example.com"
+                  className="col-span-2 h-8 px-2.5 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <input
+                  type="number"
+                  value={smtpPort}
+                  onChange={(e) => setSmtpPort(Number(e.target.value) || 587)}
+                  className="h-8 px-2.5 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={smtpUser}
+                  onChange={(e) => setSmtpUser(e.target.value)}
+                  placeholder="SMTP username"
+                  className="h-8 px-2.5 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <input
+                  type="email"
+                  value={smtpTo}
+                  onChange={(e) => setSmtpTo(e.target.value)}
+                  placeholder="Recipient alert email"
+                  className="h-8 px-2.5 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={smtpPassInput}
+                  onChange={(e) => setSmtpPassInput(e.target.value)}
+                  placeholder={apiKeysSummary?.keys?.smtp_pass?.configured ? "SMTP password encrypted in keychain" : "SMTP password (encrypted)"}
+                  className="flex-1 h-8 px-3 rounded-xl border text-xs cs-glass"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+                <GlassButton variant="primary" size="sm" onClick={() => handleSaveApiKey("smtp_pass", smtpPassInput)}>
+                  Save Pass
+                </GlassButton>
               </div>
             </div>
           </div>
+        </div>
+      </GlassCard>
 
-          {/* Accent Color Palette Switcher */}
-          <div className="space-y-3">
-            <span className="text-xs font-semibold" style={{ color: 'var(--cs-text-secondary)' }}>Accent Color Swatch</span>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-              {(Object.keys(ACCENT_PALETTES) as AccentColor[]).map((key) => {
-                const item = ACCENT_PALETTES[key];
-                const isSelected = accentColor === key;
-                return (
-                  <div
-                    key={key}
-                    onClick={() => handleAccentChange(key)}
-                    className="p-3 rounded-2xl transition-all cursor-pointer flex flex-col items-center gap-2"
-                    style={{
-                      backgroundColor: isSelected ? 'var(--cs-bg-hover)' : 'var(--cs-bg-surface)',
-                      border: isSelected ? `2px solid ${item.hex}` : '1px solid var(--cs-border)',
-                      boxShadow: isSelected ? `0 0 12px ${item.glow}` : 'none',
-                      transform: isSelected ? 'scale(1.05)' : 'scale(1)',
-                    }}
-                  >
-                    <div
-                      className="w-6 h-6 rounded-full border border-white/20 shadow-md"
-                      style={{ backgroundColor: item.hex }}
-                    />
-                    <span className="text-[11px] font-bold text-center" style={{ color: 'var(--cs-text-secondary)' }}>
-                      {item.name}
+      {/* Active Allowlist & Blocked Senders Management */}
+      <GlassCard
+        title={`Active Exclusions (${allowlistEntries.length}) & Blocked Senders (${blockedSenders.length})`}
+        subtitle="SQLite exclusions honored by scanners and email threat detectors"
+      >
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-2">
+            <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+              Allowlist Entries
+            </div>
+            {allowlistEntries.length === 0 ? (
+              <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>No allowlist entries active.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {allowlistEntries.map((al) => (
+                  <div key={al.id} className="p-2 rounded-xl cs-glass-subtle flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <StatusPill tone="accent" label={al.kind} size="sm" />
+                      <div className="font-mono text-[10px] truncate mt-0.5">{al.value}</div>
+                    </div>
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={async () => {
+                        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                        if (cy?.removeAllowlistEntry) {
+                          await cy.removeAllowlistEntry({ id: al.id });
+                          glassToast.success("Allowlist Entry Removed", al.value);
+                          await loadKeychainAndAudit();
+                        }
+                      }}
+                    >
+                      Remove
+                    </GlassButton>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+              Blocked Email Senders
+            </div>
+            {blockedSenders.length === 0 ? (
+              <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>No blocked senders active.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {blockedSenders.map((bs) => (
+                  <div key={bs.id} className="p-2 rounded-xl cs-glass-subtle flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] truncate">{bs.sender}</span>
+                    <GlassButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={async () => {
+                        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                        if (cy?.unblockEmailSender) {
+                          await cy.unblockEmailSender({ id: bs.id, sender: bs.sender });
+                          glassToast.success("Sender Unblocked", bs.sender);
+                          await loadKeychainAndAudit();
+                        }
+                      }}
+                    >
+                      Unblock
+                    </GlassButton>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </GlassCard>
+
+      {/* Tamper-Evident Audit Hash Chain & Local Audit Trail */}
+      <GlassCard
+        title="Tamper-Evident Audit Log Integrity &amp; Trail"
+        subtitle="SHA-256 chained SQLite audit verification for Policy Actions &amp; Remote Support"
+        headerActions={
+          <div className="flex items-center gap-2">
+            <GlassButton
+              variant="secondary"
+              size="sm"
+              disabled={auditLogs.length === 0}
+              onClick={() => {
+                downloadCsvFile(
+                  `cybershield-audit-logs-${new Date().toISOString().slice(0, 10)}.csv`,
+                  ["ID", "Category", "Action", "Timestamp", "Details"],
+                  auditLogs.map((e) => [e.id, e.category, e.action, e.timestamp, JSON.stringify(e.details || {})])
+                );
+                glassToast.success("Exported Audit CSV");
+              }}
+            >
+              Export CSV
+            </GlassButton>
+            <GlassButton
+              variant="secondary"
+              size="sm"
+              disabled={auditLogs.length === 0}
+              onClick={() => {
+                downloadJsonFile(
+                  `cybershield-audit-logs-${new Date().toISOString().slice(0, 10)}.json`,
+                  auditLogs
+                );
+                glassToast.success("Exported Audit JSON");
+              }}
+            >
+              Export JSON
+            </GlassButton>
+            <GlassButton
+              variant="primary"
+              size="sm"
+              loading={isVerifyingIntegrity}
+              onClick={handleVerifyIntegrity}
+              icon={<ShieldCheck className="w-3.5 h-3.5" />}
+            >
+              Verify audit log integrity
+            </GlassButton>
+          </div>
+        }
+      >
+        {integrityReport && (
+          <div
+            className="mb-3 p-3.5 rounded-2xl border text-xs space-y-2"
+            style={{
+              backgroundColor: integrityReport.valid ? "var(--cs-healthy-bg)" : "var(--cs-critical-bg)",
+              borderColor: integrityReport.valid ? "var(--cs-healthy)" : "var(--cs-critical)",
+              color: integrityReport.valid ? "var(--cs-healthy-text)" : "var(--cs-critical-text)",
+            }}
+          >
+            <div className="font-bold flex items-center gap-2">
+              {integrityReport.valid ? (
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {integrityReport.valid
+                  ? "SHA-256 Audit Chain Verified — No Tampering Detected"
+                  : "Audit Chain Tampering / Break Detected"}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
+              <div>
+                policy_audit: {integrityReport.policyAudit?.count ?? 0} row(s) ·{" "}
+                {integrityReport.policyAudit?.valid ? "VALID" : integrityReport.policyAudit?.reason}
+              </div>
+              <div>
+                remote_support_audit: {integrityReport.remoteSupportAudit?.count ?? 0} row(s) ·{" "}
+                {integrityReport.remoteSupportAudit?.valid ? "VALID" : integrityReport.remoteSupportAudit?.reason}
+              </div>
+            </div>
+          </div>
+        )}
+        {auditLogs.length === 0 ? (
+          <div className="py-6 text-center text-xs" style={{ color: "var(--cs-text-muted)" }}>
+            <History className="w-5 h-5 mx-auto mb-1 opacity-50" />
+            No local settings or security key mutations logged yet.
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+            {auditLogs.slice(0, 12).map((entry) => (
+              <details key={entry.id} className="p-3 rounded-xl cs-glass-subtle text-xs">
+                <summary className="flex items-center justify-between gap-2 cursor-pointer list-none">
+                  <div className="flex items-center gap-2">
+                    <StatusPill tone="accent" label={entry.category} />
+                    <span className="font-mono font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                      {entry.action}
                     </span>
                   </div>
-                );
-              })}
-            </div>
+                  <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                    {new Date(entry.timestamp).toLocaleString()}
+                  </span>
+                </summary>
+                <div className="mt-2 pt-2 border-t" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                  <StructuredDataTree data={entry.details} maxDepthExpanded={2} />
+                </div>
+              </details>
+            ))}
           </div>
+        )}
+      </GlassCard>
 
-          {/* Gradient Theme Switcher */}
-          <div className="space-y-3">
-            <span className="text-xs font-semibold" style={{ color: 'var(--cs-text-secondary)' }}>Dynamic Aurora Gradient Theme</span>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {(Object.keys(GRADIENT_THEMES) as GradientTheme[]).map((key) => {
-                const item = GRADIENT_THEMES[key];
-                const isSelected = gradientTheme === key;
-                return (
-                  <div
-                    key={key}
-                    onClick={() => handleGradientChange(key)}
-                    className="p-3.5 rounded-2xl transition-all cursor-pointer space-y-2"
-                    style={{
-                      backgroundColor: isSelected ? 'var(--cs-bg-hover)' : 'var(--cs-bg-surface)',
-                      border: isSelected ? '2px solid var(--cs-border-strong)' : '1px solid var(--cs-border)',
-                      boxShadow: isSelected ? '0 4px 12px rgba(0,0,0,0.15)' : 'none',
-                    }}
-                  >
-                    <div
-                      className="w-full h-3 rounded-full shadow-inner"
-                      style={{ background: item.css }}
-                    />
-                    <div className="text-[11px] font-bold" style={{ color: 'var(--cs-text-primary)' }}>{item.name}</div>
-                  </div>
-                );
-              })}
+      {/* Save / Reset Footer Bar */}
+      <GlassCard padding="sm" className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+          <CheckCircle2 className="w-4 h-4" style={{ color: "var(--cs-healthy)" }} />
+          <span>Settings persist locally via `localStorage` and Electron `governor:updatePreferences` IPC.</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <GlassButton
+            variant="secondary"
+            size="md"
+            onClick={handleResetToDefaults}
+            icon={<RotateCcw className="w-3.5 h-3.5" />}
+          >
+            Reset Defaults
+          </GlassButton>
+          <GlassButton
+            type="submit"
+            variant="primary"
+            size="md"
+            icon={<Save className="w-3.5 h-3.5" />}
+          >
+            Save Settings
+          </GlassButton>
+        </div>
+      </GlassCard>
+
+      {/* Explicit Consent Modal for "Delete all my data" */}
+      {showWipeModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(15, 23, 42, 0.45)", backdropFilter: "blur(6px)" }}
+        >
+          <div className="w-full max-w-md cs-glass-elevated rounded-3xl p-6 space-y-4">
+            <div className="flex items-center gap-2.5" style={{ color: "var(--cs-critical-text)" }}>
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h3 className="text-base font-bold">Confirm Permanent Data Deletion</h3>
+            </div>
+            <p className="text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+              This will permanently erase persisted SQLite records across incidents, notes, file scans, email analyses, compute jobs/credits, remote support sessions, device tags, and saved graph views, then record a fresh genesis audit event. Type <strong>DELETE</strong> to proceed.
+            </p>
+            <input
+              type="text"
+              value={wipeConfirmText}
+              onChange={(e) => setWipeConfirmText(e.target.value)}
+              placeholder="Type DELETE to confirm"
+              className="w-full h-9 px-3 rounded-xl border text-xs font-mono cs-glass"
+              style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+            />
+            <div className="flex justify-end gap-2">
+              <GlassButton variant="secondary" size="sm" onClick={() => setShowWipeModal(false)}>
+                Cancel
+              </GlassButton>
+              <GlassButton
+                variant="danger"
+                size="sm"
+                loading={isWiping}
+                disabled={wipeConfirmText.trim().toUpperCase() !== "DELETE"}
+                onClick={handleWipeAllData}
+                icon={<Trash2 className="w-3.5 h-3.5" />}
+              >
+                Delete All Data
+              </GlassButton>
             </div>
           </div>
         </div>
-
-        {/* 2. Advanced Heuristics */}
-        <div className="rounded-3xl p-6 shadow-xl space-y-6" style={{ backgroundColor: 'var(--cs-bg-card)', border: '1px solid var(--cs-border)' }}>
-          <div className="flex items-center justify-between pb-3" style={{ borderBottom: '1px solid var(--cs-border)' }}>
-            <div className="flex items-center gap-2 text-xs font-bold uppercase font-mono tracking-wider" style={{ color: 'var(--cs-text-primary)' }}>
-              <Sliders className="w-4 h-4" style={{ color: 'var(--cs-accent)' }} />
-              <span>Advanced Heuristics &amp; Engine Parameters</span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="p-4 rounded-2xl space-y-3" style={{ backgroundColor: 'var(--cs-bg-surface)', border: '1px solid var(--cs-border)' }}>
-              <div className="flex items-center justify-between text-xs font-bold" style={{ color: 'var(--cs-text-primary)' }}>
-                <span>Entropy Auto-Quarantine Trigger</span>
-                <span className="font-mono" style={{ color: 'var(--cs-accent)' }}>{entropyThreshold} / 8.0</span>
-              </div>
-              <input
-                type="range"
-                min="6.0"
-                max="8.0"
-                step="0.1"
-                value={entropyThreshold}
-                onChange={(e) => setEntropyThreshold(parseFloat(e.target.value))}
-                className="w-full accent-[#FF7A00] cursor-pointer"
-              />
-              <p className="text-[10px]" style={{ color: 'var(--cs-text-muted)' }}>
-                Binaries exceeding this Shannon entropy threshold automatically trigger microVM sandbox isolation.
-              </p>
-            </div>
-
-            <div className="p-4 rounded-2xl space-y-3" style={{ backgroundColor: 'var(--cs-bg-surface)', border: '1px solid var(--cs-border)' }}>
-              <div className="flex items-center justify-between text-xs font-bold" style={{ color: 'var(--cs-text-primary)' }}>
-                <span>eBPF Telemetry Stream Frequency</span>
-                <span className="font-mono text-sky-400">{ebpfInterval} ms</span>
-              </div>
-              <input
-                type="range"
-                min="100"
-                max="1000"
-                step="50"
-                value={ebpfInterval}
-                onChange={(e) => setEbpfInterval(parseInt(e.target.value))}
-                className="w-full accent-sky-400 cursor-pointer"
-              />
-              <p className="text-[10px]" style={{ color: 'var(--cs-text-muted)' }}>
-                Sampling frequency for ring-0 syscall interception and volumetric packet buffers.
-              </p>
-            </div>
-          </div>
-
-          {/* Action Row */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-2" style={{ borderTop: '1px solid var(--cs-border)' }}>
-            <button
-              type="submit"
-              className="w-full sm:w-auto flex items-center justify-center gap-2 px-6 py-3 rounded-xl text-white text-xs font-bold shadow-lg transition-all cursor-pointer hover:opacity-90"
-              style={{ backgroundColor: 'var(--cs-accent)' }}
-            >
-              <Save className="w-4 h-4" />
-              <span>Save &amp; Apply All Settings</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleResetToDefaults}
-              className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs font-semibold transition-all cursor-pointer hover:opacity-80"
-              style={{ backgroundColor: 'var(--cs-bg-surface)', border: '1px solid var(--cs-border)', color: 'var(--cs-text-secondary)' }}
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset to Default System Baseline</span>
-            </button>
-          </div>
-        </div>
-      </form>
-    </div>
+      )}
+    </form>
   );
 };
-export default SettingsFlow;

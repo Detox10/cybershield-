@@ -1,269 +1,971 @@
-import React, { useState } from "react";
-import { Shield, Upload, FileText, ChevronRight, AlertTriangle, CheckCircle, Search, Mail, ExternalLink, Paperclip } from "lucide-react";
-import { motion } from "framer-motion";
-import { toast } from "sonner";
+"use client";
 
-export default function EmailSecurityFlow() {
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Mail,
+  Upload,
+  FileText,
+  RefreshCw,
+  Plus,
+  Trash2,
+  Paperclip,
+  ExternalLink,
+  ShieldCheck,
+  AlertTriangle,
+  X,
+} from "lucide-react";
+import { useTelemetryStore } from "@/store/telemetryStore";
+import { ConsentConfirmDialog } from "@/components/cs2/ConsentConfirmDialog";
+import {
+  AlertDrawerItem,
+  DataTable,
+  DataTableColumn,
+  GlassButton,
+  GlassCard,
+  SegmentedControl,
+  StatusPill,
+  StatusTone,
+  glassToast,
+} from "@/components/glass";
+
+interface Finding {
+  findingId: string;
+  severity: "INFO" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  rule: string;
+  evidence: string;
+  explanation: string;
+  source?: string;
+}
+
+interface AnalyzedEmail {
+  id?: string;
+  messageId: string;
+  subject: string;
+  sender: string;
+  senderName?: string;
+  replyTo?: string;
+  recipient?: string;
+  date: string;
+  observedSpf?: string;
+  observedDkim?: string;
+  observedDmarc?: string;
+  authTrustLevel?: string;
+  riskScore: number;
+  riskLevel: "CLEAN" | "SUSPICIOUS" | "HIGH_RISK" | "UNKNOWN";
+  findings: Finding[];
+  urls: any[];
+  attachments: any[];
+  explanation: string;
+  incidentId?: string;
+}
+
+interface MailboxAccount {
+  id: string;
+  provider: "GMAIL" | "OUTLOOK";
+  emailAddress: string;
+  isEnabled: boolean;
+  isConnected: boolean;
+  lastSyncTime: string | null;
+  lastError: string | null;
+  status: "MONITORING" | "UNCONFIGURED" | "PAUSED" | "ERROR";
+  syncIntervalMinutes: number;
+}
+
+export interface EmailSecurityFlowProps {
+  onOpenAlert?: (item: AlertDrawerItem) => void;
+}
+
+const RISK_TO_TONE: Record<string, StatusTone> = {
+  CLEAN: "healthy",
+  SUSPICIOUS: "warn",
+  HIGH_RISK: "critical",
+  UNKNOWN: "neutral",
+};
+
+const authPillTone = (val?: string): StatusTone => {
+  const s = String(val || "").toUpperCase();
+  if (s.includes("PASS")) return "healthy";
+  if (s.includes("FAIL") || s.includes("HARDFAIL") || s.includes("REJECT")) return "critical";
+  if (s.includes("SOFT") || s.includes("NEUTRAL")) return "warn";
+  return "neutral";
+};
+
+export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProps) {
+  const policyActions = useTelemetryStore((s) => s.policyActions);
+  const recordPolicyAction = useTelemetryStore((s) => s.recordPolicyAction);
+  const [emailConsent, setEmailConsent] = useState<{
+    title: string;
+    targetLabel: string;
+    effectDescription: string;
+    danger?: boolean;
+    confirmLabel: string;
+    run: () => Promise<void>;
+  } | null>(null);
+  const [isEmailRemRunning, setIsEmailRemRunning] = useState(false);
+  const [activeTab, setActiveTab] = useState<"ANALYZER" | "QUEUE" | "MAILBOXES">("ANALYZER");
   const [isUploading, setIsUploading] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [emlContent, setEmlContent] = useState("");
-  const [analysisResult, setAnalysisResult] = useState<any>(null);
+  const [currentAnalysis, setCurrentAnalysis] = useState<AnalyzedEmail | null>(null);
+  const [emailQueue, setEmailQueue] = useState<AnalyzedEmail[]>([]);
+  const [mailboxes, setMailboxes] = useState<MailboxAccount[]>([]);
+  const [isSyncing, setIsSyncing] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files || e.target.files.length === 0) return;
-    
+  // Mailbox Config Modal
+  const [showConfigModal, setShowConfigModal] = useState(false);
+  const [selectedProvider, setSelectedProvider] = useState<"GMAIL" | "OUTLOOK">("GMAIL");
+  const [configEmail, setConfigEmail] = useState("");
+  const [configClientId, setConfigClientId] = useState("");
+  const [configClientSecret, setConfigClientSecret] = useState("");
+  const [configTenantId, setConfigTenantId] = useState("common");
+  const [configRefreshToken, setConfigRefreshToken] = useState("");
+
+  const loadPastAnalyses = async () => {
+    try {
+      const res = await fetch("/api/email/history");
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        setEmailQueue(
+          data.map((item: any) => ({
+            ...item,
+            messageId: item.id || item.messageId,
+            urls: Array.isArray(item.urls) ? item.urls : [],
+            attachments: Array.isArray(item.attachments) ? item.attachments : [],
+            findings:
+              item.threatIndicators?.map((ti: any) => ({
+                findingId: ti.id,
+                severity: ti.reputation === "MALICIOUS" ? "HIGH" : "MEDIUM",
+                rule: ti.source || "INDICATOR",
+                evidence: ti.value,
+                explanation: `Observed security indicator (${ti.type})`,
+                source: ti.type,
+              })) || [],
+          }))
+        );
+      }
+    } catch (_) {}
+  };
+
+  const loadMailboxes = async () => {
+    try {
+      const res = await fetch("/api/email/mailboxes");
+      const data = await res.json();
+      if (Array.isArray(data)) setMailboxes(data);
+    } catch (_) {}
+  };
+
+  useEffect(() => {
+    loadPastAnalyses();
+    loadMailboxes();
+  }, []);
+
+  const analyzeFileObject = async (file: File) => {
     setIsUploading(true);
-    const file = e.target.files[0];
-    
     const formData = new FormData();
     formData.append("file", file);
 
     try {
       const res = await fetch("/api/email/analyze", {
         method: "POST",
-        
         body: formData,
       });
       const data = await res.json();
-      
-      if (data.success) {
-        setAnalysisResult(data.analysis);
-        toast.success("Email analyzed successfully");
+      if (data.success && data.analysis) {
+        setCurrentAnalysis(data.analysis);
+        glassToast.success(`Analyzed: ${data.analysis.subject || file.name}`);
+        loadPastAnalyses();
       } else {
-        toast.error(data.error || "Failed to analyze email");
+        glassToast.error(data.error || "Failed to analyze email file");
       }
     } catch (err) {
       console.error(err);
-      toast.error("Error connecting to analyzer");
+      glassToast.error("Error communicating with email threat engine");
     } finally {
       setIsUploading(false);
     }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.files || e.target.files.length === 0) return;
+    await analyzeFileObject(e.target.files[0]);
+    if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
   const handleTextAnalyze = async () => {
     if (!emlContent.trim()) {
-      toast.error("Please paste email headers or .eml content");
+      glassToast.error("Provide RFC 5322 email headers or body text first.");
       return;
     }
-    
     setIsUploading(true);
-    const formData = new FormData();
-    formData.append("content", emlContent);
-
     try {
       const res = await fetch("/api/email/analyze", {
         method: "POST",
-        
-        body: formData,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: emlContent }),
       });
       const data = await res.json();
-      
-      if (data.success) {
-        setAnalysisResult(data.analysis);
-        toast.success("Email analyzed successfully");
+      if (data.success && data.analysis) {
+        setCurrentAnalysis(data.analysis);
+        glassToast.success("Deep message inspection complete");
+        loadPastAnalyses();
       } else {
-        toast.error(data.error || "Failed to analyze email");
+        glassToast.error(data.error || "Failed to analyze content");
       }
     } catch (err) {
       console.error(err);
-      toast.error("Error connecting to analyzer");
+      glassToast.error("Error communicating with email threat engine");
     } finally {
       setIsUploading(false);
     }
   };
 
-  return (
-    <div className="flex flex-col gap-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
-            <Mail className="w-6 h-6 text-sky-500" />
-            Email Security & Forensics
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Analyze .eml files and extract forensic intelligence layer.
-          </p>
-        </div>
-      </div>
+  const handleSyncMailbox = async (id: string) => {
+    setIsSyncing(id);
+    try {
+      const res = await fetch("/api/email/mailboxes/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      const data = await res.json();
+      if (data.status === "SUCCESS") {
+        glassToast.success(
+          `Mailbox synchronized (${data.syncedCount} messages, ${data.newThreatsCount} threats)`
+        );
+        loadMailboxes();
+        loadPastAnalyses();
+      } else {
+        glassToast.error(data.error || "Mailbox synchronization failed");
+        loadMailboxes();
+      }
+    } catch (err: any) {
+      glassToast.error(`Sync error: ${err.message || "Connection failure"}`);
+      loadMailboxes();
+    } finally {
+      setIsSyncing(null);
+    }
+  };
 
-      {/* Upload Section */}
-      {!analysisResult ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="glass-panel p-6 rounded-2xl border border-slate-200/50 dark:border-slate-800/50 flex flex-col items-center justify-center min-h-[300px] text-center">
-            <div className="w-16 h-16 rounded-full bg-sky-50 dark:bg-sky-500/10 flex items-center justify-center mb-4 text-sky-500">
-              <Upload className="w-8 h-8" />
+  const handleToggleMailbox = async (id: string, isEnabled: boolean) => {
+    try {
+      await fetch("/api/email/mailboxes/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, isEnabled }),
+      });
+      glassToast.info(isEnabled ? "Mailbox monitoring enabled" : "Mailbox monitoring paused");
+      loadMailboxes();
+    } catch (_) {}
+  };
+
+  const handleRemoveMailbox = async (id: string) => {
+    try {
+      await fetch("/api/email/mailboxes/remove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      glassToast.success("Mailbox configuration removed");
+      loadMailboxes();
+    } catch (_) {}
+  };
+
+  const handleSaveMailboxConfig = async () => {
+    if (!configEmail || !configClientId || !configRefreshToken) {
+      glassToast.error("Fill in Email Address, Client ID, and Refresh Token.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/email/mailboxes/configure", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: selectedProvider,
+          emailAddress: configEmail,
+          clientId: configClientId,
+          clientSecret: configClientSecret,
+          tenantId: configTenantId,
+          refreshToken: configRefreshToken,
+        }),
+      });
+      const data = await res.json();
+      if (!data.error) {
+        glassToast.success(`${selectedProvider} mailbox configured`);
+        setShowConfigModal(false);
+        setConfigEmail("");
+        setConfigClientId("");
+        setConfigClientSecret("");
+        setConfigRefreshToken("");
+        loadMailboxes();
+      } else {
+        glassToast.error(data.error);
+      }
+    } catch (err: any) {
+      glassToast.error(`Failed to save: ${err.message}`);
+    }
+  };
+
+  const queueCols = useMemo<Array<DataTableColumn<AnalyzedEmail>>>(
+    () => [
+      {
+        key: "subject",
+        header: "Message Subject",
+        sortable: true,
+        sortValue: (r) => r.subject || "",
+        render: (r) => (
+          <div className="min-w-0 max-w-[300px]">
+            <div className="font-semibold truncate" style={{ color: "var(--cs-text-primary)" }}>
+              {r.subject || "(No Subject)"}
             </div>
-            <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-2">Upload .eml File</h3>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">
-              Drop your email file here to extract metadata, attachments, and URLs.
-            </p>
-            <label className="relative cursor-pointer bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-6 py-2.5 rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity">
-              <span>{isUploading ? "Analyzing..." : "Browse Files"}</span>
-              <input 
-                type="file" 
-                className="hidden" 
-                accept=".eml,.txt,.msg" 
-                onChange={handleFileUpload}
-                disabled={isUploading}
-              />
-            </label>
+            <div className="text-[10px] truncate" style={{ color: "var(--cs-text-muted)" }}>
+              {r.sender || "Unknown sender"}
+            </div>
           </div>
-          
-          <div className="glass-panel p-6 rounded-2xl border border-slate-200/50 dark:border-slate-800/50 flex flex-col min-h-[300px]">
-            <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-2 flex items-center gap-2">
-              <FileText className="w-5 h-5 text-slate-400" />
-              Paste Raw Headers / Content
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-              Paste raw .eml content or email headers directly for immediate analysis.
+        ),
+      },
+      {
+        key: "riskScore",
+        header: "Score",
+        sortable: true,
+        sortValue: (r) => r.riskScore || 0,
+        render: (r) => (
+          <span className="font-mono font-bold tabular-nums" style={{ color: "var(--cs-text-primary)" }}>
+            {r.riskScore ?? 0}/100
+          </span>
+        ),
+      },
+      {
+        key: "policy",
+        header: "Policy Status",
+        render: (r) => {
+          const p = policyActions[`email-${r.id || r.messageId}`];
+          return p ? (
+            <StatusPill tone="accent" label={`Policy Logged: ${p.status}`} />
+          ) : (
+            <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+              Unreviewed
+            </span>
+          );
+        },
+      },
+      {
+        key: "riskLevel",
+        header: "Verdict",
+        align: "right",
+        sortable: true,
+        sortValue: (r) => r.riskLevel,
+        render: (r) => (
+          <StatusPill tone={RISK_TO_TONE[r.riskLevel] || "neutral"} label={r.riskLevel} />
+        ),
+      },
+    ],
+    [policyActions]
+  );
+
+  return (
+    <div className="space-y-4">
+      {/* Top Mode Switcher Bar */}
+      <GlassCard padding="sm" className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <span
+            className="w-8 h-8 rounded-xl flex items-center justify-center"
+            style={{ backgroundColor: "var(--cs-accent-bg)", color: "var(--cs-accent)" }}
+          >
+            <Mail className="w-4 h-4" />
+          </span>
+          <div>
+            <h2 className="text-xs font-bold" style={{ color: "var(--cs-text-primary)" }}>
+              RFC 5322 Threat Engine &amp; OAuth Mailbox Sync
+            </h2>
+            <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+              SPF/DKIM/DMARC validation, homoglyph spoofing, link &amp; attachment SHA-256 inspection
             </p>
-            <textarea
-              className="flex-1 w-full bg-slate-50 dark:bg-[#0B0F19]/50 border border-slate-200 dark:border-slate-800 rounded-xl p-3 text-xs font-mono text-slate-700 dark:text-slate-300 resize-none focus:outline-none focus:ring-2 focus:ring-sky-500/50"
-              placeholder="Return-Path: <sender@example.com>&#10;Received: from..."
-              value={emlContent}
-              onChange={(e) => setEmlContent(e.target.value)}
-            />
-            <div className="mt-4 flex justify-end">
-              <button 
-                onClick={handleTextAnalyze}
-                disabled={isUploading}
-                className="bg-slate-900 dark:bg-white text-white dark:text-slate-900 px-6 py-2 rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity disabled:opacity-50"
+          </div>
+        </div>
+
+        <SegmentedControl<"ANALYZER" | "QUEUE" | "MAILBOXES">
+          size="md"
+          ariaLabel="Email security section"
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            { id: "ANALYZER", label: "Inspect Message" },
+            { id: "QUEUE", label: "Quarantine & History", badge: emailQueue.length },
+            { id: "MAILBOXES", label: "Mailbox Sync", badge: mailboxes.length },
+          ]}
+        />
+      </GlassCard>
+
+      {/* TAB 1: INSPECT MESSAGE */}
+      {activeTab === "ANALYZER" && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          {/* Left: Dropzone + Raw Header/Body Input */}
+          <div className="xl:col-span-5">
+            <GlassCard title="Message Input" subtitle="Upload .eml or paste raw RFC 5322 headers & body">
+              <div className="space-y-4">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".eml,.txt,.msg"
+                  onChange={handleFileUpload}
+                  className="hidden"
+                />
+
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragOver(true);
+                  }}
+                  onDragLeave={() => setIsDragOver(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDragOver(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) analyzeFileObject(file);
+                  }}
+                  onClick={() => fileInputRef.current?.click()}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  className="rounded-2xl border-2 border-dashed p-6 text-center cursor-pointer transition-all cs-glass-subtle"
+                  style={{
+                    borderColor: isDragOver ? "var(--cs-accent)" : "var(--cs-border-strong)",
+                    backgroundColor: isDragOver ? "var(--cs-accent-bg)" : undefined,
+                  }}
+                >
+                  <Upload className="w-7 h-7 mx-auto mb-2" style={{ color: "var(--cs-accent)" }} />
+                  <div className="text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                    Drop .eml file here or click to browse
+                  </div>
+                  <p className="text-[11px] mt-1" style={{ color: "var(--cs-text-muted)" }}>
+                    Parsed locally via Mailparser &amp; CyberShield Heuristics
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="cs2-raw-eml"
+                    className="block text-[11px] font-semibold uppercase tracking-wider"
+                    style={{ color: "var(--cs-text-muted)" }}
+                  >
+                    Raw Headers / Email Body
+                  </label>
+                  <textarea
+                    id="cs2-raw-eml"
+                    rows={7}
+                    value={emlContent}
+                    onChange={(e) => setEmlContent(e.target.value)}
+                    placeholder={"From: Security Alert <alert@example.com>\nAuthentication-Results: spf=fail dkim=none\nSubject: Urgent Action Required"}
+                    className="w-full p-3 rounded-2xl border text-xs font-mono cs-glass-subtle outline-none"
+                    style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                  />
+                </div>
+
+                <div className="flex justify-end">
+                  <GlassButton
+                    variant="primary"
+                    size="md"
+                    loading={isUploading}
+                    onClick={handleTextAnalyze}
+                    icon={<FileText className="w-3.5 h-3.5" />}
+                  >
+                    Execute Deep Inspection
+                  </GlassButton>
+                </div>
+              </div>
+            </GlassCard>
+          </div>
+
+          {/* Right: Verdict Card + SPF/DKIM/DMARC + Links + Attachments */}
+          <div className="xl:col-span-7">
+            <GlassCard title="Inspection Verdict" subtitle="Cryptographic auth headers, domain lookalikes, URLs & attachments">
+              {!currentAnalysis ? (
+                <div className="py-16 text-center space-y-2">
+                  <ShieldCheck className="w-8 h-8 mx-auto opacity-50" style={{ color: "var(--cs-accent)" }} />
+                  <div className="text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                    Awaiting Email Message
+                  </div>
+                  <p className="text-[11px] max-w-sm mx-auto" style={{ color: "var(--cs-text-muted)" }}>
+                    Upload an `.eml` export or paste raw headers on the left and click &quot;Execute Deep Inspection&quot;.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {/* Top Verdict Strip */}
+                  <div className="p-4 rounded-2xl cs-glass-subtle flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <StatusPill
+                          tone={RISK_TO_TONE[currentAnalysis.riskLevel] || "neutral"}
+                          label={currentAnalysis.riskLevel}
+                          size="md"
+                        />
+                        <span className="font-mono text-xs font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                          Risk Score: {currentAnalysis.riskScore ?? 0}/100
+                        </span>
+                      </div>
+                      <h3 className="text-sm font-bold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                        {currentAnalysis.subject || "(No Subject)"}
+                      </h3>
+                      <p className="text-xs font-mono truncate" style={{ color: "var(--cs-text-secondary)" }}>
+                        From: {currentAnalysis.sender || "Unknown"}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <GlassButton
+                        variant="danger"
+                        size="sm"
+                        onClick={() => {
+                          const sender = String(currentAnalysis.sender || (currentAnalysis as any).fromAddress || "").trim();
+                          const key = `email-${currentAnalysis.id || currentAnalysis.messageId}`;
+                          setEmailConsent({
+                            title: "Block Email Sender",
+                            targetLabel: sender || "(Unknown sender)",
+                            effectDescription:
+                              "Saves this sender in SQLite blocked_senders so future emails analyzed by CyberShield Desktop or the Browser Extension raise HIGH_RISK alerts.",
+                            danger: true,
+                            confirmLabel: "Block Sender",
+                            run: async () => {
+                              const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                              const res = cy?.blockEmailSender
+                                ? await cy.blockEmailSender({
+                                    sender,
+                                    reason: `Blocked from Email Security (${currentAnalysis.subject || "Message"})`,
+                                  })
+                                : { ok: false, error: "Desktop IPC unavailable" };
+                              if (res?.ok) {
+                                recordPolicyAction(key, "QUARANTINE_QUEUED", `Blocked sender (${sender})`);
+                                glassToast.success("Sender Blocked", `${sender} added to SQLite blocked_senders`);
+                              } else {
+                                glassToast.error("Block Sender Failed", res?.error || "Unable to block sender");
+                              }
+                            },
+                          });
+                        }}
+                      >
+                        Block Sender
+                      </GlassButton>
+                      <GlassButton
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          const key = `email-${currentAnalysis.id || currentAnalysis.messageId}`;
+                          setEmailConsent({
+                            title: "Open Phishing Report Draft",
+                            targetLabel: String(currentAnalysis.sender || currentAnalysis.subject || "Email"),
+                            effectDescription:
+                              "Generates a plain-text phishing report with headers, URLs, and attachment SHA-256 hashes, and opens a mailto: draft in your default mail client (not automatically submitted).",
+                            danger: false,
+                            confirmLabel: "Open Draft",
+                            run: async () => {
+                              const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+                              const res = cy?.reportPhishingEmail
+                                ? await cy.reportPhishingEmail({
+                                    subject: currentAnalysis.subject,
+                                    sender: currentAnalysis.sender,
+                                    recipient: currentAnalysis.recipient,
+                                    riskLevel: currentAnalysis.riskLevel,
+                                    riskScore: currentAnalysis.riskScore,
+                                    findings: currentAnalysis.findings || [],
+                                    urls: currentAnalysis.urls || [],
+                                    attachments: currentAnalysis.attachments || [],
+                                  })
+                                : { ok: false, error: "Desktop IPC unavailable" };
+                              if (res?.ok) {
+                                recordPolicyAction(key, "ACKNOWLEDGED", `Prepared phishing report draft`);
+                                glassToast.info("Phishing Report Draft Ready", res.notice);
+                              } else {
+                                glassToast.error("Report Failed", res?.error || "Unable to open mail draft");
+                              }
+                            },
+                          });
+                        }}
+                      >
+                        Report Phishing
+                      </GlassButton>
+                      {onOpenAlert && (
+                        <GlassButton
+                          variant="secondary"
+                          size="sm"
+                          onClick={() =>
+                            onOpenAlert({
+                              id: `email-${currentAnalysis.id || currentAnalysis.messageId}`,
+                              kind: "email",
+                              title: currentAnalysis.subject || "(No Subject)",
+                              subtitle: currentAnalysis.sender,
+                              severity:
+                                currentAnalysis.riskLevel === "HIGH_RISK"
+                                  ? "CRITICAL"
+                                  : currentAnalysis.riskLevel === "SUSPICIOUS"
+                                  ? "WARNING"
+                                  : "HEALTHY",
+                              timestamp: currentAnalysis.date,
+                              source: "Email Threat Engine",
+                              evidence: currentAnalysis as unknown as Record<string, unknown>,
+                            })
+                          }
+                        >
+                          Policy Actions
+                        </GlassButton>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* SPF / DKIM / DMARC Pills */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusPill
+                      tone={authPillTone(currentAnalysis.observedSpf)}
+                      label={`SPF: ${currentAnalysis.observedSpf || "NONE"}`}
+                    />
+                    <StatusPill
+                      tone={authPillTone(currentAnalysis.observedDkim)}
+                      label={`DKIM: ${currentAnalysis.observedDkim || "NONE"}`}
+                    />
+                    <StatusPill
+                      tone={authPillTone(currentAnalysis.observedDmarc)}
+                      label={`DMARC: ${currentAnalysis.observedDmarc || "NONE"}`}
+                    />
+                  </div>
+
+                  {/* Findings / Lookalike Flags */}
+                  {currentAnalysis.findings && currentAnalysis.findings.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--cs-text-muted)" }}>
+                        Heuristic &amp; Lookalike Flags ({currentAnalysis.findings.length})
+                      </div>
+                      <div className="space-y-1.5">
+                        {currentAnalysis.findings.map((f, idx) => (
+                          <div key={f.findingId || idx} className="p-3 rounded-xl cs-glass-subtle flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--cs-warning)" }} />
+                                <span>{f.rule}</span>
+                              </div>
+                              <p className="text-[11px] mt-0.5" style={{ color: "var(--cs-text-secondary)" }}>
+                                {f.explanation || f.evidence}
+                              </p>
+                            </div>
+                            <StatusPill
+                              tone={f.severity === "CRITICAL" || f.severity === "HIGH" ? "critical" : "warn"}
+                              label={f.severity}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Extracted Links */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--cs-text-muted)" }}>
+                      Extracted Links ({currentAnalysis.urls?.length || 0})
+                    </div>
+                    {currentAnalysis.urls && currentAnalysis.urls.length > 0 ? (
+                      <div className="max-h-36 overflow-y-auto space-y-1 rounded-xl p-2 cs-glass-subtle">
+                        {currentAnalysis.urls.map((u: any, idx: number) => (
+                          <div key={idx} className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                            <span className="truncate inline-flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+                              <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
+                              <span className="truncate">{typeof u === "string" ? u : u.url || u.href || `${u.domain || ""}${u.path || ""}` || "URL indicator"}</span>
+                            </span>
+                            {u?.suspicious && <StatusPill tone="warn" label="Suspicious" />}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                        No embedded URLs extracted.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Attachments */}
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--cs-text-muted)" }}>
+                      Attachments ({currentAnalysis.attachments?.length || 0})
+                    </div>
+                    {currentAnalysis.attachments && currentAnalysis.attachments.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {currentAnalysis.attachments.map((att: any, idx: number) => (
+                          <div key={idx} className="p-2.5 rounded-xl cs-glass-subtle flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Paperclip className="w-3.5 h-3.5 shrink-0" style={{ color: "var(--cs-accent)" }} />
+                              <div className="min-w-0">
+                                <div className="font-semibold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                                  {att.filename || `Attachment ${idx + 1}`}
+                                </div>
+                                {att.sha256 && (
+                                  <div className="text-[10px] font-mono truncate" style={{ color: "var(--cs-text-muted)" }}>
+                                    SHA-256: {att.sha256}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            {att.mismatch && <StatusPill tone="critical" label="Magic Mismatch" />}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                        No attachments detected.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </GlassCard>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: QUARANTINE & HISTORY */}
+      {activeTab === "QUEUE" && (
+        <GlassCard
+          title="Analyzed Email Quarantine & History"
+          subtitle="Click any message row to open the Alert Drawer and log policy actions"
+          headerActions={
+            <GlassButton variant="secondary" size="sm" onClick={loadPastAnalyses} icon={<RefreshCw className="w-3 h-3" />}>
+              Refresh
+            </GlassButton>
+          }
+        >
+          <DataTable<AnalyzedEmail>
+            rows={emailQueue}
+            columns={queueCols}
+            getRowKey={(r, i) => r.id || r.messageId || `em-${i}`}
+            searchable
+            searchPlaceholder="Filter inspected emails by subject or sender..."
+            searchFilter={(r, q) =>
+              `${r.subject || ""} ${r.sender || ""} ${r.riskLevel || ""}`.toLowerCase().includes(q)
+            }
+            onRowClick={(row) => {
+              onOpenAlert?.({
+                id: `email-${row.id || row.messageId}`,
+                kind: "email",
+                title: row.subject || "(No Subject)",
+                subtitle: row.sender || "Analyzed email",
+                severity:
+                  row.riskLevel === "HIGH_RISK"
+                    ? "CRITICAL"
+                    : row.riskLevel === "SUSPICIOUS"
+                    ? "WARNING"
+                    : "HEALTHY",
+                timestamp: row.date,
+                source: "Email Threat Engine",
+                evidence: row as unknown as Record<string, unknown>,
+              });
+            }}
+            height={380}
+            emptyTitle="No analyzed messages stored"
+            emptyDescription="Inspect a .eml file or sync a connected mailbox to populate message history."
+          />
+        </GlassCard>
+      )}
+
+      {/* TAB 3: MAILBOX OAUTH SYNC */}
+      {activeTab === "MAILBOXES" && (
+        <GlassCard
+          title="Connected OAuth Mailboxes"
+          subtitle="Gmail API & Microsoft Graph monitoring with CSPRNG / OS safeStorage token encryption"
+          headerActions={
+            <GlassButton
+              variant="primary"
+              size="sm"
+              onClick={() => setShowConfigModal(true)}
+              icon={<Plus className="w-3.5 h-3.5" />}
+            >
+              Connect Mailbox
+            </GlassButton>
+          }
+        >
+          {mailboxes.length === 0 ? (
+            <div className="py-12 text-center space-y-2">
+              <Mail className="w-7 h-7 mx-auto opacity-50" style={{ color: "var(--cs-accent)" }} />
+              <div className="text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                No Mailboxes Connected
+              </div>
+              <p className="text-[11px] max-w-sm mx-auto" style={{ color: "var(--cs-text-muted)" }}>
+                Add a Gmail or Outlook OAuth refresh-token mailbox for automated threat scanning.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {mailboxes.map((mb) => (
+                <div key={mb.id} className="p-4 rounded-2xl cs-glass-subtle space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate" style={{ color: "var(--cs-text-primary)" }}>
+                        {mb.emailAddress}
+                      </div>
+                      <div className="text-[11px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
+                        {mb.provider} • Interval {mb.syncIntervalMinutes}m
+                      </div>
+                    </div>
+                    <StatusPill
+                      tone={mb.status === "MONITORING" ? "healthy" : mb.status === "ERROR" ? "critical" : "neutral"}
+                      label={mb.status}
+                    />
+                  </div>
+
+                  {mb.lastError && (
+                    <p className="text-[11px]" style={{ color: "var(--cs-critical-text)" }}>
+                      {mb.lastError}
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                    <span className="text-[10px]" style={{ color: "var(--cs-text-muted)" }}>
+                      Last sync: {mb.lastSyncTime ? new Date(mb.lastSyncTime).toLocaleString() : "Never"}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <GlassButton
+                        variant="secondary"
+                        size="sm"
+                        loading={isSyncing === mb.id}
+                        onClick={() => handleSyncMailbox(mb.id)}
+                      >
+                        Sync
+                      </GlassButton>
+                      <GlassButton
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleToggleMailbox(mb.id, !mb.isEnabled)}
+                      >
+                        {mb.isEnabled ? "Pause" : "Resume"}
+                      </GlassButton>
+                      <GlassButton
+                        variant="danger"
+                        size="sm"
+                        icon={<Trash2 className="w-3 h-3" />}
+                        onClick={() => handleRemoveMailbox(mb.id)}
+                        aria-label={`Remove ${mb.emailAddress}`}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </GlassCard>
+      )}
+
+      {/* OAuth Mailbox Configuration Modal */}
+      {showConfigModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/40 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Connect OAuth Mailbox"
+        >
+          <GlassCard variant="elevated" className="w-full max-w-md space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                Connect OAuth Mailbox
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowConfigModal(false)}
+                aria-label="Close mailbox modal"
+                className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
-                {isUploading ? "Analyzing..." : "Analyze Content"}
+                <X className="w-4 h-4" />
               </button>
             </div>
-          </div>
+
+            <SegmentedControl<"GMAIL" | "OUTLOOK">
+              ariaLabel="Email provider"
+              value={selectedProvider}
+              onChange={setSelectedProvider}
+              options={[
+                { id: "GMAIL", label: "Gmail OAuth" },
+                { id: "OUTLOOK", label: "Microsoft Graph" },
+              ]}
+            />
+
+            <div className="space-y-2.5 text-xs">
+              <input
+                type="email"
+                placeholder="Email Address"
+                value={configEmail}
+                onChange={(e) => setConfigEmail(e.target.value)}
+                className="w-full h-9 px-3 rounded-xl border cs-glass-subtle"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+              <input
+                type="text"
+                placeholder="OAuth Client ID"
+                value={configClientId}
+                onChange={(e) => setConfigClientId(e.target.value)}
+                className="w-full h-9 px-3 rounded-xl border cs-glass-subtle"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+              <input
+                type="password"
+                placeholder="Client Secret (optional for public client)"
+                value={configClientSecret}
+                onChange={(e) => setConfigClientSecret(e.target.value)}
+                className="w-full h-9 px-3 rounded-xl border cs-glass-subtle"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+              {selectedProvider === "OUTLOOK" && (
+                <input
+                  type="text"
+                  placeholder="Tenant ID (default: common)"
+                  value={configTenantId}
+                  onChange={(e) => setConfigTenantId(e.target.value)}
+                  className="w-full h-9 px-3 rounded-xl border cs-glass-subtle"
+                  style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+                />
+              )}
+              <input
+                type="password"
+                placeholder="OAuth Refresh Token"
+                value={configRefreshToken}
+                onChange={(e) => setConfigRefreshToken(e.target.value)}
+                className="w-full h-9 px-3 rounded-xl border cs-glass-subtle"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <GlassButton variant="secondary" size="sm" onClick={() => setShowConfigModal(false)}>
+                Cancel
+              </GlassButton>
+              <GlassButton variant="primary" size="sm" onClick={handleSaveMailboxConfig}>
+                Save Mailbox
+              </GlassButton>
+            </div>
+          </GlassCard>
         </div>
-      ) : (
-        <motion.div 
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="space-y-6"
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="text-xl font-bold text-slate-900 dark:text-white">Analysis Results</h2>
-            <button 
-              onClick={() => setAnalysisResult(null)}
-              className="text-sm font-medium text-slate-500 hover:text-slate-900 dark:hover:text-white"
-            >
-              Analyze Another
-            </button>
-          </div>
-          
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {/* Subject and Risk */}
-            <div className="md:col-span-2 glass-panel p-6 rounded-2xl border border-slate-200/50 dark:border-slate-800/50">
-              <div className="flex items-start justify-between mb-4">
-                <div>
-                  <div className="text-xs font-medium text-slate-400 uppercase tracking-wider mb-1">Subject</div>
-                  <div className="text-lg font-semibold text-slate-900 dark:text-white">{analysisResult.subject || "(No Subject)"}</div>
-                </div>
-                <div className={`px-3 py-1 rounded-full text-xs font-bold ${
-                  analysisResult.riskLevel === 'HIGH' ? 'bg-rose-500/10 text-rose-500' :
-                  analysisResult.riskLevel === 'MEDIUM' ? 'bg-amber-500/10 text-amber-500' :
-                  'bg-emerald-500/10 text-emerald-500'
-                }`}>
-                  {analysisResult.riskLevel} RISK
-                </div>
-              </div>
-              
-              <div className="grid grid-cols-2 gap-4 mt-6">
-                <div>
-                  <div className="text-xs text-slate-500 mb-1">Sender</div>
-                  <div className="text-sm font-mono text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800/50 px-2 py-1 rounded inline-block truncate max-w-full">{analysisResult.sender || "Unknown"}</div>
-                </div>
-                <div>
-                  <div className="text-xs text-slate-500 mb-1">Recipient</div>
-                  <div className="text-sm font-mono text-slate-700 dark:text-slate-300 truncate max-w-full">{analysisResult.recipient || "Unknown"}</div>
-                </div>
-                <div>
-                  <div className="text-xs text-slate-500 mb-1">Date</div>
-                  <div className="text-sm text-slate-700 dark:text-slate-300">{new Date(analysisResult.date).toLocaleString()}</div>
-                </div>
-              </div>
-            </div>
-
-            {/* Authentication */}
-            <div className="glass-panel p-6 rounded-2xl border border-slate-200/50 dark:border-slate-800/50 flex flex-col">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-4">Authentication (Observed)</h3>
-              
-              <div className="space-y-4 flex-1">
-                {['Spf', 'Dkim', 'Dmarc'].map((auth) => {
-                  const val = analysisResult[`observed${auth}`];
-                  const isPass = val === 'PASS';
-                  const isFail = val === 'FAIL';
-                  return (
-                    <div key={auth} className="flex items-center justify-between">
-                      <div className="text-sm text-slate-600 dark:text-slate-400 font-medium">{auth.toUpperCase()}</div>
-                      <div className={`flex items-center gap-1.5 text-xs font-bold px-2 py-0.5 rounded ${
-                        isPass ? 'bg-emerald-500/10 text-emerald-500' :
-                        isFail ? 'bg-rose-500/10 text-rose-500' :
-                        'bg-slate-500/10 text-slate-500'
-                      }`}>
-                        {isPass ? <CheckCircle className="w-3 h-3" /> : isFail ? <AlertTriangle className="w-3 h-3" /> : null}
-                        {val}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              <p className="text-[10px] text-slate-400 mt-4 text-center">These values are extracted directly from headers and are not verified live.</p>
-            </div>
-          </div>
-          
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* URLs */}
-            <div className="glass-panel p-6 rounded-2xl border border-slate-200/50 dark:border-slate-800/50">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-4 flex items-center gap-2">
-                <ExternalLink className="w-4 h-4 text-sky-500" />
-                Extracted URLs ({analysisResult.urls?.length || 0})
-              </h3>
-              
-              <div className="space-y-3 max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
-                {analysisResult.urls?.length > 0 ? analysisResult.urls.map((urlItem: any, idx: number) => (
-                  <div key={idx} className="flex items-start justify-between p-3 rounded-lg bg-slate-50 dark:bg-[#111622] border border-slate-200/60 dark:border-slate-800">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-medium text-slate-900 dark:text-slate-300 truncate">{urlItem.domain}</div>
-                      <div className="text-[10px] font-mono text-slate-500 truncate mt-1">{urlItem.url}</div>
-                    </div>
-                    <div className="ml-3 px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-500">
-                      {urlItem.riskLevel}
-                    </div>
-                  </div>
-                )) : (
-                  <div className="text-sm text-slate-500 text-center py-6">No URLs found in the email body.</div>
-                )}
-              </div>
-            </div>
-
-            {/* Attachments */}
-            <div className="glass-panel p-6 rounded-2xl border border-slate-200/50 dark:border-slate-800/50">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-4 flex items-center gap-2">
-                <Paperclip className="w-4 h-4 text-rose-500" />
-                Attachments ({analysisResult.attachments?.length || 0})
-              </h3>
-              
-              <div className="space-y-3 max-h-[300px] overflow-y-auto pr-2 custom-scrollbar">
-                {analysisResult.attachments?.length > 0 ? analysisResult.attachments.map((att: any, idx: number) => (
-                  <div key={idx} className="flex items-start justify-between p-3 rounded-lg bg-slate-50 dark:bg-[#111622] border border-slate-200/60 dark:border-slate-800">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-300 truncate flex items-center gap-2">
-                        {att.filename}
-                      </div>
-                      <div className="text-[10px] font-mono text-slate-500 truncate mt-1">SHA-256: {att.sha256}</div>
-                    </div>
-                    <div className="ml-3 px-2 py-0.5 rounded text-[10px] font-bold bg-slate-200 dark:bg-slate-800 text-slate-500">
-                      {att.riskLevel}
-                    </div>
-                  </div>
-                )) : (
-                  <div className="text-sm text-slate-500 text-center py-6">No attachments found in the email.</div>
-                )}
-              </div>
-            </div>
-          </div>
-        </motion.div>
       )}
+
+      <ConsentConfirmDialog
+        open={Boolean(emailConsent)}
+        title={emailConsent?.title || ""}
+        targetLabel={emailConsent?.targetLabel || ""}
+        effectDescription={emailConsent?.effectDescription || ""}
+        danger={emailConsent?.danger}
+        confirmLabel={emailConsent?.confirmLabel}
+        isSubmitting={isEmailRemRunning}
+        onConfirm={async () => {
+          if (!emailConsent) return;
+          setIsEmailRemRunning(true);
+          try {
+            await emailConsent.run();
+          } finally {
+            setIsEmailRemRunning(false);
+            setEmailConsent(null);
+          }
+        }}
+        onCancel={() => setEmailConsent(null)}
+      />
     </div>
   );
 }
