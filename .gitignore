@@ -39,6 +39,7 @@ next-env.d.ts
 # compiled agents & binaries
 *.exe
 rustup-init.exe
+native/input-helper/bin/
 
 # database files
 *.db

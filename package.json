@@ -7,7 +7,8 @@
   "main": "main.js",
   "scripts": {
     "dev": "next dev",
-    "build": "prisma generate && next build && node scripts/generate_csp_hashes.js",
+    "build": "prisma generate && next build && node scripts/generate_csp_hashes.js && node scripts/build_input_helper.js",
+    "build:helper": "node scripts/build_input_helper.js",
     "pack": "node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js --dir",
     "dist": "node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js",
     "dist:checksums": "node scripts/release_verify.js",
@@ -116,6 +117,10 @@
       {
         "from": "node_modules/@prisma/client",
         "to": "node_modules/@prisma/client"
+      },
+      {
+        "from": "native/input-helper/bin/cs-input-helper.exe",
+        "to": "input-helper/cs-input-helper.exe"
       }
     ],
     "win": {

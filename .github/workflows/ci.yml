@@ -97,7 +97,7 @@ jobs:
       - name: ESLint check
         run: npm run lint
 
-      - name: Production Next.js static export & CSP hashes
+      - name: Production Next.js static export, CSP hashes & C# input helper
         shell: pwsh
         run: |
           npm run build
@@ -109,6 +109,20 @@ jobs:
             throw 'out/csp-hashes.json contains zero script hashes'
           }
           Write-Host "Verified $($hashes.hashes.Count) SHA-256 CSP script hashes."
+
+          if (-not (Test-Path 'native/input-helper/bin/cs-input-helper.exe')) {
+            throw 'native/input-helper/bin/cs-input-helper.exe missing after build'
+          }
+          if (-not (Test-Path 'out/cs-input-helper.hash.json')) {
+            throw 'out/cs-input-helper.hash.json missing after build'
+          }
+          $helperMeta = Get-Content 'out/cs-input-helper.hash.json' -Raw | ConvertFrom-Json
+          $actualSha = (Get-FileHash -Algorithm SHA256 -Path 'native/input-helper/bin/cs-input-helper.exe').Hash.ToLowerInvariant()
+          if ($helperMeta.sha256.ToLowerInvariant() -ne $actualSha) {
+            throw "Helper SHA-256 mismatch: expected $($helperMeta.sha256), actual $actualSha"
+          }
+          Write-Host "Verified cs-input-helper.exe SHA-256 ($actualSha)."
+          node scripts/benchmark_input_helper.js
 
       - name: Run deterministic unit test suite
         run: npm run test:unit
