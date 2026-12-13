@@ -298,12 +298,13 @@ async function runE2E() {
     const ipcChecks = await cdp.eval(`(async () => {
       const cy = window.cybershield;
       if (!cy) return { error: 'window.cybershield missing' };
-      const [stats, health, integrity, vaultCap, geoLocal] = await Promise.all([
+      const [stats, health, integrity, vaultCap, geoLocal, winSec] = await Promise.all([
         cy.getStats(),
         cy.getSystemHealthMap(),
         cy.verifyAuditIntegrity(),
         cy.getVaultCapability(),
         cy.lookupIpGeo({ ip: '192.168.1.1' }),
+        cy.getWindowSecurityStatus(),
       ]);
       return {
         telemetryStatus: stats?.telemetryStatus,
@@ -311,6 +312,7 @@ async function runE2E() {
         auditValid: integrity?.valid,
         vaultAvailable: vaultCap?.available,
         geoPrivate: geoLocal?.isPrivate,
+        contentProtectionEnabled: winSec?.contentProtectionEnabled,
       };
     })()`);
 
@@ -319,6 +321,7 @@ async function runE2E() {
     assert.strictEqual(ipcChecks.auditValid, true, 'SQLite audit hash chain should verify cleanly');
     assert.strictEqual(ipcChecks.vaultAvailable, false, 'Vault capability should honestly report disabled in Electron v24 without Argon2');
     assert.strictEqual(ipcChecks.geoPrivate, true, 'Offline GeoIP should classify 192.168.1.1 as private');
+    assert.strictEqual(ipcChecks.contentProtectionEnabled, true, 'Window contentProtectionEnabled must be true');
 
     // Assert zero uncaught renderer exceptions and zero [L3] console errors
     assert.strictEqual(cdp.exceptions.length, 0, `Renderer exceptions: ${cdp.exceptions.join('; ')}`);
@@ -334,7 +337,10 @@ async function runE2E() {
     console.log('✓ Verified zero renderer console errors ([L3]), zero warnings ([L2]), zero uncaught exceptions');
     console.log('ELECTRON PROMPT-7 E2E SUITE PASSED!');
   } finally {
-    if (cdp) cdp.close();
+    if (cdp) {
+      cdp.close();
+      try { cdp.ws.terminate(); } catch (_) {}
+    }
     if (child && child.pid) {
       killProcessTree(child.pid);
     }
@@ -343,7 +349,9 @@ async function runE2E() {
   }
 }
 
-runE2E().catch((err) => {
-  console.error('ELECTRON PROMPT-7 E2E FAILED:', err);
-  process.exit(1);
-});
+runE2E()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error('ELECTRON PROMPT-7 E2E FAILED:', err);
+    process.exit(1);
+  });

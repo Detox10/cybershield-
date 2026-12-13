@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { applyWindowContentProtection } = require('./windowSecurity');
 
 function escapeHtml(val) {
   return String(val ?? '')
@@ -131,6 +132,7 @@ async function defaultElectronHtmlToPdf(htmlContent, outPdfPath) {
       nodeIntegration: false,
     },
   });
+  applyWindowContentProtection(win, 'weekly-report-pdf');
   try {
     await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(htmlContent));
     const pdfBuf = await win.webContents.printToPDF({

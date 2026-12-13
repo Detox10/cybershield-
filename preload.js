@@ -128,6 +128,7 @@ contextBridge.exposeInMainWorld('cybershield', {
   generateWeeklyReport: () => ipcRenderer.invoke('report:generateWeekly'),
   revealWeeklyReport: (payload) => ipcRenderer.invoke('report:revealPdf', payload),
   getVaultCapability: () => ipcRenderer.invoke('vault:getCapability'),
+  getWindowSecurityStatus: () => ipcRenderer.invoke('system:getWindowSecurityStatus'),
   isWindowVisible: () => ipcRenderer.invoke('system:isWindowVisible'),
   onWindowVisibilityChanged: (cb) => {
     if (typeof cb !== 'function') return () => {};

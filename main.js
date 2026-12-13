@@ -51,6 +51,7 @@ const {
   runWingetUpgrade,
 } = require('./backend/systemAdminTools');
 const { generateWeeklyReport } = require('./backend/reportGenerator');
+const { applyWindowContentProtection, getWindowSecurityStatus } = require('./backend/windowSecurity');
 const {
   filePathSchema,
   dirScanSchema,
@@ -124,6 +125,7 @@ function createWindow() {
     },
     autoHideMenuBar: true,
   });
+  applyWindowContentProtection(mainWindow, 'mainWindow');
 
   const updateVisibility = (hidden) => {
     isWindowHidden = Boolean(hidden);
@@ -281,6 +283,11 @@ function setupIpc() {
   ipcMain.handle('system:getUpdateStatus', async (event) => {
     validateSender(event);
     return await updateManager.getStatus();
+  });
+
+  ipcMain.handle('system:getWindowSecurityStatus', async (event) => {
+    validateSender(event);
+    return getWindowSecurityStatus();
   });
 
   ipcMain.handle('system:getProcesses', async (event) => {
@@ -1166,7 +1173,11 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
       </tbody></table>
     </body></html>`;
 
-    const pdfWin = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: false, contextIsolation: true } });
+    const pdfWin = new BrowserWindow({
+      show: false,
+      webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true },
+    });
+    applyWindowContentProtection(pdfWin, 'support-pdf-export');
     try {
       await pdfWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
       const pdfBuf = await pdfWin.webContents.printToPDF({ printBackground: true });
