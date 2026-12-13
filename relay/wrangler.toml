@@ -1,0 +1,20 @@
+name = "cybershield-relay"
+main = "worker.ts"
+compatibility_date = "2025-01-15"
+
+[[durable_objects.bindings]]
+name = "SUPPORT_ROOM"
+class_name = "SupportRoom"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["SupportRoom"]
+
+# Configure TURN credentials as Wrangler secrets (never commit secrets in wrangler.toml):
+#   Option A (coturn REST static-auth-secret):
+#     wrangler secret put COTURN_SHARED_SECRET
+#     wrangler secret put COTURN_URLS   # comma-separated, e.g. turns:turn.example.com:5349?transport=tcp,turn:turn.example.com:3478?transport=udp
+#
+#   Option B (Cloudflare Calls TURN):
+#     wrangler secret put CF_TURN_KEY_ID
+#     wrangler secret put CF_TURN_API_TOKEN
