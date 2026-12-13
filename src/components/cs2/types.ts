@@ -457,3 +457,30 @@ export interface ComputePoolStatePayload {
     failed: number;
   };
 }
+
+export type VideoQualityPreset = "sharp" | "balanced" | "smooth";
+
+export type StreamHealthGrade = "excellent" | "fair" | "poor";
+
+export interface LiveStreamMetrics {
+  fps: number | null;
+  bitrateKbps: number | null;
+  rttMs: number | null;
+  packetLossPct: number | null;
+  frameWidth: number | null;
+  frameHeight: number | null;
+  resolution: string | null;
+  qualityLimitationReason: "none" | "bandwidth" | "cpu" | "other";
+  grade: StreamHealthGrade;
+  gradeLabel: string;
+}
+
+export interface StreamAdaptationState {
+  preset: VideoQualityPreset;
+  currentBitrateKbps: number;
+  currentMaxFps: number;
+  badStreak: number;
+  goodStreak: number;
+  lastChangeAtMs: number;
+  adapted: boolean;
+}

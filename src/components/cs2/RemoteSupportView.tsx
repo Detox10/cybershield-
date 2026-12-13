@@ -35,6 +35,8 @@ import {
 import {
   CaptureSourceItem,
   FleetListenerStatus,
+  LiveStreamMetrics,
+  StreamAdaptationState,
   SupportAuditEntry,
   SupportChannelBindingState,
   SupportControlPauseState,
@@ -43,6 +45,7 @@ import {
   SupportV2InviteInfo,
   SupportV2JoinInfo,
   SupportV3InputOp,
+  VideoQualityPreset,
 } from "./types";
 import { QrCodeSvg } from "./QrCodeSvg";
 import {
@@ -75,6 +78,18 @@ import {
   createHeldInputTracker,
   matchCaptureSourceDisplay,
 } from "@/lib/supportInputProtocol";
+import {
+  VIDEO_QUALITY_PRESETS,
+  VIDEO_PRESET_ORDER,
+  isValidVideoQualityPreset,
+  extractLiveStreamMetrics,
+  createAdaptiveStreamState,
+  applyPresetToAdaptiveState,
+  evaluateStreamAdaptation,
+  applyVideoSenderQuality,
+  classifyStreamHealthGrade,
+  StreamStatsSnapshot,
+} from "@/lib/supportStreamController";
 
 type SupportTabMode = "recipient" | "helper";
 
@@ -354,6 +369,10 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     label: string | null;
     disconnected: boolean;
   } | null>(null);
+  const [streamAdaptState, setStreamAdaptState] = useState<StreamAdaptationState>(() =>
+    createAdaptiveStreamState("sharp")
+  );
+  const [liveStreamMetrics, setLiveStreamMetrics] = useState<LiveStreamMetrics | null>(null);
 
   // WebRTC / Channel Refs
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -362,6 +381,11 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   const targetPcRef = useRef<RTCPeerConnection | null>(null);
   const rawScreenStreamRef = useRef<MediaStream | null>(null);
   const outgoingStreamRef = useRef<MediaStream | null>(null);
+  const videoSenderRef = useRef<RTCRtpSender | null>(null);
+  const videoTrackRef = useRef<MediaStreamTrack | null>(null);
+  const streamStatsSnapshotRef = useRef<StreamStatsSnapshot | null>(null);
+  const streamAdaptStateRef = useRef<StreamAdaptationState>(streamAdaptState);
+  streamAdaptStateRef.current = streamAdaptState;
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const maskAnimRef = useRef<number | null>(null);
   const maskSourceVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -399,7 +423,6 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   const helperPeerSdpRef = useRef<string | null>(null);
   const legacySignalCursorRef = useRef<number>(0);
   const lastSyncedIcePathRef = useRef<string | null>(null);
-  const prevVideoBytesRef = useRef<{ bytes: number; ts: number }>({ bytes: 0, ts: 0 });
 
   // Transfer tracking refs
   const outgoingFileRef = useRef<{ transferId: string; xferIndex: number; bytes: Uint8Array; name: string; cancelled: boolean } | null>(null);
@@ -523,6 +546,11 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     setRateCapNotice(null);
     setCtrlAltDelNotice(null);
     setHelperSharedDisplay(null);
+    streamStatsSnapshotRef.current = null;
+    setLiveStreamMetrics(null);
+    const resetAdapt = createAdaptiveStreamState("sharp");
+    streamAdaptStateRef.current = resetAdapt;
+    setStreamAdaptState(resetAdapt);
     lastSyncedIcePathRef.current = null;
   }, [resetDataChannelRefs]);
 
@@ -549,6 +577,13 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     });
     rawScreenStreamRef.current = null;
     outgoingStreamRef.current = null;
+    videoSenderRef.current = null;
+    videoTrackRef.current = null;
+    streamStatsSnapshotRef.current = null;
+    setLiveStreamMetrics(null);
+    const resetAdapt = createAdaptiveStreamState("sharp");
+    streamAdaptStateRef.current = resetAdapt;
+    setStreamAdaptState(resetAdapt);
     if (targetPcRef.current) {
       try {
         targetPcRef.current.close();
@@ -949,6 +984,47 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
             setInputBlockNotice(translateSupportError(injRes.reason || injRes.error, "Input blocked by safety lock"));
           }
         }
+      } else if ((msg.type === "quality-preset" || msg.kind === "quality-preset") && role === "recipient") {
+        if (!isValidVideoQualityPreset(msg.preset)) return;
+        const { state: nextAdapt } = applyPresetToAdaptiveState(streamAdaptStateRef.current, msg.preset);
+        streamAdaptStateRef.current = nextAdapt;
+        setStreamAdaptState(nextAdapt);
+        const presetSpec = VIDEO_QUALITY_PRESETS[nextAdapt.preset];
+        await applyVideoSenderQuality({
+          sender: videoSenderRef.current,
+          track: videoTrackRef.current,
+          preset: presetSpec,
+          bitrateKbps: nextAdapt.currentBitrateKbps,
+          maxFps: nextAdapt.currentMaxFps,
+        });
+        sendCtlJson({
+          kind: "quality-state",
+          type: "quality-state",
+          preset: nextAdapt.preset,
+          activeBitrateKbps: nextAdapt.currentBitrateKbps,
+          activeMaxFps: nextAdapt.currentMaxFps,
+          adapted: nextAdapt.adapted,
+        });
+      } else if ((msg.type === "quality-state" || msg.kind === "quality-state") && role === "helper") {
+        if (!isValidVideoQualityPreset(msg.preset)) return;
+        const presetSpec = VIDEO_QUALITY_PRESETS[msg.preset];
+        const nextBitrate = Number.isFinite(Number(msg.activeBitrateKbps))
+          ? Number(msg.activeBitrateKbps)
+          : presetSpec.maxBitrateKbps;
+        const nextFps = Number.isFinite(Number(msg.activeMaxFps))
+          ? Number(msg.activeMaxFps)
+          : presetSpec.targetFps;
+        const nextAdapt: StreamAdaptationState = {
+          preset: msg.preset,
+          currentBitrateKbps: nextBitrate,
+          currentMaxFps: nextFps,
+          badStreak: 0,
+          goodStreak: 0,
+          lastChangeAtMs: Date.now(),
+          adapted: Boolean(msg.adapted),
+        };
+        streamAdaptStateRef.current = nextAdapt;
+        setStreamAdaptState(nextAdapt);
       } else if (msg.kind === "file-offer") {
         const xIdx = Number.isInteger(Number(msg.xferIndex)) ? Number(msg.xferIndex) : 0;
         const pc = role === "recipient" ? targetPcRef.current : helperPcRef.current;
@@ -994,7 +1070,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         await finalizeIncomingAssembly();
       }
     },
-    [attachTransferChannelHandlers, finalizeIncomingAssembly, getOrCreateTransferChannel, pumpOutgoingChunks]
+    [attachTransferChannelHandlers, finalizeIncomingAssembly, getOrCreateTransferChannel, pumpOutgoingChunks, sendCtlJson]
   );
 
   const attachNegotiatedChannels = useCallback(
@@ -1031,6 +1107,17 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
               activeDisplayId: disp?.displayId || null,
               activeDisplayLabel: disp?.label || null,
               displayDisconnected: Boolean(disp?.disconnected),
+            })
+          );
+          const qSnap = streamAdaptStateRef.current;
+          ctl.send(
+            JSON.stringify({
+              kind: "quality-state",
+              type: "quality-state",
+              preset: qSnap.preset,
+              activeBitrateKbps: qSnap.currentBitrateKbps,
+              activeMaxFps: qSnap.currentMaxFps,
+              adapted: qSnap.adapted,
             })
           );
           const pauseSnap = controlPauseStateRef.current;
@@ -1112,33 +1199,51 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       try {
         const stats = await pc.getStats();
         const classified = classifyIceConnectionPath(stats);
+        const extracted = extractLiveStreamMetrics(stats, mode, streamStatsSnapshotRef.current);
+        streamStatsSnapshotRef.current = extracted.nextSnapshot;
 
-        let selectedPair: any = null;
-        let videoBytes = 0;
-        stats.forEach((report: any) => {
-          if (report.type === "candidate-pair" && report.state === "succeeded" && (report.nominated || report.selected)) {
-            selectedPair = report;
+        let activeAdapt = streamAdaptStateRef.current;
+        if (mode === "recipient") {
+          const adaptRes = evaluateStreamAdaptation(activeAdapt, extracted.metrics);
+          activeAdapt = adaptRes.state;
+          streamAdaptStateRef.current = activeAdapt;
+          setStreamAdaptState(activeAdapt);
+          if (adaptRes.changed) {
+            await applyVideoSenderQuality({
+              sender: videoSenderRef.current,
+              track: videoTrackRef.current,
+              preset: VIDEO_QUALITY_PRESETS[activeAdapt.preset],
+              bitrateKbps: activeAdapt.currentBitrateKbps,
+              maxFps: activeAdapt.currentMaxFps,
+            });
+            sendCtlJson({
+              kind: "quality-state",
+              type: "quality-state",
+              preset: activeAdapt.preset,
+              activeBitrateKbps: activeAdapt.currentBitrateKbps,
+              activeMaxFps: activeAdapt.currentMaxFps,
+              adapted: activeAdapt.adapted,
+            });
           }
-          if ((report.type === "outbound-rtp" || report.type === "inbound-rtp") && report.kind === "video") {
-            videoBytes += Number(report.bytesSent ?? report.bytesReceived ?? 0);
-          }
-        });
-
-        const now = Date.now();
-        let bitrateKbps: number | null = null;
-        if (prevVideoBytesRef.current.ts > 0 && videoBytes >= prevVideoBytesRef.current.bytes) {
-          const dtSec = Math.max(0.5, (now - prevVideoBytesRef.current.ts) / 1000);
-          bitrateKbps = Math.round(((videoBytes - prevVideoBytesRef.current.bytes) * 8) / dtSec / 1000);
         }
-        prevVideoBytesRef.current = { bytes: videoBytes, ts: now };
+
+        const graded = classifyStreamHealthGrade({
+          packetLossPct: extracted.metrics.packetLossPct,
+          rttMs: extracted.metrics.rttMs,
+          qualityLimitationReason: extracted.metrics.qualityLimitationReason,
+          adapted: activeAdapt.adapted,
+        });
+        const finalMetrics: LiveStreamMetrics = {
+          ...extracted.metrics,
+          grade: graded.grade,
+          gradeLabel: graded.gradeLabel,
+        };
+        setLiveStreamMetrics(finalMetrics);
 
         setIceDiag({
           ...classified,
-          rttMs:
-            selectedPair && typeof selectedPair.currentRoundTripTime === "number"
-              ? Math.round(selectedPair.currentRoundTripTime * 1000)
-              : null,
-          bitrateKbps,
+          rttMs: finalMetrics.rttMs,
+          bitrateKbps: finalMetrics.bitrateKbps,
         });
 
         if (classified.path !== "connecting" && lastSyncedIcePathRef.current !== classified.path) {
@@ -1154,7 +1259,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     pollStats();
     const timer = setInterval(pollStats, 2500);
     return () => clearInterval(timer);
-  }, [mode, helperSession?.state, helperSession?.sessionId, recipientSession?.state, recipientSession?.sessionId, helperVideoConnected]);
+  }, [mode, helperSession?.state, helperSession?.sessionId, recipientSession?.state, recipientSession?.sessionId, helperVideoConnected, sendCtlJson]);
 
   // --- Stage 1/2 v2 Push Event Handler (`support:v2-event`) ---
   useEffect(() => {
@@ -1563,6 +1668,63 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     }
   };
 
+  const attachAndConfigureVideoTrack = async (pc: RTCPeerConnection, processedStream: MediaStream) => {
+    const adapt = streamAdaptStateRef.current;
+    const presetSpec = VIDEO_QUALITY_PRESETS[adapt.preset];
+    for (const track of processedStream.getVideoTracks()) {
+      try {
+        (track as any).contentHint = presetSpec.contentHint;
+      } catch (_) {}
+      const sender = pc.addTrack(track, processedStream);
+      videoSenderRef.current = sender;
+      videoTrackRef.current = track;
+      await applyVideoSenderQuality({
+        sender,
+        track,
+        preset: presetSpec,
+        bitrateKbps: adapt.currentBitrateKbps,
+        maxFps: adapt.currentMaxFps,
+      });
+    }
+  };
+
+  const handleChangeQualityPreset = async (nextPreset: VideoQualityPreset) => {
+    if (!isValidVideoQualityPreset(nextPreset)) return;
+    if (recipientSession?.state === "ACTIVE_VIEW_ONLY") {
+      const { state: nextAdapt } = applyPresetToAdaptiveState(streamAdaptStateRef.current, nextPreset);
+      streamAdaptStateRef.current = nextAdapt;
+      setStreamAdaptState(nextAdapt);
+      const presetSpec = VIDEO_QUALITY_PRESETS[nextAdapt.preset];
+      await applyVideoSenderQuality({
+        sender: videoSenderRef.current,
+        track: videoTrackRef.current,
+        preset: presetSpec,
+        bitrateKbps: nextAdapt.currentBitrateKbps,
+        maxFps: nextAdapt.currentMaxFps,
+      });
+      sendCtlJson({
+        kind: "quality-state",
+        type: "quality-state",
+        preset: nextAdapt.preset,
+        activeBitrateKbps: nextAdapt.currentBitrateKbps,
+        activeMaxFps: nextAdapt.currentMaxFps,
+        adapted: nextAdapt.adapted,
+      });
+      return;
+    }
+
+    if (helperSession?.state === "ACTIVE_VIEW_ONLY") {
+      const { state: nextAdapt } = applyPresetToAdaptiveState(streamAdaptStateRef.current, nextPreset);
+      streamAdaptStateRef.current = nextAdapt;
+      setStreamAdaptState(nextAdapt);
+      sendCtlJson({
+        kind: "quality-preset",
+        type: "quality-preset",
+        preset: nextPreset,
+      });
+    }
+  };
+
   const buildPrivacyCanvasPipeline = (rawStream: MediaStream): MediaStream => {
     const srcVideo = document.createElement("video");
     srcVideo.muted = true;
@@ -1686,7 +1848,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
 
         const pc = targetPcRef.current;
         if (pc) {
-          processedStream.getVideoTracks().forEach((track) => pc.addTrack(track, processedStream));
+          await attachAndConfigureVideoTrack(pc, processedStream);
           rawStream.getVideoTracks().forEach((track) => {
             track.onended = () => handleStopRecipientSharing("Screen share track stopped by user");
           });
@@ -1757,7 +1919,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       const pc = new RTCPeerConnection(buildRtcConfiguration({ iceServers, privacyRelayOnly: false }));
       targetPcRef.current = pc;
       pc.ondatachannel = (ev) => attachLegacyDataChannel(ev.channel, "recipient");
-      processedStream.getVideoTracks().forEach((track) => pc.addTrack(track, processedStream));
+      await attachAndConfigureVideoTrack(pc, processedStream);
       rawStream.getVideoTracks().forEach((track) => {
         track.onended = () => handleStopRecipientSharing("Screen share track stopped by user");
       });
@@ -2479,6 +2641,65 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     );
   };
 
+  const renderStreamQualityToolbar = () => {
+    const m = liveStreamMetrics;
+    const grade = m?.grade || "excellent";
+    const gradeClass =
+      grade === "poor"
+        ? "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30"
+        : grade === "fair"
+          ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+          : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30";
+    const fpsText = m && m.fps !== null ? `${m.fps} fps` : "—";
+    const rttText = m && m.rttMs !== null ? `${m.rttMs} ms` : "—";
+    const resText = m?.resolution || "—";
+
+    return (
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border text-[11px]"
+        style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}
+        data-testid="support-quality-toolbar"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="font-semibold mr-1" style={{ color: "var(--cs-text-secondary)" }}>
+            Video Quality:
+          </span>
+          {VIDEO_PRESET_ORDER.map((presetId) => {
+            const spec = VIDEO_QUALITY_PRESETS[presetId];
+            const active = streamAdaptState.preset === presetId;
+            return (
+              <button
+                key={presetId}
+                type="button"
+                onClick={() => handleChangeQualityPreset(presetId)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                  active ? "bg-[#2F5BFF] text-white border-[#2F5BFF]" : "hover:bg-slate-500/10"
+                }`}
+                style={!active ? { borderColor: "var(--cs-border)", color: "var(--cs-text-secondary)" } : undefined}
+              >
+                {spec.label}
+              </button>
+            );
+          })}
+          {streamAdaptState.adapted && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+              Auto-adjusted for connection
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border ${gradeClass}`}>
+            {m?.gradeLabel || "Measuring…"}
+          </span>
+          <span className="font-mono text-[10px]" style={{ color: "var(--cs-text-secondary)" }}>
+            {fpsText} · {rttText} · {resText}
+          </span>
+        </div>
+      </div>
+    );
+  };
+
   const renderCoWorkPanel = (role: SupportTabMode) => (
     <div
       className="rounded-2xl border p-3.5 flex flex-col justify-between gap-2.5"
@@ -2839,6 +3060,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                 <div className="rounded-2xl overflow-hidden border bg-slate-950 aspect-video" style={{ borderColor: "var(--cs-border)" }}>
                   <video ref={recipientPreviewRef} autoPlay playsInline muted className="w-full h-full object-contain" />
                 </div>
+                {renderStreamQualityToolbar()}
               </div>
               <div className="lg:col-span-5">{renderCoWorkPanel("recipient")}</div>
             </div>
@@ -3477,6 +3699,8 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                   </button>
                 </div>
               </div>
+
+              {renderStreamQualityToolbar()}
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
                 <div className="lg:col-span-8 space-y-2">
