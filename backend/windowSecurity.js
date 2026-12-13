@@ -50,8 +50,55 @@ function clearWindowSecurityRecordsForTests() {
   protectionRecords.clear();
 }
 
+const POINTER_KINDS = new Set(['move', 'click', 'dblclick', 'rightclick', 'mousedown', 'mouseup', 'wheel']);
+const KEYBOARD_KINDS = new Set(['key', 'keydown', 'keyup', 'text']);
+
+/**
+ * Self-approval defense: checks whether a remote input event would strike any visible
+ * CyberShield window bounds (pointers) or type into a focused CyberShield window (keyboard).
+ */
+function isInputTargetingCyberShield({ kind, screenX, screenY, windowStates = [], marginPx = 4 } = {}) {
+  const cleanKind = String(kind || '').trim().toLowerCase();
+  const visibleWindows = Array.isArray(windowStates) ? windowStates : [];
+  const margin = Math.max(0, Number(marginPx) || 0);
+
+  if (KEYBOARD_KINDS.has(cleanKind)) {
+    const anyFocused = visibleWindows.some((w) => w && w.focused === true);
+    if (anyFocused) {
+      return { blocked: true, reason: 'TARGET_IS_CYBERSHIELD_WINDOW' };
+    }
+    return { blocked: false };
+  }
+
+  if (POINTER_KINDS.has(cleanKind)) {
+    const hasCoords = Number.isFinite(Number(screenX)) && Number.isFinite(Number(screenY));
+    if (hasCoords) {
+      const px = Number(screenX);
+      const py = Number(screenY);
+      for (const w of visibleWindows) {
+        if (!w || !w.bounds) continue;
+        const { x = 0, y = 0, width = 0, height = 0 } = w.bounds;
+        if (width <= 0 || height <= 0) continue;
+        if (
+          px >= x - margin &&
+          px <= x + width + margin &&
+          py >= y - margin &&
+          py <= y + height + margin
+        ) {
+          return { blocked: true, reason: 'TARGET_IS_CYBERSHIELD_WINDOW' };
+        }
+      }
+    } else if (cleanKind === 'wheel' && visibleWindows.some((w) => w && w.focused === true)) {
+      return { blocked: true, reason: 'TARGET_IS_CYBERSHIELD_WINDOW' };
+    }
+  }
+
+  return { blocked: false };
+}
+
 module.exports = {
   applyWindowContentProtection,
   getWindowSecurityStatus,
   clearWindowSecurityRecordsForTests,
+  isInputTargetingCyberShield,
 };

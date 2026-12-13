@@ -48,6 +48,107 @@ function sanitizeLabel(input, fallback, maxLen = 64) {
   return cleaned || fallback;
 }
 
+function createInputDispatchQueue() {
+  const pending = [];
+  let running = false;
+  let currentItem = null;
+  let currentAbortFn = null;
+
+  async function pump() {
+    if (running) return;
+    running = true;
+    try {
+      while (pending.length > 0) {
+        const item = pending.shift();
+        currentItem = item;
+        currentAbortFn = null;
+        try {
+          if (item.aborted) {
+            item.resolve({ ok: false, dropped: true, reason: item.abortReason || 'EPOCH_REVOKED' });
+            continue;
+          }
+          if (typeof item.preCheck === 'function') {
+            const gate = item.preCheck();
+            if (!gate || gate.allowed === false) {
+              item.resolve({
+                ok: false,
+                dropped: true,
+                reason: gate?.code || gate?.reason || 'INPUT_BLOCKED',
+                error: gate?.reason || 'Input blocked',
+              });
+              continue;
+            }
+          }
+          const result = await item.executeFn((abortCb) => {
+            if (currentItem === item) currentAbortFn = typeof abortCb === 'function' ? abortCb : null;
+          });
+          if (item.aborted) {
+            item.resolve({ ok: false, dropped: true, reason: item.abortReason || 'EPOCH_REVOKED' });
+          } else {
+            item.resolve(result);
+          }
+        } catch (err) {
+          if (item.aborted) {
+            item.resolve({ ok: false, dropped: true, reason: item.abortReason || 'EPOCH_REVOKED' });
+          } else {
+            item.resolve({ ok: false, error: String(err && err.message ? err.message : err) });
+          }
+        } finally {
+          currentAbortFn = null;
+          currentItem = null;
+        }
+      }
+    } finally {
+      running = false;
+    }
+  }
+
+  return {
+    enqueue({ sessionId, controlEpoch, preCheck, executeFn }) {
+      return new Promise((resolve) => {
+        pending.push({
+          sessionId: String(sessionId || ''),
+          controlEpoch: Number(controlEpoch),
+          preCheck,
+          executeFn,
+          resolve,
+          aborted: false,
+          abortReason: null,
+        });
+        pump();
+      });
+    },
+    flushSession(sessionId, reason = 'EPOCH_REVOKED') {
+      const cleanId = sessionId ? String(sessionId) : null;
+      let droppedQueuedCount = 0;
+      for (let i = pending.length - 1; i >= 0; i -= 1) {
+        if (!cleanId || pending[i].sessionId === cleanId) {
+          const [removed] = pending.splice(i, 1);
+          removed.aborted = true;
+          removed.abortReason = reason;
+          removed.resolve({ ok: false, dropped: true, reason });
+          droppedQueuedCount += 1;
+        }
+      }
+      let abortedInFlight = false;
+      if (currentItem && (!cleanId || currentItem.sessionId === cleanId)) {
+        currentItem.aborted = true;
+        currentItem.abortReason = reason;
+        abortedInFlight = true;
+        if (typeof currentAbortFn === 'function') {
+          try { currentAbortFn(); } catch (_) { }
+        }
+      }
+      return { droppedQueuedCount, abortedInFlight };
+    },
+    getPendingCount(sessionId = null) {
+      if (!sessionId) return pending.length;
+      const cleanId = String(sessionId);
+      return pending.filter((p) => p.sessionId === cleanId).length;
+    },
+  };
+}
+
 class RemoteSupportManager {
   constructor(options = {}) {
     this.persistence = options.persistence !== undefined ? options.persistence : persistenceStore;
@@ -55,6 +156,9 @@ class RemoteSupportManager {
     this.sessionsByCode = new Map();
     this.auditLog = [];
     this.failedAttemptsByIp = new Map();
+    this.inputLocks = new Map();
+    this.lastSecurityDropAudit = new Map();
+    this.inputDispatchQueue = createInputDispatchQueue();
   }
 
   _checkIpLockout(clientIp) {
@@ -94,7 +198,12 @@ class RemoteSupportManager {
 
   _persistSession(session) {
     if (this.persistence && typeof this.persistence.isReady === 'function' && this.persistence.isReady()) {
-      this.persistence.upsertRemoteSupportSession(session).catch((err) => {
+      const snapshot = {
+        ...session,
+        requestedScopes: session.requestedScopes ? { ...session.requestedScopes } : null,
+        grantedScopes: session.grantedScopes ? { ...session.grantedScopes } : null,
+      };
+      this.persistence.upsertRemoteSupportSession(snapshot).catch((err) => {
         console.warn('[RemoteSupportManager] Session persist error:', err.message);
       });
     }
@@ -119,9 +228,64 @@ class RemoteSupportManager {
   }
 
   clearInMemoryState() {
+    this.inputDispatchQueue.flushSession(null, 'STATE_CLEARED');
     this.sessions.clear();
     this.sessionsByCode.clear();
     this.auditLog = [];
+    this.inputLocks.clear();
+    this.lastSecurityDropAudit.clear();
+  }
+
+  setInputLock({ lockId, locked, reason = 'consent-dialog' } = {}) {
+    const cleanId = typeof lockId === 'string' ? lockId.trim().slice(0, 128) : '';
+    if (!cleanId) {
+      return { ok: false, error: 'lockId is required' };
+    }
+    if (locked) {
+      this.inputLocks.set(cleanId, {
+        reason: sanitizeLabel(reason, 'consent-dialog', 80),
+        acquiredAt: new Date().toISOString(),
+      });
+    } else {
+      this.inputLocks.delete(cleanId);
+    }
+    return {
+      ok: true,
+      ...this.isInputLocked(),
+    };
+  }
+
+  clearInputLocks() {
+    this.inputLocks.clear();
+    return this.isInputLocked();
+  }
+
+  isInputLocked() {
+    return {
+      locked: this.inputLocks.size > 0,
+      count: this.inputLocks.size,
+      reasons: Array.from(this.inputLocks.values()).map((v) => v.reason),
+    };
+  }
+
+  recordSecurityDrop(event, session, { code = 'INPUT_BLOCKED', reason = '', intervalMs = 2000 } = {}) {
+    const sid = session?.sessionId || 'global';
+    const key = `${sid}:${code}`;
+    const now = Date.now();
+    const last = this.lastSecurityDropAudit.get(key) || 0;
+    if (now - last < intervalMs) {
+      return null;
+    }
+    this.lastSecurityDropAudit.set(key, now);
+    const stubSession = session || {
+      sessionId: 'global',
+      operatorName: 'Helper',
+      targetName: null,
+      state: 'ACTIVE_VIEW_ONLY',
+      viewOnly: true,
+      remoteControlAllowed: false,
+    };
+    return this.recordAudit(event, stubSession, { reason: reason || code });
   }
 
   recordAudit(event, session, extra = {}) {
@@ -183,6 +347,7 @@ class RemoteSupportManager {
       state: 'AWAITING_APPROVAL',
       viewOnly: true,
       remoteControlAllowed: false,
+      controlEpoch: 0,
       requestedScopes: scopes,
       grantedScopes: { viewOnly: true, remoteControl: false, fileTransfer: false, diagnostics: false },
       privacyMasking: false,
@@ -215,6 +380,7 @@ class RemoteSupportManager {
       state: session.state,
       viewOnly: true,
       remoteControlAllowed: false,
+      controlEpoch: 0,
       requestedScopes: scopes,
       hostToken,
       createdAt,
@@ -322,6 +488,7 @@ class RemoteSupportManager {
     };
     session.remoteControlAllowed = allowControl;
     session.viewOnly = !allowControl;
+    session.controlEpoch = allowControl ? 1 : 0;
 
     const targetToken = crypto.randomBytes(32).toString('hex');
     session.targetToken = targetToken;
@@ -341,6 +508,7 @@ class RemoteSupportManager {
       state: session.state,
       viewOnly: session.viewOnly,
       remoteControlAllowed: session.remoteControlAllowed,
+      controlEpoch: Number(session.controlEpoch || 0),
       grantedScopes: session.grantedScopes,
       targetToken,
       approvedAt: session.approvedAt
@@ -382,6 +550,7 @@ class RemoteSupportManager {
         state: 'ENDED',
         viewOnly: true,
         remoteControlAllowed: false,
+        controlEpoch: Number(session.controlEpoch || 0),
         endedAt: session.endedAt,
         endReason: session.endReason
       };
@@ -397,6 +566,7 @@ class RemoteSupportManager {
       state: session.state,
       viewOnly: session.viewOnly,
       remoteControlAllowed: session.remoteControlAllowed,
+      controlEpoch: Number(session.controlEpoch || 0),
       approvedAt: session.approvedAt,
       endedAt: session.endedAt,
       endReason: session.endReason
@@ -414,41 +584,84 @@ class RemoteSupportManager {
       return { ok: false, status: 401, error: 'Only the recipient can grant or revoke remote input control' };
     }
     const nextAllow = Boolean(remoteControlAllowed);
-    session.remoteControlAllowed = nextAllow;
-    session.viewOnly = !nextAllow;
-    if (session.grantedScopes) {
-      session.grantedScopes.remoteControl = nextAllow;
+    const prevAllow = Boolean(session.remoteControlAllowed);
+    let droppedQueuedCount = 0;
+
+    if (nextAllow) {
+      if (!prevAllow) {
+        session.controlEpoch = Number(session.controlEpoch || 0) + 1;
+      }
+      session.remoteControlAllowed = true;
+      session.viewOnly = false;
+      if (session.grantedScopes) session.grantedScopes.remoteControl = true;
+      this._persistSession(session);
+      this.recordAudit('CONTROL_GRANTED', session, {
+        reason: `Recipient enabled mouse/keyboard control (epoch=${session.controlEpoch})`,
+      });
+    } else {
+      session.controlEpoch = Number(session.controlEpoch || 0) + 1;
+      session.remoteControlAllowed = false;
+      session.viewOnly = true;
+      if (session.grantedScopes) session.grantedScopes.remoteControl = false;
+      const flushed = this.inputDispatchQueue.flushSession(session.sessionId, 'EPOCH_REVOKED');
+      droppedQueuedCount = flushed.droppedQueuedCount;
+      this._persistSession(session);
+      this.recordAudit('CONTROL_REVOKED', session, {
+        reason: `Recipient revoked remote control (epoch=${session.controlEpoch}, flushedQueued=${droppedQueuedCount})`,
+      });
     }
-    this._persistSession(session);
-    this.recordAudit('CONTROL_CONSENT_CHANGED', session, {
-      reason: nextAllow ? 'Recipient enabled mouse/keyboard control' : 'Recipient revoked remote control (view-only)',
-    });
+
     return {
       ok: true,
       status: 200,
       sessionId: session.sessionId,
       remoteControlAllowed: session.remoteControlAllowed,
       viewOnly: session.viewOnly,
+      controlEpoch: session.controlEpoch,
+      droppedQueuedCount,
     };
   }
 
-  canInjectInput({ sessionId, targetToken } = {}) {
+  canInjectInput({ sessionId, targetToken, controlEpoch } = {}) {
     const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
     const session = cleanId ? this.sessions.get(cleanId) : null;
     if (!session || session.state !== 'ACTIVE_VIEW_ONLY') {
-      return { allowed: false, reason: 'No active remote support session' };
+      return { allowed: false, code: 'NO_ACTIVE_SESSION', reason: 'No active remote support session' };
     }
     if (Date.now() > session.expiresAtMs) {
       this.expireSession(session, 'Session expired');
-      return { allowed: false, reason: 'Support session expired' };
+      return { allowed: false, code: 'SESSION_EXPIRED', reason: 'Support session expired' };
     }
     if (!session.remoteControlAllowed) {
-      return { allowed: false, reason: 'Remote input control is OFF (View-Only mode active)' };
+      return {
+        allowed: false,
+        code: 'CONTROL_DISABLED',
+        reason: 'Remote input control is OFF (View-Only mode active)',
+        session,
+      };
     }
     if (targetToken && !timingSafeHexEqual(session.targetToken, targetToken)) {
-      return { allowed: false, reason: 'Unauthorized session control token' };
+      return { allowed: false, code: 'INVALID_TOKEN', reason: 'Unauthorized session control token', session };
     }
-    return { allowed: true };
+    const activeEpoch = Number(session.controlEpoch || 0);
+    if (!Number.isInteger(Number(controlEpoch)) || Number(controlEpoch) !== activeEpoch) {
+      return {
+        allowed: false,
+        code: 'STALE_CONTROL_EPOCH',
+        reason: `Stale or mismatched controlEpoch (${controlEpoch} !== ${activeEpoch})`,
+        session,
+      };
+    }
+    if (this.inputLocks.size > 0) {
+      const reasons = Array.from(this.inputLocks.values()).map((v) => v.reason).join(', ');
+      return {
+        allowed: false,
+        code: 'INPUT_LOCKED_FOR_CONSENT_DIALOG',
+        reason: `Input locked while protected consent dialog is open (${reasons})`,
+        session,
+      };
+    }
+    return { allowed: true, session, controlEpoch: activeEpoch };
   }
 
   /**
@@ -582,12 +795,18 @@ class RemoteSupportManager {
     }
 
     const cleanReason = sanitizeLabel(reason, 'Ended by participant', 120);
+    session.controlEpoch = Number(session.controlEpoch || 0) + 1;
+    session.remoteControlAllowed = false;
+    session.viewOnly = true;
+    const flushed = this.inputDispatchQueue.flushSession(session.sessionId, 'EPOCH_REVOKED');
     if (session.state !== 'ENDED') {
       session.state = 'ENDED';
       session.endedAt = new Date().toISOString();
       session.endReason = cleanReason;
       this._persistSession(session);
-      this.recordAudit('SESSION_ENDED', session, { reason: cleanReason });
+      this.recordAudit('SESSION_ENDED', session, {
+        reason: `${cleanReason} (epoch=${session.controlEpoch}, flushedQueued=${flushed.droppedQueuedCount})`,
+      });
     }
 
     // Clear cryptographic tokens & buffered WebRTC signaling data
@@ -601,6 +820,8 @@ class RemoteSupportManager {
       status: 200,
       sessionId: session.sessionId,
       state: 'ENDED',
+      controlEpoch: session.controlEpoch,
+      droppedQueuedCount: flushed.droppedQueuedCount,
       endedAt: session.endedAt,
       endReason: session.endReason
     };
@@ -610,6 +831,10 @@ class RemoteSupportManager {
     if (!session || session.state === 'ENDED') return;
     if (session.code) this.sessionsByCode.delete(session.code);
     if (session.numericId) this.sessionsByCode.delete(session.numericId);
+    session.controlEpoch = Number(session.controlEpoch || 0) + 1;
+    session.remoteControlAllowed = false;
+    session.viewOnly = true;
+    this.inputDispatchQueue.flushSession(session.sessionId, 'SESSION_EXPIRED');
     session.state = 'ENDED';
     session.endedAt = new Date().toISOString();
     session.endReason = reason;
@@ -728,6 +953,7 @@ const remoteSupportManager = new RemoteSupportManager();
 module.exports = {
   RemoteSupportManager,
   remoteSupportManager,
+  createInputDispatchQueue,
   ALLOWED_SIGNAL_TYPES,
   MAX_SIGNAL_PAYLOAD_BYTES,
   MAX_SIGNALS_PER_SESSION

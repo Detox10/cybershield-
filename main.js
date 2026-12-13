@@ -51,7 +51,7 @@ const {
   runWingetUpgrade,
 } = require('./backend/systemAdminTools');
 const { generateWeeklyReport } = require('./backend/reportGenerator');
-const { applyWindowContentProtection, getWindowSecurityStatus } = require('./backend/windowSecurity');
+const { applyWindowContentProtection, getWindowSecurityStatus, isInputTargetingCyberShield } = require('./backend/windowSecurity');
 const {
   filePathSchema,
   dirScanSchema,
@@ -71,6 +71,10 @@ const {
   startupToggleSchema,
   wingetUpgradeSchema,
   ipLookupSchema,
+  supportInputLockSchema,
+  supportInjectInputSchema,
+  supportControlConsentSchema,
+  supportStopSessionSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const crypto = require('crypto');
@@ -163,9 +167,13 @@ function createWindow() {
   });
 
   // Load the Next.js static export using the custom app protocol
+  mainWindow.webContents.on('did-finish-load', () => {
+    remoteSupportManager.clearInputLocks();
+  });
   mainWindow.loadURL('app://-/');
   
   mainWindow.on('closed', function () {
+    remoteSupportManager.clearInputLocks();
     mainWindow = null;
   });
 }
@@ -985,36 +993,86 @@ function setupIpc() {
 
   ipcMain.handle('support:setControlConsent', async (event, payload) => {
     validateSender(event);
+    const v = validateIpcPayload(supportControlConsentSchema, payload);
+    if (!v.ok) return v;
     return remoteSupportManager.setControlConsent({
-      ...(payload || {}),
+      ...v.data,
       allowLocalOwner: true,
     });
   });
 
+  ipcMain.handle('support:setInputLock', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportInputLockSchema, payload);
+    if (!v.ok) return v;
+    return remoteSupportManager.setInputLock(v.data);
+  });
+
   ipcMain.handle('support:injectInput', async (event, payload) => {
     validateSender(event);
-    const gate = remoteSupportManager.canInjectInput({
-      sessionId: payload?.sessionId,
-      targetToken: payload?.targetToken,
-    });
-    if (!gate.allowed) {
-      return { ok: false, status: 403, error: gate.reason || 'Input consent disabled' };
+    const v = validateIpcPayload(supportInjectInputSchema, payload);
+    if (!v.ok) {
+      return { ok: false, dropped: true, reason: 'INVALID_PAYLOAD', error: v.error };
     }
+    const { sessionId, targetToken, controlEpoch, kind, nx, ny, vk, deltaY } = v.data;
+
+    const disp = screen.getPrimaryDisplay();
+    const hasCoords = Number.isFinite(Number(nx)) && Number.isFinite(Number(ny));
+    const px = hasCoords ? Math.round(Math.max(0, Math.min(1, Number(nx))) * (disp.bounds.width || 1920)) : 0;
+    const py = hasCoords ? Math.round(Math.max(0, Math.min(1, Number(ny))) * (disp.bounds.height || 1080)) : 0;
+    const safeVk = Number.isInteger(Number(vk)) ? Math.max(0, Math.min(255, Number(vk))) : 0;
+    const delta = Number.isFinite(Number(deltaY)) ? Math.round(Math.max(-600, Math.min(600, Number(deltaY)))) : 0;
+
+    const checkGate = () => {
+      const gate = remoteSupportManager.canInjectInput({ sessionId, targetToken, controlEpoch });
+      if (!gate.allowed) {
+        if (gate.code === 'STALE_CONTROL_EPOCH' || gate.code === 'INPUT_LOCKED_FOR_CONSENT_DIALOG') {
+          remoteSupportManager.recordSecurityDrop('INPUT_BLOCKED', gate.session, {
+            code: gate.code,
+            reason: gate.reason,
+          });
+        }
+        return { allowed: false, code: gate.code, reason: gate.reason };
+      }
+
+      const windowStates = BrowserWindow.getAllWindows()
+        .filter((w) => !w.isDestroyed() && w.isVisible())
+        .map((w) => ({ bounds: w.getBounds(), focused: w.isFocused() }));
+
+      const targetCheck = isInputTargetingCyberShield({
+        kind,
+        screenX: hasCoords ? px : undefined,
+        screenY: hasCoords ? py : undefined,
+        windowStates,
+        marginPx: 4,
+      });
+      if (targetCheck.blocked) {
+        remoteSupportManager.recordSecurityDrop('INPUT_BLOCKED', gate.session, {
+          code: targetCheck.reason,
+          reason: `Dropped ${kind} input targeting CyberShield window bounds/focus`,
+        });
+        return {
+          allowed: false,
+          code: targetCheck.reason,
+          reason: 'Remote input cannot interact with CyberShield windows',
+        };
+      }
+      return { allowed: true };
+    };
+
+    const initialGate = checkGate();
+    if (!initialGate.allowed) {
+      return {
+        ok: false,
+        status: 403,
+        dropped: true,
+        reason: initialGate.code || 'INPUT_BLOCKED',
+        error: initialGate.reason || 'Input injection blocked',
+      };
+    }
+
     if (process.platform !== 'win32') {
       return { ok: false, error: 'Remote input injection requires Windows desktop host' };
-    }
-
-    const kind = String(payload?.kind || '').trim();
-    const nx = Number(payload?.nx);
-    const ny = Number(payload?.ny);
-    const disp = screen.getPrimaryDisplay();
-    const px = Number.isFinite(nx) ? Math.round(Math.max(0, Math.min(1, nx)) * (disp.bounds.width || 1920)) : 0;
-    const py = Number.isFinite(ny) ? Math.round(Math.max(0, Math.min(1, ny)) * (disp.bounds.height || 1080)) : 0;
-    const vk = Number.isInteger(Number(payload?.vk)) ? Math.max(0, Math.min(255, Number(payload.vk))) : 0;
-    const delta = Number.isFinite(Number(payload?.deltaY)) ? Math.round(Math.max(-600, Math.min(600, Number(payload.deltaY)))) : 0;
-
-    if (!['move', 'click', 'dblclick', 'rightclick', 'wheel', 'key'].includes(kind)) {
-      return { ok: false, error: 'Unsupported input event kind' };
     }
 
     const psCode = `
@@ -1037,26 +1095,38 @@ elseif ($k -eq 'rightclick') { [CSInput]::SetCursorPos($x, $y) | Out-Null; [CSIn
 elseif ($k -eq 'wheel') { [CSInput]::mouse_event(2048, 0, 0, [int]$env:CS_INP_DELTA, [UIntPtr]::Zero) }
 elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($v, 0, 0, [UIntPtr]::Zero); [CSInput]::keybd_event($v, 0, 2, [UIntPtr]::Zero) }
 `;
-    return await new Promise((resolve) => {
-      execFile(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', psCode],
-        {
-          timeout: 2500,
-          env: {
-            ...process.env,
-            CS_INP_KIND: kind,
-            CS_INP_X: String(px),
-            CS_INP_Y: String(py),
-            CS_INP_VK: String(vk),
-            CS_INP_DELTA: String(delta),
-          },
-        },
-        (err) => {
-          if (err) resolve({ ok: false, error: String(err.message || err) });
-          else resolve({ ok: true });
-        }
-      );
+
+    return await remoteSupportManager.inputDispatchQueue.enqueue({
+      sessionId,
+      controlEpoch,
+      preCheck: checkGate,
+      executeFn: (registerAbort) =>
+        new Promise((resolve) => {
+          const psChild = execFile(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', psCode],
+            {
+              timeout: 2500,
+              env: {
+                ...process.env,
+                CS_INP_KIND: kind,
+                CS_INP_X: String(px),
+                CS_INP_Y: String(py),
+                CS_INP_VK: String(safeVk),
+                CS_INP_DELTA: String(delta),
+              },
+            },
+            (err) => {
+              if (err) resolve({ ok: false, error: String(err.message || err) });
+              else resolve({ ok: true });
+            }
+          );
+          registerAbort(() => {
+            try {
+              psChild.kill('SIGKILL');
+            } catch (_) {}
+          });
+        }),
     });
   });
 
@@ -1220,9 +1290,11 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('support:stopSession', async (event, payload) => {
     validateSender(event);
+    const v = validateIpcPayload(supportStopSessionSchema, payload);
+    if (!v.ok) return v;
     pendingCaptureSelection = null;
     return remoteSupportManager.stopSession({
-      ...(payload || {}),
+      ...v.data,
       allowLocalOwner: true
     });
   });

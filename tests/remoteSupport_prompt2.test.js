@@ -199,12 +199,14 @@ async function runTests() {
     });
     assert.strictEqual(targetGrant.status, 200);
     assert.strictEqual(targetGrant.data.remoteControlAllowed, true);
-    assert.strictEqual(support.canInjectInput({ sessionId: invite.sessionId, targetToken }).allowed, true);
+    assert.strictEqual(targetGrant.data.controlEpoch, 1);
+    assert.strictEqual(support.canInjectInput({ sessionId: invite.sessionId, targetToken }).allowed, false);
+    assert.strictEqual(support.canInjectInput({ sessionId: invite.sessionId, targetToken, controlEpoch: targetGrant.data.controlEpoch }).allowed, true);
 
     // Stop session -> instant kill-switch disables input control immediately
     const stopped = support.stopSession({ sessionId: invite.sessionId, token: targetToken, reason: 'User pressed Stop' });
     assert.strictEqual(stopped.ok, true);
-    assert.strictEqual(support.canInjectInput({ sessionId: invite.sessionId, targetToken }).allowed, false);
+    assert.strictEqual(support.canInjectInput({ sessionId: invite.sessionId, targetToken, controlEpoch: targetGrant.data.controlEpoch }).allowed, false);
 
     // 5. Real 50 MB chunked transfer framing, resume check, SHA-256 verification & dangerous file detection
     assert.strictEqual(isDangerousFilename('installer.exe'), true);

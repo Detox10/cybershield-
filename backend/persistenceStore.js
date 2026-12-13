@@ -20,7 +20,7 @@ function loadPrismaClientCtor() {
           PrismaClientCtor = require(cand).PrismaClient;
           if (PrismaClientCtor) return PrismaClientCtor;
         }
-      } catch (_) {}
+      } catch (_) { }
     }
     throw err;
   }
@@ -298,6 +298,13 @@ const MIGRATIONS = [
       `CREATE INDEX IF NOT EXISTS idx_correlated_alerts_status ON correlated_alerts(status, last_seen_at DESC)`,
     ],
   },
+  {
+    version: 5,
+    name: 'add_remote_support_control_epoch',
+    statements: [
+      `ALTER TABLE remote_support_sessions ADD COLUMN control_epoch INTEGER NOT NULL DEFAULT 0`,
+    ],
+  },
 ];
 
 class PersistenceStore {
@@ -342,11 +349,11 @@ class PersistenceStore {
 
   async close() {
     this.ready = false;
-    await this._auditWriteQueue.catch(() => {});
+    await this._auditWriteQueue.catch(() => { });
     if (this.prisma && this.ownsPrisma) {
       try {
         await this.prisma.$disconnect();
-      } catch (_) {}
+      } catch (_) { }
     }
     this.prisma = null;
     this.ownsPrisma = false;
@@ -361,7 +368,7 @@ class PersistenceStore {
 
   _enqueueAuditWrite(fn) {
     const next = this._auditWriteQueue.then(fn, fn);
-    this._auditWriteQueue = next.catch(() => {});
+    this._auditWriteQueue = next.catch(() => { });
     return next;
   }
 
@@ -381,7 +388,13 @@ class PersistenceStore {
     for (const mig of MIGRATIONS) {
       if (appliedSet.has(mig.version)) continue;
       for (const stmt of mig.statements) {
-        await p.$executeRawUnsafe(stmt);
+        try {
+          await p.$executeRawUnsafe(stmt);
+        } catch (err) {
+          const msg = String(err && err.message ? err.message : err);
+          if (/duplicate column name/i.test(msg)) continue;
+          throw err;
+        }
       }
       await p.$executeRawUnsafe(
         `INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`,
@@ -444,13 +457,13 @@ class PersistenceStore {
       if (r.result_json) {
         try {
           parsedResult = JSON.parse(r.result_json);
-        } catch (_) {}
+        } catch (_) { }
       }
       let parsedItems = null;
       if (r.payload_json) {
         try {
           parsedItems = JSON.parse(r.payload_json);
-        } catch (_) {}
+        } catch (_) { }
       }
       return {
         id: r.id,
@@ -538,7 +551,7 @@ class PersistenceStore {
     return (rows || []).map((r) => {
       let details = null;
       if (r.details_json) {
-        try { details = JSON.parse(r.details_json); } catch (_) {}
+        try { details = JSON.parse(r.details_json); } catch (_) { }
       }
       return {
         id: r.id,
@@ -561,38 +574,61 @@ class PersistenceStore {
   // --- Remote Support Sessions & Tamper-Evident Audit ---
   async upsertRemoteSupportSession(session) {
     if (!this.isReady() || !session || !session.sessionId) return;
-    const p = this._requireClient();
-    await p.$executeRawUnsafe(
-      `INSERT INTO remote_support_sessions (
-        session_id, code, numeric_id, operator_name, target_name, state,
-        view_only, remote_control_allowed, requested_scopes_json, granted_scopes_json,
-        created_at, expires_at, approved_at, ended_at, end_reason
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(session_id) DO UPDATE SET
-        target_name = excluded.target_name,
-        state = excluded.state,
-        view_only = excluded.view_only,
-        remote_control_allowed = excluded.remote_control_allowed,
-        granted_scopes_json = excluded.granted_scopes_json,
-        approved_at = excluded.approved_at,
-        ended_at = excluded.ended_at,
-        end_reason = excluded.end_reason`,
-      String(session.sessionId),
-      session.code ? String(session.code) : null,
-      session.numericId ? String(session.numericId) : null,
-      String(session.operatorName || 'Helper'),
-      session.targetName ? String(session.targetName) : null,
-      String(session.state || 'AWAITING_APPROVAL'),
-      session.viewOnly === false ? 0 : 1,
-      session.remoteControlAllowed ? 1 : 0,
-      session.requestedScopes ? JSON.stringify(session.requestedScopes) : null,
-      session.grantedScopes ? JSON.stringify(session.grantedScopes) : null,
-      String(session.createdAt || new Date().toISOString()),
-      String(session.expiresAt || new Date().toISOString()),
-      session.approvedAt ? String(session.approvedAt) : null,
-      session.endedAt ? String(session.endedAt) : null,
-      session.endReason ? String(session.endReason) : null
-    );
+    const snapshot = {
+      sessionId: String(session.sessionId),
+      code: session.code ? String(session.code) : null,
+      numericId: session.numericId ? String(session.numericId) : null,
+      operatorName: String(session.operatorName || 'Helper'),
+      targetName: session.targetName ? String(session.targetName) : null,
+      state: String(session.state || 'AWAITING_APPROVAL'),
+      viewOnly: session.viewOnly === false ? 0 : 1,
+      remoteControlAllowed: session.remoteControlAllowed ? 1 : 0,
+      controlEpoch: Number.isInteger(Number(session.controlEpoch)) ? Math.max(0, Number(session.controlEpoch)) : 0,
+      requestedScopesJson: session.requestedScopes ? JSON.stringify(session.requestedScopes) : null,
+      grantedScopesJson: session.grantedScopes ? JSON.stringify(session.grantedScopes) : null,
+      createdAt: String(session.createdAt || new Date().toISOString()),
+      expiresAt: String(session.expiresAt || new Date().toISOString()),
+      approvedAt: session.approvedAt ? String(session.approvedAt) : null,
+      endedAt: session.endedAt ? String(session.endedAt) : null,
+      endReason: session.endReason ? String(session.endReason) : null,
+    };
+    return this._enqueueAuditWrite(async () => {
+      if (!this.prisma) return;
+      const p = this._requireClient();
+      await p.$executeRawUnsafe(
+        `INSERT INTO remote_support_sessions (
+          session_id, code, numeric_id, operator_name, target_name, state,
+          view_only, remote_control_allowed, control_epoch, requested_scopes_json, granted_scopes_json,
+          created_at, expires_at, approved_at, ended_at, end_reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+          target_name = excluded.target_name,
+          state = excluded.state,
+          view_only = excluded.view_only,
+          remote_control_allowed = excluded.remote_control_allowed,
+          control_epoch = excluded.control_epoch,
+          granted_scopes_json = excluded.granted_scopes_json,
+          approved_at = excluded.approved_at,
+          ended_at = excluded.ended_at,
+          end_reason = excluded.end_reason`,
+        snapshot.sessionId,
+        snapshot.code,
+        snapshot.numericId,
+        snapshot.operatorName,
+        snapshot.targetName,
+        snapshot.state,
+        snapshot.viewOnly,
+        snapshot.remoteControlAllowed,
+        snapshot.controlEpoch,
+        snapshot.requestedScopesJson,
+        snapshot.grantedScopesJson,
+        snapshot.createdAt,
+        snapshot.expiresAt,
+        snapshot.approvedAt,
+        snapshot.endedAt,
+        snapshot.endReason
+      );
+    });
   }
 
   async listRemoteSupportSessions(limit = 50) {
@@ -611,6 +647,7 @@ class PersistenceStore {
       state: r.state,
       viewOnly: Boolean(r.view_only),
       remoteControlAllowed: Boolean(r.remote_control_allowed),
+      controlEpoch: Number(r.control_epoch || 0),
       requestedScopes: r.requested_scopes_json ? JSON.parse(r.requested_scopes_json) : null,
       grantedScopes: r.granted_scopes_json ? JSON.parse(r.granted_scopes_json) : null,
       createdAt: r.created_at,
@@ -757,7 +794,7 @@ class PersistenceStore {
       let parsedDetails = {};
       try {
         parsedDetails = r.details_json ? JSON.parse(r.details_json) : {};
-      } catch (_) {}
+      } catch (_) { }
       const entry = {
         seq: Number(r.seq),
         id: r.id,
@@ -985,8 +1022,8 @@ class PersistenceStore {
       toStage === 'CONTAINED'
         ? 'QUARANTINE_QUEUED'
         : toStage === 'RESOLVED'
-        ? 'IGNORED'
-        : 'ACKNOWLEDGED';
+          ? 'IGNORED'
+          : 'ACKNOWLEDGED';
 
     await this.appendPolicyAudit({
       itemId: String(incidentId),
@@ -1086,7 +1123,7 @@ class PersistenceStore {
     for (const r of rows || []) {
       try {
         map[r.name] = JSON.parse(r.preset_json);
-      } catch (_) {}
+      } catch (_) { }
     }
     return map;
   }
@@ -1129,7 +1166,7 @@ class PersistenceStore {
     for (const r of rows || []) {
       try {
         map[r.key] = JSON.parse(r.value_json);
-      } catch (_) {}
+      } catch (_) { }
     }
     return map;
   }
@@ -1340,10 +1377,15 @@ class PersistenceStore {
     if (Array.isArray(t.remote_support_sessions)) {
       for (const r of t.remote_support_sessions) {
         await p.$executeRawUnsafe(
-          `INSERT OR REPLACE INTO remote_support_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT OR REPLACE INTO remote_support_sessions (
+            session_id, code, numeric_id, operator_name, target_name, state,
+            view_only, remote_control_allowed, requested_scopes_json, granted_scopes_json,
+            created_at, expires_at, approved_at, ended_at, end_reason, control_epoch
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           r.session_id, r.code, r.numeric_id, r.operator_name, r.target_name, r.state,
           r.view_only, r.remote_control_allowed, r.requested_scopes_json, r.granted_scopes_json,
-          r.created_at, r.expires_at, r.approved_at, r.ended_at, r.end_reason
+          r.created_at, r.expires_at, r.approved_at, r.ended_at, r.end_reason,
+          Number.isInteger(Number(r.control_epoch)) ? Number(r.control_epoch) : 0
         );
       }
       restoredCounts.remote_support_sessions = t.remote_support_sessions.length;
@@ -1519,7 +1561,7 @@ class PersistenceStore {
     return (rows || []).map((r) => {
       let lastSummary = null;
       if (r.last_summary_json) {
-        try { lastSummary = JSON.parse(r.last_summary_json); } catch (_) {}
+        try { lastSummary = JSON.parse(r.last_summary_json); } catch (_) { }
       }
       return {
         id: r.id,
@@ -1593,7 +1635,7 @@ class PersistenceStore {
           where: { createdAt: { lt: cutoffDate } },
         });
         deletedScans = Number(res?.count || 0);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // 2. Prune old CyberEvent timeline/alerts (NEVER delete events linked to OPEN/non-RESOLVED incidents unless opted in)
@@ -1602,12 +1644,12 @@ class PersistenceStore {
         const whereClause = pruneOpenIncidents
           ? { timestamp: { lt: cutoffDate } }
           : {
-              timestamp: { lt: cutoffDate },
-              OR: [{ incidentId: null }, { incident: { status: 'RESOLVED' } }],
-            };
+            timestamp: { lt: cutoffDate },
+            OR: [{ incidentId: null }, { incident: { status: 'RESOLVED' } }],
+          };
         const res = await p.cyberEvent.deleteMany({ where: whereClause });
         deletedAlerts = Number(res?.count || 0);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // 3. Prune old EmailAnalysis records (preserve analyses tied to non-RESOLVED incidents unless opted in)
@@ -1616,12 +1658,12 @@ class PersistenceStore {
         const whereClause = pruneOpenIncidents
           ? { date: { lt: cutoffDate } }
           : {
-              date: { lt: cutoffDate },
-              OR: [{ incidentId: null }, { incident: { status: 'RESOLVED' } }],
-            };
+            date: { lt: cutoffDate },
+            OR: [{ incidentId: null }, { incident: { status: 'RESOLVED' } }],
+          };
         const res = await p.emailAnalysis.deleteMany({ where: whereClause });
         deletedEmails = Number(res?.count || 0);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // 4. Prune old TelemetrySnapshot rows
@@ -1631,7 +1673,7 @@ class PersistenceStore {
           where: { timestamp: { lt: cutoffDate } },
         });
         deletedTelemetry = Number(res?.count || 0);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // 5. Prune RESOLVED incidents if older than cutoff (NEVER touch open/un-resolved incidents unless explicit opt-in)
@@ -1643,7 +1685,7 @@ class PersistenceStore {
             : { updatedAt: { lt: cutoffDate }, status: 'RESOLVED' },
         });
         deletedClosedIncidents += Number(res?.count || 0);
-      } catch (_) {}
+      } catch (_) { }
     }
     try {
       const sql = pruneOpenIncidents
@@ -1651,7 +1693,7 @@ class PersistenceStore {
         : `DELETE FROM incidents WHERE updated_at < ? AND status = 'RESOLVED'`;
       const cnt = await p.$executeRawUnsafe(sql, cutoffIso);
       deletedClosedIncidents += Number(cnt || 0);
-    } catch (_) {}
+    } catch (_) { }
 
     // 6. Audit logs remain untouched unless explicit pruneAuditLogs=true after confirmation
     if (pruneAuditLogs === true) {
@@ -1659,7 +1701,7 @@ class PersistenceStore {
         const c1 = await p.$executeRawUnsafe(`DELETE FROM policy_audit WHERE timestamp < ?`, cutoffIso);
         const c2 = await p.$executeRawUnsafe(`DELETE FROM remote_support_audit WHERE timestamp < ?`, cutoffIso);
         deletedAuditRows = Number(c1 || 0) + Number(c2 || 0);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     const totalDeleted =
@@ -1669,7 +1711,7 @@ class PersistenceStore {
       try {
         await p.$executeRawUnsafe(`VACUUM`);
         vacuumed = true;
-      } catch (_) {}
+      } catch (_) { }
     }
 
     const ranAt = new Date(nowMs).toISOString();
@@ -1848,7 +1890,7 @@ class PersistenceStore {
     return (rows || []).map((r) => {
       let metadata = null;
       if (r.metadata_json) {
-        try { metadata = JSON.parse(r.metadata_json); } catch (_) {}
+        try { metadata = JSON.parse(r.metadata_json); } catch (_) { }
       }
       return {
         id: r.id,
@@ -1946,19 +1988,19 @@ class PersistenceStore {
     );
     const rows = status
       ? await p.$queryRawUnsafe(
-          `SELECT * FROM correlated_alerts WHERE status = ? ORDER BY last_seen_at DESC LIMIT ?`,
-          String(status).toUpperCase(),
-          safeLimit
-        )
+        `SELECT * FROM correlated_alerts WHERE status = ? ORDER BY last_seen_at DESC LIMIT ?`,
+        String(status).toUpperCase(),
+        safeLimit
+      )
       : await p.$queryRawUnsafe(
-          `SELECT * FROM correlated_alerts WHERE status != 'CLEARED' ORDER BY last_seen_at DESC LIMIT ?`,
-          safeLimit
-        );
+        `SELECT * FROM correlated_alerts WHERE status != 'CLEARED' ORDER BY last_seen_at DESC LIMIT ?`,
+        safeLimit
+      );
 
     return (rows || []).map((r) => {
       let metadata = null;
       if (r.metadata_json) {
-        try { metadata = JSON.parse(r.metadata_json); } catch (_) {}
+        try { metadata = JSON.parse(r.metadata_json); } catch (_) { }
       }
       return {
         id: r.id,

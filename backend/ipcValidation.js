@@ -148,6 +148,33 @@ const ipLookupSchema = z.object({
     .refine((val) => net.isIP(val) !== 0, { message: 'Must be a valid IPv4 or IPv6 address' }),
 });
 
+const supportInputLockSchema = z.object({
+  lockId: nonEmptySafeStr(128),
+  locked: z.boolean(),
+  reason: z.string().trim().max(120).optional().default('consent-dialog'),
+});
+
+const supportInjectInputSchema = z.object({
+  sessionId: nonEmptySafeStr(128),
+  targetToken: z.string().trim().max(256).optional(),
+  controlEpoch: z.number().int().nonnegative(),
+  kind: z.enum(['move', 'click', 'dblclick', 'rightclick', 'wheel', 'key']),
+  nx: z.number().min(0).max(1).optional(),
+  ny: z.number().min(0).max(1).optional(),
+  vk: z.number().int().min(0).max(255).optional(),
+  deltaY: z.number().min(-600).max(600).optional(),
+});
+
+const supportControlConsentSchema = z.object({
+  sessionId: nonEmptySafeStr(128),
+  remoteControlAllowed: z.boolean(),
+});
+
+const supportStopSessionSchema = z.object({
+  sessionId: nonEmptySafeStr(128),
+  reason: z.string().trim().max(200).optional(),
+});
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -180,5 +207,9 @@ module.exports = {
   startupToggleSchema,
   wingetUpgradeSchema,
   ipLookupSchema,
+  supportInputLockSchema,
+  supportInjectInputSchema,
+  supportControlConsentSchema,
+  supportStopSessionSchema,
   validateIpcPayload,
 };

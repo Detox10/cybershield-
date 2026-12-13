@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useId } from "react";
 import { AlertTriangle, ShieldAlert, X } from "lucide-react";
 import { GlassButton } from "@/components/glass";
 
@@ -29,14 +29,23 @@ export const ConsentConfirmDialog: React.FC<ConsentConfirmDialogProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const reactId = useId();
+
   useEffect(() => {
     if (!open) return;
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    const lockId = `consent-${reactId}`;
+    cy?.setInputLock?.({ lockId, locked: true, reason: title || "consent-dialog" }).catch(() => {});
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !isSubmitting) onCancel();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, isSubmitting, onCancel]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      cy?.setInputLock?.({ lockId, locked: false }).catch(() => {});
+    };
+  }, [open, isSubmitting, onCancel, reactId, title]);
 
   if (!open) return null;
 

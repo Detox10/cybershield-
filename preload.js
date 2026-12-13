@@ -81,6 +81,7 @@ contextBridge.exposeInMainWorld('cybershield', {
   getSupportHistory: () => ipcRenderer.invoke('support:getHistory'),
   remoteSupportRequest: (payload) => ipcRenderer.invoke('support:remoteRequest', payload),
   setSupportControlConsent: (payload) => ipcRenderer.invoke('support:setControlConsent', payload),
+  setInputLock: (payload) => ipcRenderer.invoke('support:setInputLock', payload),
   injectSupportInput: (payload) => ipcRenderer.invoke('support:injectInput', payload),
   pickSupportSavePath: (payload) => ipcRenderer.invoke('support:pickSavePath', payload),
   writeAndScanReceivedFile: (payload) => ipcRenderer.invoke('support:writeAndScanReceivedFile', payload),

@@ -55,6 +55,7 @@ interface HelperSession {
   targetName: string | null;
   state: SupportSessionState;
   remoteControlAllowed: boolean;
+  controlEpoch: number;
   hostToken: string;
   expiresAt: string;
 }
@@ -80,6 +81,7 @@ interface RecipientSession {
   targetName: string;
   state: SupportSessionState;
   remoteControlAllowed: boolean;
+  controlEpoch: number;
   targetToken: string;
   expiresAt?: string;
 }
@@ -237,8 +239,28 @@ export const RemoteSupportView: React.FC = () => {
   const [pendingOffer, setPendingOffer] = useState<PendingIncomingFile | null>(null);
   const [activeTransfer, setActiveTransfer] = useState<ActiveTransferState | null>(null);
   const [iceDiag, setIceDiag] = useState<IceDiagnostics | null>(null);
+  const [inputBlockNotice, setInputBlockNotice] = useState<string | null>(null);
 
-  // Refs for WebRTC, Privacy Canvas & Transfers
+  // Acquire reference-counted inputLock whenever recipient approval or incoming file-offer prompts are visible
+  useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.setInputLock || !verifiedInvite) return;
+    const lockId = "remote-support-pending-approval";
+    cy.setInputLock({ lockId, locked: true, reason: "session-approval-dialog" }).catch(() => {});
+    return () => {
+      cy.setInputLock({ lockId, locked: false }).catch(() => {});
+    };
+  }, [verifiedInvite]);
+
+  useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.setInputLock || !pendingOffer) return;
+    const lockId = "remote-support-file-offer";
+    cy.setInputLock({ lockId, locked: true, reason: "incoming-file-accept-dialog" }).catch(() => {});
+    return () => {
+      cy.setInputLock({ lockId, locked: false }).catch(() => {});
+    };
+  }, [pendingOffer]);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const recipientPreviewRef = useRef<HTMLVideoElement | null>(null);
   const helperPcRef = useRef<RTCPeerConnection | null>(null);
@@ -616,7 +638,15 @@ export const RemoteSupportView: React.FC = () => {
             ]);
           } else if (msg.kind === "control-consent" && role === "helper") {
             setHelperSession((prev) =>
-              prev ? { ...prev, remoteControlAllowed: Boolean(msg.allowed) } : null
+              prev
+                ? {
+                    ...prev,
+                    remoteControlAllowed: Boolean(msg.allowed),
+                    controlEpoch: Number.isInteger(Number(msg.controlEpoch))
+                      ? Number(msg.controlEpoch)
+                      : prev.controlEpoch,
+                  }
+                : null
             );
           } else if (msg.kind === "input-event" && role === "recipient") {
             const activeRec = recipientSessionRef.current;
@@ -625,15 +655,21 @@ export const RemoteSupportView: React.FC = () => {
             }
             const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
             if (cy?.injectSupportInput) {
-              await cy.injectSupportInput({
+              const injRes = await cy.injectSupportInput({
                 sessionId: activeRec.sessionId,
                 targetToken: activeRec.targetToken,
+                controlEpoch: Number.isInteger(Number(msg.controlEpoch))
+                  ? Number(msg.controlEpoch)
+                  : activeRec.controlEpoch,
                 kind: msg.inputKind,
                 nx: msg.nx,
                 ny: msg.ny,
                 vk: msg.vk,
                 deltaY: msg.deltaY,
               });
+              if (injRes?.dropped) {
+                setInputBlockNotice(injRes.error || injRes.reason || "Input blocked by safety lock");
+              }
             }
           } else if (msg.kind === "file-offer") {
             setPendingOffer({
@@ -710,7 +746,8 @@ export const RemoteSupportView: React.FC = () => {
 
         if (
           helperSession.state !== "ACTIVE_VIEW_ONLY" ||
-          helperSession.remoteControlAllowed !== Boolean(statusRes.remoteControlAllowed)
+          helperSession.remoteControlAllowed !== Boolean(statusRes.remoteControlAllowed) ||
+          helperSession.controlEpoch !== Number(statusRes.controlEpoch || 0)
         ) {
           setHelperSession((prev) =>
             prev
@@ -719,6 +756,7 @@ export const RemoteSupportView: React.FC = () => {
                   state: "ACTIVE_VIEW_ONLY",
                   targetName: statusRes.targetName || prev.targetName,
                   remoteControlAllowed: Boolean(statusRes.remoteControlAllowed),
+                  controlEpoch: Number(statusRes.controlEpoch || 0),
                 }
               : null
           );
@@ -901,6 +939,7 @@ export const RemoteSupportView: React.FC = () => {
         targetName: null,
         state: res.state,
         remoteControlAllowed: false,
+        controlEpoch: Number(res.controlEpoch || 0),
         hostToken: res.hostToken,
         expiresAt: res.expiresAt,
       });
@@ -1115,6 +1154,7 @@ export const RemoteSupportView: React.FC = () => {
         targetName: approveRes.targetName,
         state: "ACTIVE_VIEW_ONLY",
         remoteControlAllowed: false,
+        controlEpoch: Number(approveRes.controlEpoch || 0),
         targetToken: approveRes.targetToken,
         expiresAt: verifiedInvite.expiresAt,
       });
@@ -1156,10 +1196,22 @@ export const RemoteSupportView: React.FC = () => {
       targetTlsFingerprint
     );
     if (res?.ok) {
+      const nextEpoch = Number(res.controlEpoch ?? (recipientSession.controlEpoch || 0) + 1);
+      setInputBlockNotice(null);
       setRecipientSession((prev) =>
-        prev ? { ...prev, remoteControlAllowed: Boolean(res.remoteControlAllowed) } : null
+        prev
+          ? {
+              ...prev,
+              remoteControlAllowed: Boolean(res.remoteControlAllowed),
+              controlEpoch: nextEpoch,
+            }
+          : null
       );
-      sendDcJson({ kind: "control-consent", allowed: Boolean(res.remoteControlAllowed) });
+      sendDcJson({
+        kind: "control-consent",
+        allowed: Boolean(res.remoteControlAllowed),
+        controlEpoch: nextEpoch,
+      });
       loadHostContext();
     }
   };
@@ -1292,7 +1344,7 @@ export const RemoteSupportView: React.FC = () => {
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    sendDcJson({ kind: "input-event", inputKind, nx, ny });
+    sendDcJson({ kind: "input-event", inputKind, nx, ny, controlEpoch: helperSession.controlEpoch });
   };
 
   const handleExportAuditJson = () => {
@@ -1500,8 +1552,9 @@ export const RemoteSupportView: React.FC = () => {
               <div className="text-[11px] text-rose-100 truncate">
                 Helper <strong>{recipientSession.operatorName}</strong> ·{" "}
                 {recipientSession.remoteControlAllowed
-                  ? "Mouse & keyboard consent ON (click toggle below or Stop Sharing to revoke immediately)"
+                  ? "Mouse & keyboard consent ON (CyberShield dialogs & windows protected · Click Stop Sharing to revoke)"
                   : "Remote input blocked · Audio disabled"}
+                {inputBlockNotice ? ` · Shielded: ${inputBlockNotice}` : ""}
               </div>
             </div>
           </div>
@@ -1794,12 +1847,27 @@ export const RemoteSupportView: React.FC = () => {
                     }}
                     onWheel={(e) => {
                       if (helperSession.remoteControlAllowed) {
-                        sendDcJson({ kind: "input-event", inputKind: "wheel", deltaY: -Math.sign(e.deltaY) * 120 });
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const nx = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : undefined;
+                        const ny = rect.height > 0 ? Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)) : undefined;
+                        sendDcJson({
+                          kind: "input-event",
+                          inputKind: "wheel",
+                          nx,
+                          ny,
+                          deltaY: -Math.sign(e.deltaY) * 120,
+                          controlEpoch: helperSession.controlEpoch,
+                        });
                       }
                     }}
                     onKeyDown={(e) => {
                       if (helperSession.remoteControlAllowed && e.key.length === 1) {
-                        sendDcJson({ kind: "input-event", inputKind: "key", vk: e.key.toUpperCase().charCodeAt(0) });
+                        sendDcJson({
+                          kind: "input-event",
+                          inputKind: "key",
+                          vk: e.key.toUpperCase().charCodeAt(0),
+                          controlEpoch: helperSession.controlEpoch,
+                        });
                       }
                     }}
                     className={`w-full h-full object-contain ${helperSession.remoteControlAllowed ? "cursor-crosshair" : "cursor-default"}`}

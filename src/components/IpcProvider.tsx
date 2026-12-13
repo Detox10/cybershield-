@@ -105,6 +105,7 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/support/history" && method === "GET") data = await cy.getSupportHistory();
             else if (url === "/api/support/remote-request" && method === "POST") data = await cy.remoteSupportRequest(body);
             else if (url === "/api/support/control" && method === "POST") data = await cy.setSupportControlConsent(body);
+            else if (url === "/api/support/input-lock" && method === "POST") data = await cy.setInputLock?.(body);
             else if (url === "/api/security/ice-config" && method === "GET") data = await cy.getIceServersConfig();
             else if (url === "/api/compute/state" && method === "GET") data = await cy.getComputeState();
             else if (url === "/api/compute/policy" && method === "POST") data = await cy.setComputePolicy(body);
