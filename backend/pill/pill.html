@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'" />
+  <title>CyberShield Sharing Active</title>
+  <link rel="stylesheet" href="pill.css" />
+</head>
+<body>
+  <div id="pillRoot" class="pill-root">
+    <div class="pill-drag-zone">
+      <span id="statusDot" class="status-dot"></span>
+      <div class="pill-meta">
+        <div id="pillTitle" class="pill-title">Sharing Screen</div>
+        <div id="pillSubtitle" class="pill-subtitle">View-Only</div>
+      </div>
+    </div>
+    <div class="pill-actions">
+      <button id="btnPause" type="button" class="pill-btn pill-btn-pause hidden">Pause Control</button>
+      <button id="btnStop" type="button" class="pill-btn pill-btn-stop">Stop Sharing</button>
+      <button id="btnFocus" type="button" class="pill-btn pill-btn-focus">Show</button>
+    </div>
+  </div>
+  <script src="pill.js"></script>
+</body>
+</html>

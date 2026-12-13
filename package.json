@@ -71,6 +71,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "preload_pill.js",
       "backend/**/*",
       "out/**/*",
       "public/**/*",

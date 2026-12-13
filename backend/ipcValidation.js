@@ -606,6 +606,17 @@ const supportReconnectEventSchema = z.object({
   reason: z.string().trim().max(240).optional().default(''),
 });
 
+const supportSyncPillSchema = z.object({
+  active: z.boolean().optional().default(true),
+  sessionId: nonEmptySafeStr(128).optional(),
+  helperName: z.string().trim().max(64).optional().default('Remote Helper'),
+  remoteControlEnabled: z.boolean().optional().default(false),
+  controlPaused: z.boolean().optional().default(false),
+  reconnecting: z.boolean().optional().default(false),
+  connectionPathLabel: z.string().trim().max(64).optional().default(''),
+  displayId: z.string().trim().max(64).optional(),
+});
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -670,5 +681,6 @@ module.exports = {
   supportTestRelaySchema,
   supportReleaseAllInputSchema,
   supportReconnectEventSchema,
+  supportSyncPillSchema,
   validateIpcPayload,
 };

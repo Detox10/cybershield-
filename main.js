@@ -53,6 +53,7 @@ const {
 } = require('./backend/systemAdminTools');
 const { generateWeeklyReport } = require('./backend/reportGenerator');
 const { applyWindowContentProtection, getWindowSecurityStatus, isInputTargetingCyberShield } = require('./backend/windowSecurity');
+const { RecipientPillManager } = require('./backend/recipientPillManager');
 const {
   InputBridge,
   verifyInputHelperIntegrity,
@@ -111,6 +112,7 @@ const {
   supportTestRelaySchema,
   supportReleaseAllInputSchema,
   supportReconnectEventSchema,
+  supportSyncPillSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const {
@@ -167,6 +169,73 @@ const inputBridge = new InputBridge({
   dipToScreenPoint: (pt) => screen.dipToScreenPoint(pt),
 });
 
+const recipientPillManager = new RecipientPillManager({
+  BrowserWindowCtor: BrowserWindow,
+  pillHtmlPath: path.join(__dirname, 'backend', 'pill', 'pill.html'),
+  preloadPillPath: path.join(__dirname, 'preload_pill.js'),
+  applyContentProtection: applyWindowContentProtection,
+});
+
+function collectCyberShieldPids() {
+  const pids = [process.pid];
+  try {
+    const metrics = app.getAppMetrics();
+    if (Array.isArray(metrics)) {
+      for (const m of metrics) {
+        if (m && Number.isInteger(m.pid) && m.pid > 0 && !pids.includes(m.pid)) {
+          pids.push(m.pid);
+        }
+      }
+    }
+  } catch (_) {}
+  return pids;
+}
+
+function resolvePillWorkArea(displayId = null) {
+  try {
+    const all = screen.getAllDisplays();
+    if (displayId) {
+      const cleanId = String(displayId).trim();
+      const matched = all.find((d) => String(d.id) === cleanId);
+      if (matched && matched.workArea) return matched.workArea;
+    }
+    const primary = screen.getPrimaryDisplay();
+    if (primary && primary.workArea) return primary.workArea;
+  } catch (_) {}
+  return { x: 0, y: 0, width: 1280, height: 720 };
+}
+
+function findActiveRecipientSession() {
+  for (const s of remoteSupportManager.sessions.values()) {
+    if (s && s.state === 'ACTIVE_VIEW_ONLY' && s.v2Role !== 'helper') {
+      return s;
+    }
+  }
+  return null;
+}
+
+function showOrUpdateRecipientPill(session, extra = {}) {
+  if (!session || session.state !== 'ACTIVE_VIEW_ONLY' || session.v2Role === 'helper') {
+    return { ok: false, reason: 'NO_ACTIVE_RECIPIENT_SESSION' };
+  }
+  const workArea = resolvePillWorkArea(extra.displayId || null);
+  const res = recipientPillManager.show(
+    {
+      helperName: extra.helperName || session.operatorName || 'Remote Helper',
+      remoteControlEnabled:
+        extra.remoteControlEnabled !== undefined
+          ? Boolean(extra.remoteControlEnabled)
+          : Boolean(session.remoteControlAllowed),
+      controlPaused: Boolean(extra.controlPaused),
+      reconnecting: Boolean(extra.reconnecting),
+      connectionPathLabel: extra.connectionPathLabel || '',
+    },
+    workArea
+  );
+  inputBridge.setExcludePids(collectCyberShieldPids());
+  return res;
+}
+
 function wireInputBridgeEvents() {
   if (inputBridgeEventsWired) return;
   inputBridgeEventsWired = true;
@@ -176,6 +245,9 @@ function wireInputBridgeEvents() {
       count: evt?.count || 0,
       limit: evt?.limit || 0,
     });
+    if (recipientPillManager.isOpen()) {
+      recipientPillManager.update({ remoteControlEnabled: false });
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       try {
         mainWindow.webContents.send('support:control-state-changed', {
@@ -189,6 +261,9 @@ function wireInputBridgeEvents() {
   });
 
   inputBridge.on('control-pause-changed', (evt) => {
+    if (recipientPillManager.isOpen()) {
+      recipientPillManager.update({ controlPaused: Boolean(evt?.controlPaused) });
+    }
     if (evt?.controlPaused) {
       remoteSupportManager.recordSecurityDrop('INPUT_PAUSED_SECURITY_DESKTOP', null, {
         code: evt.pauseReason || 'SECURE_DESKTOP',
@@ -494,6 +569,109 @@ function setupIpc() {
       throw new Error('Unauthorized IPC sender');
     }
   };
+
+  const validatePillSender = (event) => {
+    const pillWebContentsId = recipientPillManager.getWebContentsId();
+    if (!pillWebContentsId || !event?.sender || event.sender.id !== pillWebContentsId) {
+      throw new Error('Unauthorized Pill IPC sender');
+    }
+  };
+
+  ipcMain.handle('support-pill:pauseControl', async (event) => {
+    validatePillSender(event);
+    const session = findActiveRecipientSession();
+    if (!session) {
+      return { ok: false, error: 'No active recipient session' };
+    }
+    const res = remoteSupportManager.setControlConsent({
+      sessionId: session.sessionId,
+      remoteControlAllowed: false,
+      allowLocalOwner: true,
+    });
+    if (res && res.ok) {
+      inputBridge.revokeSync(res.controlEpoch);
+      recipientPillManager.update({ remoteControlEnabled: false });
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          mainWindow.webContents.send('support:control-state-changed', {
+            sessionId: session.sessionId,
+            remoteControlAllowed: false,
+            controlEpoch: res.controlEpoch,
+            reason: 'RECIPIENT_PILL_PAUSE',
+          });
+          mainWindow.webContents.send('support:pill-action', {
+            action: 'pause-control',
+            sessionId: session.sessionId,
+            controlEpoch: res.controlEpoch,
+          });
+        } catch (_) {}
+      }
+    }
+    return res;
+  });
+
+  ipcMain.handle('support-pill:stopSharing', async (event) => {
+    validatePillSender(event);
+    const session = findActiveRecipientSession();
+    pendingCaptureSelection = null;
+    recipientPillManager.hideAndDestroy();
+
+    let stopRes = { ok: true };
+    if (session) {
+      stopRes = remoteSupportManager.stopSession({
+        sessionId: session.sessionId,
+        allowLocalOwner: true,
+        reason: 'RECIPIENT_PILL_STOP',
+      });
+    }
+    inputBridge.revokeSync((session?.controlEpoch || 0) + 1);
+    await inputBridge.shutdown().catch(() => {});
+
+    const netSettings = await getSupportNetworkSettings(persistenceStore).catch(() => ({ privacyRelayOnly: false }));
+    applyWebRtcIpPolicy(mainWindow?.webContents, {
+      mode: 'idle',
+      privacyRelayOnly: Boolean(netSettings.privacyRelayOnly),
+    });
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        if (!mainWindow.isVisible()) mainWindow.show();
+        mainWindow.focus();
+        mainWindow.webContents.send('support:pill-action', {
+          action: 'stop-sharing',
+          sessionId: session ? session.sessionId : null,
+        });
+      } catch (_) {}
+    }
+    return stopRes;
+  });
+
+  ipcMain.handle('support-pill:focusMain', async (event) => {
+    validatePillSender(event);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
+      mainWindow.focus();
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle('support:syncRecipientPill', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportSyncPillSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    if (!v.data.active) {
+      return recipientPillManager.hideAndDestroy();
+    }
+    const session =
+      (v.data.sessionId && remoteSupportManager.sessions.get(v.data.sessionId)) ||
+      findActiveRecipientSession();
+    if (!session || session.state !== 'ACTIVE_VIEW_ONLY' || session.v2Role === 'helper') {
+      return recipientPillManager.hideAndDestroy();
+    }
+    return showOrUpdateRecipientPill(session, v.data);
+  });
 
   ipcMain.handle('telemetry:getStats', async (event) => {
     validateSender(event);
@@ -1339,18 +1517,7 @@ function setupIpc() {
     if (!v.ok) return v;
 
     if (v.data.remoteControlAllowed) {
-      let pids = [process.pid];
-      try {
-        const metrics = app.getAppMetrics();
-        if (Array.isArray(metrics)) {
-          for (const m of metrics) {
-            if (m && Number.isInteger(m.pid) && m.pid > 0 && !pids.includes(m.pid)) {
-              pids.push(m.pid);
-            }
-          }
-        }
-      } catch (_) {}
-      inputBridge.setExcludePids(pids);
+      inputBridge.setExcludePids(collectCyberShieldPids());
 
       const startRes = await inputBridge.start();
       if (!startRes.ok) {
@@ -1380,6 +1547,9 @@ function setupIpc() {
     });
     if (res && res.ok && res.remoteControlAllowed) {
       inputBridge.setEpoch(res.controlEpoch);
+    }
+    if (res && res.ok && recipientPillManager.isOpen()) {
+      recipientPillManager.update({ remoteControlEnabled: Boolean(res.remoteControlAllowed) });
     }
     return res;
   });
@@ -1462,6 +1632,10 @@ function setupIpc() {
     const windowStates = BrowserWindow.getAllWindows()
       .filter((w) => !w.isDestroyed() && w.isVisible())
       .map((w) => ({ bounds: w.getBounds(), focused: w.isFocused() }));
+    const pillBounds = recipientPillManager.getBounds();
+    if (pillBounds) {
+      windowStates.push({ bounds: pillBounds, focused: false });
+    }
 
     for (const v3Op of norm.ops) {
       let mapped = null;
@@ -1666,7 +1840,12 @@ function setupIpc() {
     validateSender(event);
     const v = validateIpcPayload(supportApproveSessionSchema, payload);
     if (!v.ok) return { ...v, status: 400 };
-    return remoteSupportManager.approveSession(v.data);
+    const res = remoteSupportManager.approveSession(v.data);
+    if (res && res.ok) {
+      const session = remoteSupportManager.sessions.get(res.sessionId);
+      showOrUpdateRecipientPill(session);
+    }
+    return res;
   });
 
   ipcMain.handle('support:getSessionState', async (event, payload) => {
@@ -1693,6 +1872,9 @@ function setupIpc() {
       ...v.data,
       allowLocalOwner: true
     });
+    if (!findActiveRecipientSession()) {
+      recipientPillManager.hideAndDestroy();
+    }
     if (!remoteSupportManager.hasActiveSession()) {
       await inputBridge.shutdown().catch(() => {});
       const netSettings = await getSupportNetworkSettings(persistenceStore).catch(() => ({ privacyRelayOnly: false }));
@@ -2529,6 +2711,7 @@ app.whenReady().then(async () => {
       (evt.event === 'bye' || evt.event === 'room_burned' || evt.event === 'auth_fail' || evt.event === 'tls_pin_mismatch') &&
       !remoteSupportManager.hasActiveSession()
     ) {
+      recipientPillManager.hideAndDestroy();
       inputBridge.shutdown().catch(() => {});
       getSupportNetworkSettings(persistenceStore)
         .then((s) =>
@@ -2768,6 +2951,7 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', function () {
   try {
     if (alertLoopTimer) clearInterval(alertLoopTimer);
+    recipientPillManager.hideAndDestroy();
     inputBridge.shutdown().catch(() => {});
     extensionBridge.stop();
     fleetManager.stopListener();
@@ -2779,11 +2963,13 @@ app.on('window-all-closed', function () {
 });
 
 app.on('before-quit', function () {
+  recipientPillManager.hideAndDestroy();
   inputBridge.shutdown().catch(() => {});
 });
 
 app.on('will-quit', function () {
   try {
+    recipientPillManager.hideAndDestroy();
     inputBridge.shutdown().catch(() => {});
     extensionBridge.stop();
     fleetManager.stopListener();

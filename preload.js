@@ -125,6 +125,13 @@ contextBridge.exposeInMainWorld('cybershield', {
   resumeV2Signaling: (payload) => ipcRenderer.invoke('support:resumeV2Signaling', payload),
   releaseAllSupportInput: (payload) => ipcRenderer.invoke('support:releaseAllInput', payload),
   recordSupportReconnectEvent: (payload) => ipcRenderer.invoke('support:recordReconnectEvent', payload),
+  syncRecipientPill: (payload) => ipcRenderer.invoke('support:syncRecipientPill', payload),
+  onSupportPillAction: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, payload) => cb(payload);
+    ipcRenderer.on('support:pill-action', listener);
+    return () => ipcRenderer.removeListener('support:pill-action', listener);
+  },
   onSupportControlPauseChanged: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const listener = (_event, state) => cb(state);

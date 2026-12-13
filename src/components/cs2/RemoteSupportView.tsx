@@ -2423,11 +2423,69 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         })
       : () => {};
 
+    const offPill = cy.onSupportPillAction
+      ? cy.onSupportPillAction((evt: any) => {
+          if (evt?.action === "stop-sharing") {
+            cleanupRecipientMedia();
+            setApprovalScamAck(false);
+            setSasConfirmed(false);
+            setV2Invite(null);
+            setPeerConnectedVia(null);
+            setPeerDisplayName(null);
+            setRecipientBinding({ status: "idle" });
+            setRecipientSession(null);
+            loadHostContext();
+          }
+        })
+      : () => {};
+
     return () => {
       offPause();
       offControl();
+      offPill();
     };
-  }, [loadHostContext, sendCtlJson]);
+  }, [cleanupRecipientMedia, loadHostContext, sendCtlJson]);
+
+  const pillWasSyncedRef = useRef<boolean>(false);
+  const pillActive = recipientSession?.state === "ACTIVE_VIEW_ONLY";
+  const pillControlEnabled = Boolean(recipientSession?.remoteControlAllowed);
+  const pillHelperName = recipientSession?.operatorName || "Remote Helper";
+  const pillSessionId = recipientSession?.sessionId || undefined;
+  const pillPaused = Boolean(controlPauseState.paused);
+  const pillReconnecting = reconnectState.status === "reconnecting" || reconnectState.status === "grace_wait";
+  const pillPathLabel = iceDiag?.label || "";
+  const pillDisplayId = activeSharedDisplay?.displayId || undefined;
+
+  useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.syncRecipientPill) return;
+
+    if (pillActive) {
+      pillWasSyncedRef.current = true;
+      cy.syncRecipientPill({
+        active: true,
+        sessionId: pillSessionId,
+        helperName: pillHelperName,
+        remoteControlEnabled: pillControlEnabled,
+        controlPaused: pillPaused,
+        reconnecting: pillReconnecting,
+        connectionPathLabel: pillPathLabel,
+        displayId: pillDisplayId,
+      }).catch(() => {});
+    } else if (pillWasSyncedRef.current) {
+      pillWasSyncedRef.current = false;
+      cy.syncRecipientPill({ active: false }).catch(() => {});
+    }
+  }, [
+    pillActive,
+    pillSessionId,
+    pillHelperName,
+    pillControlEnabled,
+    pillPaused,
+    pillReconnecting,
+    pillPathLabel,
+    pillDisplayId,
+  ]);
 
   const isRecipientSharingActive = recipientSession?.state === "ACTIVE_VIEW_ONLY";
   useEffect(() => {
