@@ -309,8 +309,33 @@ export interface SupportChannelBindingState {
 export interface CaptureSourceItem {
   id: string;
   name: string;
+  display_id?: string;
   thumbnailDataUrl: string;
 }
+
+export interface SupportDisplayInfo {
+  id: string;
+  label: string;
+  bounds: { x: number; y: number; width: number; height: number };
+  scaleFactor: number;
+  rotation?: number;
+  primary: boolean;
+}
+
+export interface SupportControlPauseState {
+  paused: boolean;
+  reason: string | null;
+  message: string | null;
+}
+
+export type SupportV3InputButton = "l" | "r" | "m" | "x1" | "x2";
+
+export type SupportV3InputOp =
+  | { op: "mv"; d?: string; x: number; y: number; e: number; s?: number }
+  | { op: "btn"; b: SupportV3InputButton; dn: boolean; d?: string; x?: number; y?: number; e: number; s?: number }
+  | { op: "wh"; dx: number; dy: number; d?: string; x?: number; y?: number; e: number; s?: number }
+  | { op: "key"; code: string; dn: boolean; e: number; s?: number }
+  | { op: "txt"; s: string; e: number; seq?: number };
 
 export interface SupportAuditEntry {
   id: string;

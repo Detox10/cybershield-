@@ -123,8 +123,15 @@ async function main() {
     assert.strictEqual(stopNoCheckbox.ok, true);
     assert.strictEqual(stopNoCheckbox.state, 'ENDED');
 
-    await sleep(60);
-    const persistedAudit = await store.listRemoteSupportAudit(20);
+    if (store._auditQueue) await store._auditQueue.catch(() => {});
+    let persistedAudit = [];
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      persistedAudit = await store.listRemoteSupportAudit(20);
+      const hasInv = persistedAudit.some((a) => a.sessionId === goodInv.sessionId && a.event === 'INVITE_CREATED');
+      const hasApp = persistedAudit.some((a) => a.sessionId === goodInv.sessionId && a.event === 'SESSION_APPROVED');
+      if (hasInv && hasApp) break;
+      await sleep(50);
+    }
     const inviteAudit = persistedAudit.find((a) => a.sessionId === goodInv.sessionId && a.event === 'INVITE_CREATED');
     const approveAudit = persistedAudit.find((a) => a.sessionId === goodInv.sessionId && a.event === 'SESSION_APPROVED');
     assert.ok(inviteAudit && inviteAudit.scamWarningAcknowledged === true);

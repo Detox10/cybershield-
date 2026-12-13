@@ -1297,6 +1297,7 @@ function setupIpc() {
       return sources.map((s) => ({
         id: s.id,
         name: s.name,
+        display_id: s.display_id ? String(s.display_id) : '',
         thumbnailDataUrl: s.thumbnail ? s.thumbnail.toDataURL() : ''
       }));
     } catch (err) {

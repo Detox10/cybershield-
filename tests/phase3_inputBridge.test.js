@@ -356,7 +356,15 @@ async function main() {
     liveBridge.dispatchInput({ op: 'btn', b: 'l', dn: true, e: 1, s: 2 });
     liveBridge.dispatchInput({ op: 'key', code: 'KeyB', dn: true, e: 1, s: 3 });
     liveBridge.dispatchInput({ op: 'txt', s: 'ok', seq: 4, e: 1 });
-    await sleep(150);
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const ready =
+        epochAcks.some((a) => a.e === 1) &&
+        acks.some((a) => a.op === 'btn' && a.s === 2) &&
+        acks.some((a) => a.op === 'key' && a.s === 3) &&
+        acks.some((a) => a.op === 'txt' && a.s === 4);
+      if (ready) break;
+      await sleep(50);
+    }
 
     assert(epochAcks.some((a) => a.e === 1));
     assert(acks.some((a) => a.op === 'btn' && a.s === 2));

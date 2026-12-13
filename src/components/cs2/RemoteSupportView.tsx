@@ -37,9 +37,12 @@ import {
   FleetListenerStatus,
   SupportAuditEntry,
   SupportChannelBindingState,
+  SupportControlPauseState,
+  SupportDisplayInfo,
   SupportSessionState,
   SupportV2InviteInfo,
   SupportV2JoinInfo,
+  SupportV3InputOp,
 } from "./types";
 import { QrCodeSvg } from "./QrCodeSvg";
 import {
@@ -58,6 +61,20 @@ import {
   classifyIceConnectionPath,
   SupportIcePathClassification,
 } from "@/lib/supportRtcConfig";
+import {
+  CONTROL_PAUSE_BANNER,
+  RATE_CAP_REVOKED_NOTICE,
+  computeVideoContentNormalizedPoint,
+  mapDomMouseButton,
+  buildKeyOrTextOp,
+  buildPointerMoveOp,
+  buildMouseButtonOp,
+  buildWheelOp,
+  getRouteChannelForOp,
+  createPointerSeqFilter,
+  createHeldInputTracker,
+  matchCaptureSourceDisplay,
+} from "@/lib/supportInputProtocol";
 
 type SupportTabMode = "recipient" | "helper";
 
@@ -163,6 +180,19 @@ function translateSupportError(codeOrMessage?: string | null, fallback = "Connec
   if (upper.includes("ROOM_FULL")) {
     return "Someone else is already connected to this help code.";
   }
+  if (
+    upper.includes("HELPER_HASH_MISMATCH") ||
+    upper.includes("INPUT_HELPER_INTEGRITY_FAILED") ||
+    upper.includes("HELPER_MISSING")
+  ) {
+    return "Remote control could not start because CyberShield's input helper failed its integrity check. Screen sharing remains view-only.";
+  }
+  if (upper.includes("DISPLAY_NOT_FOUND")) {
+    return "The shared display is no longer connected. Select another screen or restart sharing.";
+  }
+  if (upper.includes("RATE_CAP_EXCEEDED")) {
+    return RATE_CAP_REVOKED_NOTICE;
+  }
   return raw;
 }
 
@@ -266,8 +296,14 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   const [peerConnectedVia, setPeerConnectedVia] = useState<"lan" | "relay" | null>(null);
   const [recipientBinding, setRecipientBinding] = useState<SupportChannelBindingState>({ status: "idle" });
   const [captureSources, setCaptureSources] = useState<CaptureSourceItem[]>([]);
+  const [hostDisplays, setHostDisplays] = useState<SupportDisplayInfo[]>([]);
   const [selectedSourceId, setSelectedSourceId] = useState<string>("");
   const [isLoadingSources, setIsLoadingSources] = useState<boolean>(false);
+  const [activeSharedDisplay, setActiveSharedDisplay] = useState<{
+    displayId: string | null;
+    label: string | null;
+    disconnected: boolean;
+  } | null>(null);
   const [grantFileTransfer, setGrantFileTransfer] = useState<boolean>(true);
   const [grantDiagnostics, setGrantDiagnostics] = useState<boolean>(true);
   const [isApproving, setIsApproving] = useState<boolean>(false);
@@ -306,6 +342,18 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   const [activeTransfer, setActiveTransfer] = useState<ActiveTransferState | null>(null);
   const [iceDiag, setIceDiag] = useState<IceDiagnostics | null>(null);
   const [inputBlockNotice, setInputBlockNotice] = useState<string | null>(null);
+  const [controlPauseState, setControlPauseState] = useState<SupportControlPauseState>({
+    paused: false,
+    reason: null,
+    message: null,
+  });
+  const [rateCapNotice, setRateCapNotice] = useState<string | null>(null);
+  const [ctrlAltDelNotice, setCtrlAltDelNotice] = useState<string | null>(null);
+  const [helperSharedDisplay, setHelperSharedDisplay] = useState<{
+    displayId: string | null;
+    label: string | null;
+    disconnected: boolean;
+  } | null>(null);
 
   // WebRTC / Channel Refs
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -325,8 +373,24 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   const inpChannelRef = useRef<RTCDataChannel | null>(null);
   const xferChannelsRef = useRef<Map<number, RTCDataChannel>>(new Map());
   const nextXferIndexRef = useRef<number>(0);
-  const ptrSeqOutRef = useRef<number>(0);
-  const lastPtrSeqInRef = useRef<number>(-1);
+  const ptrSeqOutRef = useRef<number>(1);
+  const inpSeqOutRef = useRef<number>(1);
+  const ptrSeqFilterRef = useRef(createPointerSeqFilter());
+  const heldInputTrackerRef = useRef(createHeldInputTracker());
+  const activeSharedDisplayRef = useRef<{
+    displayId: string | null;
+    label: string | null;
+    disconnected: boolean;
+  } | null>(null);
+  activeSharedDisplayRef.current = activeSharedDisplay;
+  const helperSharedDisplayRef = useRef<{
+    displayId: string | null;
+    label: string | null;
+    disconnected: boolean;
+  } | null>(null);
+  helperSharedDisplayRef.current = helperSharedDisplay;
+  const controlPauseStateRef = useRef<SupportControlPauseState>(controlPauseState);
+  controlPauseStateRef.current = controlPauseState;
 
   // Handshake / Binding Refs
   const recipientPeerHelloRef = useRef<any>(null);
@@ -434,8 +498,10 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     }
     xferChannelsRef.current.clear();
     nextXferIndexRef.current = 0;
-    ptrSeqOutRef.current = 0;
-    lastPtrSeqInRef.current = -1;
+    ptrSeqOutRef.current = 1;
+    inpSeqOutRef.current = 1;
+    ptrSeqFilterRef.current.reset(0);
+    heldInputTrackerRef.current.clear();
   }, []);
 
   const cleanupHelperPeer = useCallback(() => {
@@ -453,6 +519,10 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     helperPeerSdpRef.current = null;
     setHelperVideoConnected(false);
     setIceDiag(null);
+    setControlPauseState({ paused: false, reason: null, message: null });
+    setRateCapNotice(null);
+    setCtrlAltDelNotice(null);
+    setHelperSharedDisplay(null);
     lastSyncedIcePathRef.current = null;
   }, [resetDataChannelRefs]);
 
@@ -490,6 +560,10 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     recipientPeerSdpRef.current = null;
     legacySignalCursorRef.current = 0;
     setIceDiag(null);
+    setInputBlockNotice(null);
+    setControlPauseState({ paused: false, reason: null, message: null });
+    setRateCapNotice(null);
+    setActiveSharedDisplay(null);
     lastSyncedIcePathRef.current = null;
   }, [resetDataChannelRefs]);
 
@@ -563,26 +637,50 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     }
   }, []);
 
-  const sendReliableInputJson = useCallback((obj: Record<string, any>) => {
+  const sendV3InputOp = useCallback((op: SupportV3InputOp) => {
+    const target = getRouteChannelForOp(op.op);
     const dc =
-      inpChannelRef.current && inpChannelRef.current.readyState === "open"
-        ? inpChannelRef.current
-        : ctlChannelRef.current;
+      target === "ptr"
+        ? ptrChannelRef.current && ptrChannelRef.current.readyState === "open"
+          ? ptrChannelRef.current
+          : inpChannelRef.current && inpChannelRef.current.readyState === "open"
+            ? inpChannelRef.current
+            : ctlChannelRef.current
+        : inpChannelRef.current && inpChannelRef.current.readyState === "open"
+          ? inpChannelRef.current
+          : ctlChannelRef.current;
     if (dc && dc.readyState === "open") {
-      dc.send(JSON.stringify(obj));
+      dc.send(JSON.stringify(op));
     }
   }, []);
 
-  const sendUnreliablePointerJson = useCallback((obj: Record<string, any>) => {
-    const dc =
-      ptrChannelRef.current && ptrChannelRef.current.readyState === "open"
-        ? ptrChannelRef.current
-        : inpChannelRef.current;
-    if (dc && dc.readyState === "open") {
-      const seq = ptrSeqOutRef.current;
-      ptrSeqOutRef.current += 1;
-      dc.send(JSON.stringify({ ...obj, seq }));
-    }
+  const releaseHeldHelperInputs = useCallback(
+    (epochOverride?: number, sendOverWire = true) => {
+      const epoch = Number.isInteger(Number(epochOverride))
+        ? Number(epochOverride)
+        : Number(helperSessionRef.current?.controlEpoch || 0);
+      if (!sendOverWire || !helperSessionRef.current?.remoteControlAllowed || epoch < 1) {
+        heldInputTrackerRef.current.clear();
+        return;
+      }
+      const ops = heldInputTrackerRef.current.releaseAll(epoch);
+      for (const releaseOp of ops) {
+        sendV3InputOp(releaseOp);
+      }
+    },
+    [sendV3InputOp]
+  );
+
+  const nextPtrSeq = useCallback(() => {
+    const seq = ptrSeqOutRef.current;
+    ptrSeqOutRef.current += 1;
+    return seq;
+  }, []);
+
+  const nextInpSeq = useCallback(() => {
+    const seq = inpSeqOutRef.current;
+    inpSeqOutRef.current += 1;
+    return seq;
   }, []);
 
   const getOrCreateTransferChannel = useCallback(
@@ -777,39 +875,78 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
             time: new Date().toLocaleTimeString(),
           },
         ]);
-      } else if (msg.kind === "control-consent" && role === "helper") {
+      } else if (
+        (msg.kind === "control-state" || msg.type === "control-state" || msg.kind === "control-consent") &&
+        role === "helper"
+      ) {
+        const nextAllowed = Boolean(msg.allowed);
+        const nextEpoch = Number.isInteger(Number(msg.controlEpoch))
+          ? Number(msg.controlEpoch)
+          : helperSessionRef.current?.controlEpoch || 0;
+        if (!nextAllowed) {
+          heldInputTrackerRef.current.clear();
+          ptrSeqOutRef.current = 1;
+          inpSeqOutRef.current = 1;
+        }
+        if (msg.reason === "RATE_CAP_EXCEEDED") {
+          setRateCapNotice(RATE_CAP_REVOKED_NOTICE);
+        } else if (nextAllowed) {
+          setRateCapNotice(null);
+        }
+        if (msg.activeDisplayId !== undefined || msg.activeDisplayLabel !== undefined || msg.displayDisconnected !== undefined) {
+          setHelperSharedDisplay({
+            displayId: msg.activeDisplayId ? String(msg.activeDisplayId) : null,
+            label: msg.activeDisplayLabel ? String(msg.activeDisplayLabel) : null,
+            disconnected: Boolean(msg.displayDisconnected),
+          });
+        }
         setHelperSession((prev) =>
           prev
             ? {
                 ...prev,
-                remoteControlAllowed: Boolean(msg.allowed),
-                controlEpoch: Number.isInteger(Number(msg.controlEpoch)) ? Number(msg.controlEpoch) : prev.controlEpoch,
+                remoteControlAllowed: nextAllowed,
+                controlEpoch: nextEpoch,
               }
             : null
         );
-      } else if (msg.kind === "input-event" && role === "recipient") {
+      } else if ((msg.type === "control-pause" || msg.kind === "control-pause") && role === "helper") {
+        const paused = Boolean(msg.paused);
+        if (paused) {
+          heldInputTrackerRef.current.clear();
+        }
+        setControlPauseState({
+          paused,
+          reason: msg.reason ? String(msg.reason) : null,
+          message: msg.message ? String(msg.message) : paused ? CONTROL_PAUSE_BANNER : null,
+        });
+      } else if (
+        role === "recipient" &&
+        (msg.op === "mv" || msg.op === "btn" || msg.op === "wh" || msg.op === "key" || msg.op === "txt")
+      ) {
         const activeRec = recipientSessionRef.current;
         if (!activeRec || activeRec.state !== "ACTIVE_VIEW_ONLY" || !activeRec.remoteControlAllowed) {
           return;
         }
-        if (msg.inputKind === "move" && typeof msg.seq === "number") {
-          if (msg.seq <= lastPtrSeqInRef.current) return;
-          lastPtrSeqInRef.current = msg.seq;
+        const opEpoch = Number.isInteger(Number(msg.e)) ? Number(msg.e) : activeRec.controlEpoch;
+        if (msg.op === "mv") {
+          if (!ptrSeqFilterRef.current.accept(msg.s, activeRec.controlEpoch)) {
+            return;
+          }
         }
+        const sharedId = activeSharedDisplayRef.current?.displayId || undefined;
+        const v3Payload =
+          msg.op === "mv" || msg.op === "btn" || msg.op === "wh"
+            ? { ...msg, d: msg.d || sharedId, e: opEpoch, sessionId: activeRec.sessionId, targetToken: activeRec.targetToken }
+            : { ...msg, e: opEpoch, sessionId: activeRec.sessionId, targetToken: activeRec.targetToken };
+
         const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
         if (cy?.injectSupportInput) {
-          const injRes = await cy.injectSupportInput({
-            sessionId: activeRec.sessionId,
-            targetToken: activeRec.targetToken,
-            controlEpoch: Number.isInteger(Number(msg.controlEpoch)) ? Number(msg.controlEpoch) : activeRec.controlEpoch,
-            kind: msg.inputKind,
-            nx: msg.nx,
-            ny: msg.ny,
-            vk: msg.vk,
-            deltaY: msg.deltaY,
-          });
+          const injRes = await cy.injectSupportInput(v3Payload);
           if (injRes?.dropped) {
-            setInputBlockNotice(injRes.error || injRes.reason || "Input blocked by safety lock");
+            if (injRes.reason === "DISPLAY_NOT_FOUND") {
+              setActiveSharedDisplay((prev) => (prev ? { ...prev, disconnected: true } : prev));
+            }
+            setInputBlockNotice(translateSupportError(injRes.reason || injRes.error, "Input blocked by safety lock"));
           }
         }
       } else if (msg.kind === "file-offer") {
@@ -880,6 +1017,37 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         };
       });
 
+      ctl.onopen = () => {
+        if (role !== "recipient") return;
+        const activeRec = recipientSessionRef.current;
+        const disp = activeSharedDisplayRef.current;
+        if (activeRec && ctl.readyState === "open") {
+          ctl.send(
+            JSON.stringify({
+              kind: "control-state",
+              type: "control-state",
+              allowed: activeRec.remoteControlAllowed,
+              controlEpoch: activeRec.controlEpoch,
+              activeDisplayId: disp?.displayId || null,
+              activeDisplayLabel: disp?.label || null,
+              displayDisconnected: Boolean(disp?.disconnected),
+            })
+          );
+          const pauseSnap = controlPauseStateRef.current;
+          if (pauseSnap?.paused) {
+            ctl.send(
+              JSON.stringify({
+                kind: "control-pause",
+                type: "control-pause",
+                paused: true,
+                reason: pauseSnap.reason,
+                message: pauseSnap.message || CONTROL_PAUSE_BANNER,
+              })
+            );
+          }
+        }
+      };
+
       ctlChannelRef.current = ctl;
       ptrChannelRef.current = ptr;
       inpChannelRef.current = inp;
@@ -910,10 +1078,16 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     setIsLoadingSources(true);
     try {
       const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
-      const sources: CaptureSourceItem[] = cy?.getSupportCaptureSources
-        ? await cy.getSupportCaptureSources()
-        : await fetch("/api/support/sources").then((r) => r.json());
+      const [sources, displays] = await Promise.all([
+        cy?.getSupportCaptureSources
+          ? cy.getSupportCaptureSources()
+          : fetch("/api/support/sources").then((r) => r.json()),
+        cy?.getSupportDisplays ? cy.getSupportDisplays() : Promise.resolve([]),
+      ]);
       setCaptureSources(Array.isArray(sources) ? sources : []);
+      if (Array.isArray(displays)) {
+        setHostDisplays(displays);
+      }
     } catch (err: any) {
       setRecipientError(translateSupportError(err?.message));
     } finally {
@@ -1452,6 +1626,17 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
 
     try {
       const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const liveDisplays: SupportDisplayInfo[] = cy?.getSupportDisplays
+        ? await cy.getSupportDisplays().catch(() => hostDisplays)
+        : hostDisplays;
+      if (Array.isArray(liveDisplays)) setHostDisplays(liveDisplays);
+      const matchedDisp = matchCaptureSourceDisplay(captureSources, selectedSourceId, liveDisplays);
+      setActiveSharedDisplay({
+        displayId: matchedDisp.displayId,
+        label: matchedDisp.label,
+        disconnected: matchedDisp.disconnected,
+      });
+
       if (cy?.selectSupportCaptureSource) {
         const sel = await cy.selectSupportCaptureSource({ sourceId: selectedSourceId });
         if (!sel?.ok) {
@@ -1658,24 +1843,164 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
 
     if (res?.ok) {
       const nextEpoch = Number(res.controlEpoch ?? (recipientSession.controlEpoch || 0) + 1);
+      const allowedNow = Boolean(res.remoteControlAllowed);
+      ptrSeqFilterRef.current.reset(nextEpoch);
       setInputBlockNotice(null);
+      if (allowedNow) setRateCapNotice(null);
       setRecipientSession((prev) =>
         prev
           ? {
               ...prev,
-              remoteControlAllowed: Boolean(res.remoteControlAllowed),
+              remoteControlAllowed: allowedNow,
               controlEpoch: nextEpoch,
             }
           : null
       );
+      const disp = activeSharedDisplayRef.current;
       sendCtlJson({
-        kind: "control-consent",
-        allowed: Boolean(res.remoteControlAllowed),
+        kind: "control-state",
+        type: "control-state",
+        allowed: allowedNow,
         controlEpoch: nextEpoch,
+        activeDisplayId: disp?.displayId || null,
+        activeDisplayLabel: disp?.label || null,
+        displayDisconnected: Boolean(disp?.disconnected),
       });
+      if (cy?.getInputBridgeStatus && allowedNow) {
+        const bridgeStatus = await cy.getInputBridgeStatus().catch(() => null);
+        if (bridgeStatus?.controlPaused) {
+          const pausePayload: SupportControlPauseState = {
+            paused: true,
+            reason: bridgeStatus.pauseReason || "SECURE_DESKTOP",
+            message: bridgeStatus.pauseMessage || CONTROL_PAUSE_BANNER,
+          };
+          setControlPauseState(pausePayload);
+          sendCtlJson({ kind: "control-pause", type: "control-pause", ...pausePayload });
+        }
+      }
       loadHostContext();
+    } else if (res) {
+      setRecipientError(translateSupportError(res.code || res.error, "Unable to change remote control state"));
     }
   };
+
+  useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy) return;
+
+    const offPause = cy.onSupportControlPauseChanged
+      ? cy.onSupportControlPauseChanged((evt: any) => {
+          const nextState: SupportControlPauseState = {
+            paused: Boolean(evt?.paused),
+            reason: evt?.reason ? String(evt.reason) : null,
+            message: evt?.message ? String(evt.message) : evt?.paused ? CONTROL_PAUSE_BANNER : null,
+          };
+          setControlPauseState(nextState);
+          if (recipientSessionRef.current?.state === "ACTIVE_VIEW_ONLY") {
+            sendCtlJson({
+              kind: "control-pause",
+              type: "control-pause",
+              paused: nextState.paused,
+              reason: nextState.reason,
+              message: nextState.message,
+            });
+          }
+        })
+      : () => {};
+
+    const offControl = cy.onSupportControlStateChanged
+      ? cy.onSupportControlStateChanged((evt: any) => {
+          const allowedNow = Boolean(evt?.remoteControlAllowed);
+          const nextEpoch = Number.isInteger(Number(evt?.controlEpoch))
+            ? Number(evt.controlEpoch)
+            : Number(recipientSessionRef.current?.controlEpoch || 0) + 1;
+          ptrSeqFilterRef.current.reset(nextEpoch);
+          setRecipientSession((prev) => {
+            if (!prev) return null;
+            if (evt?.sessionId && prev.sessionId !== evt.sessionId) return prev;
+            return {
+              ...prev,
+              remoteControlAllowed: allowedNow,
+              controlEpoch: nextEpoch,
+            };
+          });
+          if (evt?.reason === "RATE_CAP_EXCEEDED") {
+            setRateCapNotice(RATE_CAP_REVOKED_NOTICE);
+          } else if (allowedNow) {
+            setRateCapNotice(null);
+          }
+          const disp = activeSharedDisplayRef.current;
+          sendCtlJson({
+            kind: "control-state",
+            type: "control-state",
+            allowed: allowedNow,
+            controlEpoch: nextEpoch,
+            activeDisplayId: disp?.displayId || null,
+            activeDisplayLabel: disp?.label || null,
+            displayDisconnected: Boolean(disp?.disconnected),
+            reason: evt?.reason || null,
+          });
+          loadHostContext();
+        })
+      : () => {};
+
+    return () => {
+      offPause();
+      offControl();
+    };
+  }, [loadHostContext, sendCtlJson]);
+
+  const isRecipientSharingActive = recipientSession?.state === "ACTIVE_VIEW_ONLY";
+  useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!isRecipientSharingActive || !cy?.getSupportDisplays) return;
+
+    const checkDisplays = async () => {
+      try {
+        const activeRec = recipientSessionRef.current;
+        if (!activeRec || activeRec.state !== "ACTIVE_VIEW_ONLY") return;
+        const list: SupportDisplayInfo[] = await cy.getSupportDisplays();
+        if (!Array.isArray(list)) return;
+        setHostDisplays(list);
+        const currentDisp = activeSharedDisplayRef.current;
+        if (!currentDisp?.displayId) return;
+        const stillExists = list.some((d) => String(d.id) === String(currentDisp.displayId));
+        if (stillExists !== !currentDisp.disconnected) {
+          const nextDisp = { ...currentDisp, disconnected: !stillExists };
+          setActiveSharedDisplay(nextDisp);
+          sendCtlJson({
+            kind: "control-state",
+            type: "control-state",
+            allowed: activeRec.remoteControlAllowed,
+            controlEpoch: activeRec.controlEpoch,
+            activeDisplayId: nextDisp.displayId,
+            activeDisplayLabel: nextDisp.label,
+            displayDisconnected: nextDisp.disconnected,
+          });
+        }
+      } catch (_) {}
+    };
+
+    const timer = setInterval(checkDisplays, 4000);
+    return () => clearInterval(timer);
+  }, [isRecipientSharingActive, sendCtlJson]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (!helperSession?.remoteControlAllowed) {
+      heldInputTrackerRef.current.clear();
+      return;
+    }
+    const onVisibility = () => {
+      if (document.hidden) {
+        releaseHeldHelperInputs(helperSession.controlEpoch, true);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [helperSession?.remoteControlAllowed, helperSession?.controlEpoch, releaseHeldHelperInputs]);
 
   const handleVerifyLegacyInvite = async () => {
     setRecipientError(null);
@@ -1946,21 +2271,158 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     setActiveTransfer((prev) => (prev ? { ...prev, status: "CANCELLED" } : null));
   };
 
-  const forwardPointerInput = (
-    inputKind: "move" | "click" | "dblclick" | "rightclick",
-    e: React.MouseEvent<HTMLVideoElement>
-  ) => {
+  const handleVideoMouseMove = (e: React.MouseEvent<HTMLVideoElement>) => {
+    if (!helperSession?.remoteControlAllowed || !helperVideoConnected || controlPauseState.paused) return;
+    const norm = computeVideoContentNormalizedPoint({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      rect: e.currentTarget.getBoundingClientRect(),
+      videoWidth: e.currentTarget.videoWidth,
+      videoHeight: e.currentTarget.videoHeight,
+    });
+    if (!norm.valid || !norm.insideContent) return;
+    sendV3InputOp(
+      buildPointerMoveOp({
+        d: helperSharedDisplayRef.current?.displayId,
+        x: norm.x,
+        y: norm.y,
+        e: helperSession.controlEpoch,
+        s: nextPtrSeq(),
+      })
+    );
+  };
+
+  const handleVideoMouseDown = (e: React.MouseEvent<HTMLVideoElement>) => {
+    if (!helperSession?.remoteControlAllowed || !helperVideoConnected || controlPauseState.paused) return;
+    e.currentTarget.focus();
+    const b = mapDomMouseButton(e.button);
+    if (!b) return;
+    const norm = computeVideoContentNormalizedPoint({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      rect: e.currentTarget.getBoundingClientRect(),
+      videoWidth: e.currentTarget.videoWidth,
+      videoHeight: e.currentTarget.videoHeight,
+    });
+    if (!norm.valid || !norm.insideContent) return;
+    heldInputTrackerRef.current.trackButton(b, true);
+    sendV3InputOp(
+      buildMouseButtonOp({
+        b,
+        dn: true,
+        d: helperSharedDisplayRef.current?.displayId,
+        x: norm.x,
+        y: norm.y,
+        e: helperSession.controlEpoch,
+        s: nextInpSeq(),
+      })
+    );
+  };
+
+  const handleVideoMouseUp = (e: React.MouseEvent<HTMLVideoElement>) => {
     if (!helperSession?.remoteControlAllowed || !helperVideoConnected) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    const payload = { kind: "input-event", inputKind, nx, ny, controlEpoch: helperSession.controlEpoch };
-    if (inputKind === "move") {
-      sendUnreliablePointerJson(payload);
-    } else {
-      sendReliableInputJson(payload);
+    const b = mapDomMouseButton(e.button);
+    if (!b) return;
+    const norm = computeVideoContentNormalizedPoint({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      rect: e.currentTarget.getBoundingClientRect(),
+      videoWidth: e.currentTarget.videoWidth,
+      videoHeight: e.currentTarget.videoHeight,
+    });
+    heldInputTrackerRef.current.trackButton(b, false);
+    if (controlPauseState.paused) return;
+    sendV3InputOp(
+      buildMouseButtonOp({
+        b,
+        dn: false,
+        d: helperSharedDisplayRef.current?.displayId,
+        x: norm.valid ? norm.x : undefined,
+        y: norm.valid ? norm.y : undefined,
+        e: helperSession.controlEpoch,
+        s: nextInpSeq(),
+      })
+    );
+  };
+
+  const handleVideoWheel = (e: React.WheelEvent<HTMLVideoElement>) => {
+    if (!helperSession?.remoteControlAllowed || !helperVideoConnected || controlPauseState.paused) return;
+    const norm = computeVideoContentNormalizedPoint({
+      clientX: e.clientX,
+      clientY: e.clientY,
+      rect: e.currentTarget.getBoundingClientRect(),
+      videoWidth: e.currentTarget.videoWidth,
+      videoHeight: e.currentTarget.videoHeight,
+    });
+    const dx = e.deltaX !== 0 ? Math.sign(e.deltaX) * 120 : 0;
+    const dy = e.deltaY !== 0 ? -Math.sign(e.deltaY) * 120 : 0;
+    if (dx === 0 && dy === 0) return;
+    sendV3InputOp(
+      buildWheelOp({
+        dx,
+        dy,
+        d: helperSharedDisplayRef.current?.displayId,
+        x: norm.valid && norm.insideContent ? norm.x : undefined,
+        y: norm.valid && norm.insideContent ? norm.y : undefined,
+        e: helperSession.controlEpoch,
+        s: nextInpSeq(),
+      })
+    );
+  };
+
+  const handleVideoKey = (isDown: boolean, e: React.KeyboardEvent<HTMLVideoElement>) => {
+    if (!helperSession?.remoteControlAllowed || !helperVideoConnected) return;
+    if (!isDown) {
+      const builtUp = buildKeyOrTextOp({
+        event: {
+          code: e.code,
+          key: e.key,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          metaKey: e.metaKey,
+          isComposing: e.nativeEvent?.isComposing,
+        },
+        isDown: false,
+        controlEpoch: helperSession.controlEpoch,
+        seq: nextInpSeq(),
+      });
+      if (builtUp.ok && builtUp.payload.op === "key") {
+        e.preventDefault();
+        heldInputTrackerRef.current.trackKey(builtUp.payload.code, false);
+        if (!controlPauseState.paused) {
+          sendV3InputOp(builtUp.payload);
+        }
+      }
+      return;
     }
+
+    if (controlPauseState.paused) return;
+    const built = buildKeyOrTextOp({
+      event: {
+        code: e.code,
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        metaKey: e.metaKey,
+        isComposing: e.nativeEvent?.isComposing,
+      },
+      isDown: true,
+      controlEpoch: helperSession.controlEpoch,
+      seq: nextInpSeq(),
+    });
+    if (!built.ok) {
+      if (built.blocked && built.message) {
+        e.preventDefault();
+        setCtrlAltDelNotice(built.message);
+      }
+      return;
+    }
+    e.preventDefault();
+    setCtrlAltDelNotice(null);
+    if (built.payload.op === "key") {
+      heldInputTrackerRef.current.trackKey(built.payload.code, true);
+    }
+    sendV3InputOp(built.payload);
   };
 
   const handleExportAuditJson = () => {
@@ -2183,6 +2645,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                 {recipientSession.remoteControlAllowed
                   ? "Mouse & keyboard control ON (CyberShield prompts & windows remain locked)"
                   : "Remote input blocked · Audio disabled"}
+                {activeSharedDisplay?.label ? ` · Screen: ${activeSharedDisplay.label}` : ""}
                 {inputBlockNotice ? ` · Protected: ${inputBlockNotice}` : ""}
               </div>
             </div>
@@ -2205,6 +2668,46 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
               <span>Stop Sharing Immediately</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Live UIPI / Secure-Desktop Pause Banner (Visible on Both Recipient & Helper) */}
+      {(recipientSession?.state === "ACTIVE_VIEW_ONLY" || helperSession?.state === "ACTIVE_VIEW_ONLY") &&
+        controlPauseState.paused && (
+          <div
+            role="alert"
+            className="rounded-2xl border-2 border-amber-500/50 bg-amber-500/15 px-4 py-3 flex items-center gap-3 text-xs font-semibold text-amber-900 dark:text-amber-200"
+          >
+            <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>{controlPauseState.message || CONTROL_PAUSE_BANNER}</span>
+          </div>
+        )}
+
+      {/* Rate-Cap Auto-Revoke Notice */}
+      {(recipientSession?.state === "ACTIVE_VIEW_ONLY" || helperSession?.state === "ACTIVE_VIEW_ONLY") && rateCapNotice && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <span>{rateCapNotice}</span>
+          <button
+            type="button"
+            onClick={() => setRateCapNotice(null)}
+            className="text-[11px] font-semibold underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Disconnected Shared Display Warning */}
+      {recipientSession?.state === "ACTIVE_VIEW_ONLY" && activeSharedDisplay?.disconnected && (
+        <div
+          role="alert"
+          className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 flex items-center gap-2 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span>{translateSupportError("DISPLAY_NOT_FOUND")}</span>
         </div>
       )}
 
@@ -2976,53 +3479,46 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-                <div className="lg:col-span-8 relative rounded-2xl overflow-hidden border bg-slate-950 aspect-video flex items-center justify-center" style={{ borderColor: "var(--cs-border)" }}>
-                  <video
-                    ref={remoteVideoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    tabIndex={0}
-                    onMouseMove={(e) => forwardPointerInput("move", e)}
-                    onClick={(e) => forwardPointerInput("click", e)}
-                    onDoubleClick={(e) => forwardPointerInput("dblclick", e)}
-                    onContextMenu={(e) => {
-                      if (helperSession.remoteControlAllowed) {
-                        e.preventDefault();
-                        forwardPointerInput("rightclick", e);
-                      }
-                    }}
-                    onWheel={(e) => {
-                      if (helperSession.remoteControlAllowed) {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const nx = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : undefined;
-                        const ny = rect.height > 0 ? Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)) : undefined;
-                        sendReliableInputJson({
-                          kind: "input-event",
-                          inputKind: "wheel",
-                          nx,
-                          ny,
-                          deltaY: -Math.sign(e.deltaY) * 120,
-                          controlEpoch: helperSession.controlEpoch,
-                        });
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (helperSession.remoteControlAllowed && e.key.length === 1) {
-                        sendReliableInputJson({
-                          kind: "input-event",
-                          inputKind: "key",
-                          vk: e.key.toUpperCase().charCodeAt(0),
-                          controlEpoch: helperSession.controlEpoch,
-                        });
-                      }
-                    }}
-                    className={`w-full h-full object-contain ${helperSession.remoteControlAllowed ? "cursor-crosshair" : "cursor-default"}`}
-                  />
-                  {!helperVideoConnected && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300 text-xs">
-                      <Loader2 className="w-5 h-5 animate-spin text-[#2F5BFF]" />
-                      <span>Waiting for shared video stream...</span>
+                <div className="lg:col-span-8 space-y-2">
+                  <div className="relative rounded-2xl overflow-hidden border bg-slate-950 aspect-video flex items-center justify-center" style={{ borderColor: "var(--cs-border)" }}>
+                    <video
+                      ref={remoteVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      tabIndex={0}
+                      onMouseMove={handleVideoMouseMove}
+                      onMouseDown={handleVideoMouseDown}
+                      onMouseUp={handleVideoMouseUp}
+                      onContextMenu={(e) => {
+                        if (helperSession.remoteControlAllowed) {
+                          e.preventDefault();
+                        }
+                      }}
+                      onWheel={handleVideoWheel}
+                      onKeyDown={(e) => handleVideoKey(true, e)}
+                      onKeyUp={(e) => handleVideoKey(false, e)}
+                      onBlur={() => releaseHeldHelperInputs(helperSession.controlEpoch, true)}
+                      className={`w-full h-full object-contain outline-none ${helperSession.remoteControlAllowed ? "cursor-crosshair" : "cursor-default"}`}
+                    />
+                    {!helperVideoConnected && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300 text-xs">
+                        <Loader2 className="w-5 h-5 animate-spin text-[#2F5BFF]" />
+                        <span>Waiting for shared video stream...</span>
+                      </div>
+                    )}
+                  </div>
+                  {(ctrlAltDelNotice || helperSharedDisplay?.label || helperSharedDisplay?.disconnected) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                      {helperSharedDisplay?.label && (
+                        <span>
+                          Screen: <strong>{helperSharedDisplay.label}</strong>
+                          {helperSharedDisplay.disconnected ? " (disconnected — awaiting updated screen)" : ""}
+                        </span>
+                      )}
+                      {ctrlAltDelNotice && (
+                        <span className="text-amber-700 dark:text-amber-300 font-medium">{ctrlAltDelNotice}</span>
+                      )}
                     </div>
                   )}
                 </div>
