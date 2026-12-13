@@ -14,8 +14,8 @@ CyberShield (`v1.0.0`) is an offline-first Windows desktop security workstation 
   - Streaming SHA-256, PE32/PE32+ header & `W+X` entropy inspector (`backend/peAnalyzer.js`), Windows Authenticode check, YARA-style & directory catch-up scheduled scans, optional VirusTotal lookup, XOR-neutralized Quarantine Vault, and CSV/JSON exports.
 - **Email Phishing Defense & Manifest V3 Extension (`Email Security`, `extension/`)**:
   - RFC 5322 `.eml` analyzer, SPF/DKIM/DMARC evaluation, Punycode/homoglyph brand detection, OAuth Gmail/Outlook sync (`safeStorage`), and Chrome/Edge Webmail Extension calling the hardened `127.0.0.1:18492` bridge.
-- **Incident Kanban & Consent-Gated Remediation (`Incidents`, `Remediation Center`)**:
-  - Persistent SQLite Kanban stages (`NEW`/`INVESTIGATING`/`CONTAINED`/`RESOLVED`), UAC-delegated `netsh` IP firewall blocking + Undo, safe PID-reuse-checked `Kill Process`, allowlists, blocked senders, and SHA-256 chained `policy_audit`.
+- **Incident Kanban, Encrypted Backups & Consent-Gated Remediation (`Incidents`, `Remediation Center`, `Settings`)**:
+  - Persistent SQLite Kanban stages (`NEW`/`INVESTIGATING`/`CONTAINED`/`RESOLVED`), UAC-delegated `netsh` IP firewall blocking + Undo, safe PID-reuse-checked `Kill Process`, allowlists, blocked senders, SHA-256 chained `policy_audit`, and passphrase-encrypted `.csbackup` (`v2: scrypt N=131072 / 2^17, r=8, p=1` + `AES-256-GCM` with `v1 N=16384` compatibility).
 - **Multi-Device Fleet & Attended Remote Support (`My Devices`, `Remote Support`)**:
   - Opt-in LAN HTTPS receiver (`:18495`) with self-signed TLS & SHA-256 fingerprint pinning, single-use `CS-*`/`SUP-*` codes, zero-shell cross-platform Companion Agent (`agent/cybershield-agent.js`), consent-gated WebRTC screen sharing (`viewOnly: true` default), Privacy Mask, SHA-256 verified DataChannel file transfer, `coturn` TURN config, and Kill Switch.
 - **Opt-In Bounded Compute Pool & Security Toolkit (`Compute Pool`, `Security Toolkit`)**:

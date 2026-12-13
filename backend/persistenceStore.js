@@ -7,6 +7,64 @@ const {
   getSqlitePragmaStatusFromClient,
 } = require('./db');
 
+const BACKUP_KDF_V2 = Object.freeze({
+  algorithm: 'scrypt',
+  N: 131072,
+  r: 8,
+  p: 1,
+  keyLen: 32,
+});
+
+const BACKUP_KDF_V1_LEGACY = Object.freeze({
+  algorithm: 'scrypt',
+  N: 16384,
+  r: 8,
+  p: 1,
+  keyLen: 32,
+});
+
+const BACKUP_SCRYPT_MAXMEM = 256 * 1024 * 1024;
+
+let APP_VERSION = '1.0.0';
+try {
+  const pkg = require('../package.json');
+  if (pkg && typeof pkg.version === 'string' && pkg.version.trim()) {
+    APP_VERSION = pkg.version.trim();
+  }
+} catch (_) {}
+
+function validateScryptKdfParams(kdf) {
+  if (!kdf || typeof kdf !== 'object' || Array.isArray(kdf)) {
+    return { ok: false, error: 'Backup header is missing valid KDF parameters' };
+  }
+  if (kdf.algorithm !== 'scrypt') {
+    return { ok: false, error: `Unsupported backup KDF algorithm: ${String(kdf.algorithm || 'unknown')}` };
+  }
+  const N = kdf.N;
+  const r = kdf.r;
+  const p = kdf.p;
+  const keyLen = kdf.keyLen;
+  if (typeof N === 'number' && typeof r === 'number' && typeof p === 'number' && 128 * N * r * p > BACKUP_SCRYPT_MAXMEM) {
+    return { ok: false, error: 'Backup KDF parameters exceed safe memory bounds' };
+  }
+  if (!Number.isInteger(N) || N < 16384 || N > 262144 || (N & (N - 1)) !== 0) {
+    return { ok: false, error: 'Backup KDF cost N must be a power of 2 between 16384 and 262144' };
+  }
+  if (!Number.isInteger(r) || r < 1 || r > 16) {
+    return { ok: false, error: 'Backup KDF block size r must be between 1 and 16' };
+  }
+  if (!Number.isInteger(p) || p < 1 || p > 4) {
+    return { ok: false, error: 'Backup KDF parallelization p must be between 1 and 4' };
+  }
+  if (keyLen !== 32) {
+    return { ok: false, error: 'Backup KDF keyLen must be 32 bytes' };
+  }
+  if (128 * N * r * p > BACKUP_SCRYPT_MAXMEM) {
+    return { ok: false, error: 'Backup KDF parameters exceed safe memory bounds' };
+  }
+  return { ok: true, params: { algorithm: 'scrypt', N, r, p, keyLen } };
+}
+
 let PrismaClientCtor = null;
 function loadPrismaClientCtor() {
   if (PrismaClientCtor) return PrismaClientCtor;
@@ -1295,7 +1353,7 @@ class PersistenceStore {
     return { ok: true, counts };
   }
 
-  // --- Encrypted .csbackup Export & Restore (AES-256-GCM + scryptSync) ---
+  // --- Encrypted .csbackup Export & Restore (v2: AES-256-GCM AAD + scrypt N=131072, v1 legacy N=16384 supported) ---
   async exportEncryptedBackup(passphrase) {
     if (!this.isReady()) return { ok: false, error: 'Database not initialized' };
     if (typeof passphrase !== 'string' || passphrase.length < 6) {
@@ -1303,9 +1361,10 @@ class PersistenceStore {
     }
 
     const p = this._requireClient();
+    const exportedAt = new Date().toISOString();
     const snapshot = {
-      schemaVersion: 1,
-      exportedAt: new Date().toISOString(),
+      schemaVersion: 2,
+      exportedAt,
       tables: {
         compute_jobs: await p.$queryRawUnsafe(`SELECT * FROM compute_jobs`),
         credit_ledger: await p.$queryRawUnsafe(`SELECT * FROM credit_ledger`),
@@ -1326,25 +1385,48 @@ class PersistenceStore {
     );
     const salt = crypto.randomBytes(16);
     const iv = crypto.randomBytes(12);
-    const key = crypto.scryptSync(passphrase, salt, 32, { N: 16384, r: 8, p: 1 });
+    const header = {
+      format: 'cybershield-backup',
+      formatVersion: 2,
+      cipher: 'aes-256-gcm',
+      kdf: {
+        algorithm: BACKUP_KDF_V2.algorithm,
+        N: BACKUP_KDF_V2.N,
+        r: BACKUP_KDF_V2.r,
+        p: BACKUP_KDF_V2.p,
+        keyLen: BACKUP_KDF_V2.keyLen,
+      },
+      salt: salt.toString('base64'),
+      iv: iv.toString('base64'),
+      exportedAt,
+      appVersion: APP_VERSION,
+    };
+
+    const key = crypto.scryptSync(passphrase, salt, BACKUP_KDF_V2.keyLen, {
+      N: BACKUP_KDF_V2.N,
+      r: BACKUP_KDF_V2.r,
+      p: BACKUP_KDF_V2.p,
+      maxmem: BACKUP_SCRYPT_MAXMEM,
+    });
 
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(Buffer.from(canonicalJson(header), 'utf8'));
     const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
     const tag = cipher.getAuthTag();
 
     const envelope = {
-      format: 'cybershield-backup',
-      version: 1,
-      kdf: 'scrypt',
-      cipher: 'aes-256-gcm',
-      saltHex: salt.toString('hex'),
-      ivHex: iv.toString('hex'),
-      tagHex: tag.toString('hex'),
-      ciphertextBase64: ciphertext.toString('base64'),
-      createdAt: new Date().toISOString(),
+      ...header,
+      tag: tag.toString('base64'),
+      ciphertext: ciphertext.toString('base64'),
     };
 
-    return { ok: true, content: JSON.stringify(envelope, null, 2), envelope };
+    return {
+      ok: true,
+      formatVersion: 2,
+      kdf: { ...BACKUP_KDF_V2 },
+      content: JSON.stringify(envelope, null, 2),
+      envelope,
+    };
   }
 
   async restoreEncryptedBackup(rawContent, passphrase) {
@@ -1360,24 +1442,104 @@ class PersistenceStore {
       return { ok: false, error: 'Malformed .csbackup file (invalid JSON)' };
     }
 
-    if (!envelope || envelope.format !== 'cybershield-backup' || !envelope.saltHex || !envelope.ivHex || !envelope.tagHex || !envelope.ciphertextBase64) {
+    if (!envelope || typeof envelope !== 'object') {
       return { ok: false, error: 'Unsupported or corrupted .csbackup envelope' };
     }
 
-    let snapshot;
-    try {
-      const salt = Buffer.from(envelope.saltHex, 'hex');
-      const iv = Buffer.from(envelope.ivHex, 'hex');
-      const tag = Buffer.from(envelope.tagHex, 'hex');
-      const ciphertext = Buffer.from(envelope.ciphertextBase64, 'base64');
-      const key = crypto.scryptSync(passphrase, salt, 32, { N: 16384, r: 8, p: 1 });
+    const isV2 =
+      envelope.formatVersion === 2 ||
+      envelope.version === 2 ||
+      (envelope.header && envelope.header.formatVersion === 2);
+    const isV1Legacy =
+      !isV2 &&
+      envelope.format === 'cybershield-backup' &&
+      (envelope.version === 1 || envelope.version === undefined) &&
+      typeof envelope.saltHex === 'string' &&
+      typeof envelope.ivHex === 'string' &&
+      typeof envelope.tagHex === 'string' &&
+      typeof envelope.ciphertextBase64 === 'string';
 
-      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-      decipher.setAuthTag(tag);
-      const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-      snapshot = JSON.parse(plaintext);
-    } catch (_) {
-      return { ok: false, error: 'Wrong passphrase or tampered .csbackup integrity check failed' };
+    let snapshot;
+    let detectedFormatVersion;
+    let detectedKdf;
+
+    if (isV2) {
+      const hdrSource = envelope.header && typeof envelope.header === 'object' ? envelope.header : envelope;
+      if (hdrSource.format !== 'cybershield-backup' || hdrSource.cipher !== 'aes-256-gcm') {
+        return { ok: false, error: 'Unsupported v2 .csbackup format or cipher' };
+      }
+      if (
+        typeof hdrSource.salt !== 'string' ||
+        typeof hdrSource.iv !== 'string' ||
+        typeof envelope.tag !== 'string' ||
+        typeof envelope.ciphertext !== 'string'
+      ) {
+        return { ok: false, error: 'Corrupted v2 .csbackup header fields' };
+      }
+
+      const kdfCheck = validateScryptKdfParams(hdrSource.kdf);
+      if (!kdfCheck.ok) {
+        return { ok: false, error: kdfCheck.error };
+      }
+      detectedFormatVersion = 2;
+      detectedKdf = kdfCheck.params;
+
+      const aadHeader = {
+        format: hdrSource.format,
+        formatVersion: hdrSource.formatVersion,
+        cipher: hdrSource.cipher,
+        kdf: hdrSource.kdf,
+        salt: hdrSource.salt,
+        iv: hdrSource.iv,
+        exportedAt: hdrSource.exportedAt,
+        ...(hdrSource.appVersion !== undefined ? { appVersion: hdrSource.appVersion } : {}),
+      };
+
+      try {
+        const salt = Buffer.from(hdrSource.salt, 'base64');
+        const iv = Buffer.from(hdrSource.iv, 'base64');
+        const tag = Buffer.from(envelope.tag, 'base64');
+        const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+        if (salt.length < 8 || iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) {
+          return { ok: false, error: 'Invalid binary lengths in v2 .csbackup envelope' };
+        }
+        const key = crypto.scryptSync(passphrase, salt, detectedKdf.keyLen, {
+          N: detectedKdf.N,
+          r: detectedKdf.r,
+          p: detectedKdf.p,
+          maxmem: BACKUP_SCRYPT_MAXMEM,
+        });
+        const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+        decipher.setAAD(Buffer.from(canonicalJson(aadHeader), 'utf8'));
+        decipher.setAuthTag(tag);
+        const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+        snapshot = JSON.parse(plaintext);
+      } catch (_) {
+        return { ok: false, error: 'Wrong passphrase or tampered .csbackup integrity check failed' };
+      }
+    } else if (isV1Legacy) {
+      detectedFormatVersion = 1;
+      detectedKdf = { ...BACKUP_KDF_V1_LEGACY };
+      try {
+        const salt = Buffer.from(envelope.saltHex, 'hex');
+        const iv = Buffer.from(envelope.ivHex, 'hex');
+        const tag = Buffer.from(envelope.tagHex, 'hex');
+        const ciphertext = Buffer.from(envelope.ciphertextBase64, 'base64');
+        const key = crypto.scryptSync(passphrase, salt, BACKUP_KDF_V1_LEGACY.keyLen, {
+          N: BACKUP_KDF_V1_LEGACY.N,
+          r: BACKUP_KDF_V1_LEGACY.r,
+          p: BACKUP_KDF_V1_LEGACY.p,
+          maxmem: BACKUP_SCRYPT_MAXMEM,
+        });
+        const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+        decipher.setAuthTag(tag);
+        const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+        snapshot = JSON.parse(plaintext);
+      } catch (_) {
+        return { ok: false, error: 'Wrong passphrase or tampered .csbackup integrity check failed' };
+      }
+    } else {
+      return { ok: false, error: 'Unsupported or corrupted .csbackup envelope' };
     }
 
     const t = snapshot?.tables;
@@ -1500,11 +1662,21 @@ class PersistenceStore {
     await this.appendPolicyAudit({
       itemId: 'system-backup',
       status: 'ACKNOWLEDGED',
-      actionLabel: 'Restored encrypted .csbackup archive',
-      details: { restoredCounts, backupExportedAt: snapshot.exportedAt || null },
+      actionLabel: `Restored encrypted .csbackup archive (v${detectedFormatVersion})`,
+      details: {
+        restoredCounts,
+        formatVersion: detectedFormatVersion,
+        kdf: detectedKdf,
+        backupExportedAt: snapshot.exportedAt || null,
+      },
     });
 
-    return { ok: true, restoredCounts };
+    return {
+      ok: true,
+      formatVersion: detectedFormatVersion,
+      kdf: detectedKdf,
+      restoredCounts,
+    };
   }
 
   // --- Wipe All User Data ---
@@ -2158,4 +2330,8 @@ module.exports = {
   persistenceStore,
   canonicalJson,
   computeChainHash,
+  BACKUP_KDF_V2,
+  BACKUP_KDF_V1_LEGACY,
+  BACKUP_SCRYPT_MAXMEM,
+  validateScryptKdfParams,
 };

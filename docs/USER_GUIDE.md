@@ -32,7 +32,7 @@ CyberShield opens cleanly into a light-first glassmorphism workspace (toggle Lig
 
 ## 3. Backups (`.csbackup`) & Audit Chain Verification
 
-1. **Encrypted Backups**: In **Settings → Privacy, Retention & Backup**, enter a passphrase (min 6 chars) and click **Export .csbackup** to save a `PBKDF2-SHA256` (120k) + `AES-256-GCM` authenticated archive. Restore using **Restore .csbackup** + passphrase.
+1. **Encrypted Backups**: In **Settings → Privacy, Retention & Backup**, enter a passphrase (min 6 chars) and click **Export .csbackup** to save a `v2` `scrypt` (`N=131072` / `2^17`, `r=8`, `p=1`, explicit `maxmem`) + `AES-256-GCM` authenticated archive with header integrity verification. **Restore .csbackup** also remains backwards-compatible with legacy `v1` (`N=16384`) backups.
 2. **Audit Integrity**: In **Settings → Tamper-Evident Audit Log Integrity & Trail**, click **Verify audit log integrity** to walk every row in `policy_audit` and `remote_support_audit` verifying SHA-256 links from `GENESIS`.
 
 ---

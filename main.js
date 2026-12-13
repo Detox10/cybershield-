@@ -1824,7 +1824,11 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
       itemId: 'system-backup',
       status: 'ACKNOWLEDGED',
       actionLabel: 'Exported encrypted .csbackup archive',
-      details: { fileName: path.basename(result.filePath) },
+      details: {
+        fileName: path.basename(result.filePath),
+        formatVersion: enc.formatVersion || 2,
+        kdf: enc.kdf?.algorithm || 'scrypt',
+      },
     });
     return { ok: true, filePath: result.filePath };
   });

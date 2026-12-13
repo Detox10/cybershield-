@@ -115,7 +115,7 @@ CyberShield is an **all-in-one, offline-first security and system health control
 | File | Responsibility |
 | --- | --- |
 | `db.js` | Initializes SQLite Prisma client pointing to `%APPDATA%\cybershield\cybershield.db` (`file:` URL). |
-| `persistenceStore.js` | Versioned SQLite migrations (`v1`–`v4`), CRUD for 19 tables, append-only SHA-256 `policy_audit` & `remote_support_audit` hash chains + integrity verifier, `scrypt` + AES-256-GCM `.csbackup` export/restore, `localStorage` migration, wipe all data. |
+| `persistenceStore.js` | Versioned SQLite migrations (`v1`–`v5`), WAL/busy_timeout pragmas, CRUD for 19 tables, append-only SHA-256 `policy_audit` & `remote_support_audit` hash chains + integrity verifier, `scrypt` (`N=131072` v2 + `N=16384` v1 fallback) + AES-256-GCM `.csbackup` export/restore, `localStorage` migration, wipe all data. |
 | `ipcValidation.js` | Zod schemas for IPC payloads (`filePathSchema`, `blockIpSchema`, `killProcessSchema`, `wingetUpgradeSchema`, etc.). |
 | `telemetry.js` | Differential CPU (`os.cpus()`), RAM (`os.totalmem()/freemem()`), disk (`fs.statfsSync`), network throughput (`netstat -e`), `tasklist`, `netstat -ano -p tcp` (`ESTABLISHED` + `LISTENING` + PID name), visibility polling pause (`setPollingPaused`). |
 | `psQueue.js` | Global OS command concurrency semaphore (`maxConcurrent = 2`) + TTL single-flight cache for PowerShell calls. |
@@ -208,7 +208,7 @@ CyberShield is an **all-in-one, offline-first security and system health control
 9. **Consent-Gated Remediation Center & Encrypted `.csbackup`**:
    - *UI*: **Incidents → Remediation Center** (Block IP, Kill Process inspect, Allowlists, Blocked Senders, Action History + Undo); **Settings** Export/Restore `.csbackup` + Delete all data.
    - *Files*: `remediationManager.js`, `persistenceStore.js`, `RemediationCenterView.tsx`, `ConsentConfirmDialog.tsx`, `SettingsFlow.tsx`.
-   - *Mechanics*: Every mutation opens `ConsentConfirmDialog`, executes (`netsh` delegated cleanly via `Start-Process -Verb RunAs` keeping Electron non-admin; `Stop-Process` verifies executable path + start-time + `CRITICAL_PROCESS_DENYLIST`), records `remediation_actions` + `policy_audit`, and supports 1-click Undo. `.csbackup` derives a 32-byte key via `crypto.scryptSync(passphrase, salt, 32, { N: 16384, r: 8, p: 1 })` and encrypts JSON bundles with `AES-256-GCM` auth tag.
+   - *Mechanics*: Every mutation opens `ConsentConfirmDialog`, executes (`netsh` delegated cleanly via `Start-Process -Verb RunAs` keeping Electron non-admin; `Stop-Process` verifies executable path + start-time + `CRITICAL_PROCESS_DENYLIST`), records `remediation_actions` + `policy_audit`, and supports 1-click Undo. `.csbackup` v2 derives a 32-byte key via `crypto.scryptSync(passphrase, salt, 32, { N: 131072, r: 8, p: 1, maxmem: 256 MiB })` and encrypts JSON bundles with `AES-256-GCM` AAD header authentication (while retaining `v1 N=16384` legacy restore compatibility).
 10. **Security Hardening**:
     - *Files*: `main.js`, `preload.js`, `backend/ipcValidation.js`, `backend/securityStore.js`, `backend/updateManager.js`, `scripts/generate_csp_hashes.js`, `scripts/generate_sbom.js`, `src/app/page.tsx`.
     - *Mechanics*: Hash-locked `script-src` (`'sha256-...'`, zero `'unsafe-inline'`/`'unsafe-eval'`), `sandbox: true`, Zod IPC checks, `safeStorage` (or CSPRNG key) API keystore, browser-only block screen, unsigned updater lock, CycloneDX 1.5 SBOM.
