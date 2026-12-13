@@ -23,6 +23,7 @@ import {
   AlertTriangle,
   Trash2,
   Lock,
+  FlaskConical,
 } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
 import { downloadCsvFile, downloadJsonFile } from "@/lib/exportUtils";
@@ -107,6 +108,9 @@ export const SettingsFlow: React.FC = () => {
   const [weeklyReportEnabled, setWeeklyReportEnabled] = useState(false);
   const [geoIpStatus, setGeoIpStatus] = useState<any>(null);
   const [testingChannel, setTestingChannel] = useState<string | null>(null);
+  const [labsComputeEnabled, setLabsComputeEnabled] = useState<boolean>(false);
+  const [labsLoaded, setLabsLoaded] = useState<boolean>(false);
+  const [isUpdatingLabs, setIsUpdatingLabs] = useState<boolean>(false);
 
   const handleVerifyIntegrity = async () => {
     setIsVerifyingIntegrity(true);
@@ -259,12 +263,63 @@ export const SettingsFlow: React.FC = () => {
       if (cy?.getUpdateStatus) {
         setUpdateStatus(await cy.getUpdateStatus());
       }
+      if (cy?.getLabsFlags) {
+        const labs = await cy.getLabsFlags();
+        setLabsComputeEnabled(Boolean(labs?.computePoolEnabled));
+      }
     } catch (_) {}
   };
 
   useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (cy?.getLabsFlags) {
+      cy.getLabsFlags()
+        .then((labs: any) => {
+          setLabsComputeEnabled(Boolean(labs?.computePoolEnabled));
+          setLabsLoaded(true);
+        })
+        .catch(() => setLabsLoaded(true));
+    } else {
+      setLabsLoaded(true);
+    }
     loadKeychainAndAudit();
+    if (cy?.onLabsFlagsChanged) {
+      return cy.onLabsFlagsChanged((flags: any) => {
+        setLabsComputeEnabled(Boolean(flags?.computePoolEnabled));
+        setLabsLoaded(true);
+      });
+    }
   }, []);
+
+  const handleToggleLabsCompute = async () => {
+    if (isUpdatingLabs) return;
+    setIsUpdatingLabs(true);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const nextVal = !labsComputeEnabled;
+      const res = cy?.setLabsFlags
+        ? await cy.setLabsFlags({ computePoolEnabled: nextVal })
+        : await fetch("/api/settings/labs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ computePoolEnabled: nextVal }),
+          }).then((r) => r.json());
+      if (res?.ok) {
+        setLabsComputeEnabled(Boolean(res.computePoolEnabled));
+        glassToast.info(
+          res.computePoolEnabled ? "Labs: Compute Pool Enabled" : "Labs: Compute Pool Disabled",
+          res.computePoolEnabled
+            ? "Compute Pool is now visible in the sidebar."
+            : "Compute Pool is hidden and all background workers were halted."
+        );
+        await loadKeychainAndAudit();
+      } else {
+        glassToast.error("Labs Setting Error", res?.error || "Unable to update Labs flag");
+      }
+    } finally {
+      setIsUpdatingLabs(false);
+    }
+  };
 
   const handleSaveApiKey = async (
     provider: "virustotal" | "gemini" | "openai" | "hibp" | "turn" | "smtp_pass" | "telegram_token" | "webhook_secret",
@@ -1370,6 +1425,51 @@ export const SettingsFlow: React.FC = () => {
               </div>
             )}
           </div>
+        </div>
+      </GlassCard>
+
+      {/* Labs (Experimental) */}
+      <GlassCard
+        title="Labs (Experimental)"
+        subtitle="Frozen experimental modules kept hidden and disabled by default"
+        headerActions={
+          <StatusPill
+            tone={labsComputeEnabled ? "warn" : "neutral"}
+            label={labsComputeEnabled ? "Visible in Sidebar" : "Hidden (Default)"}
+          />
+        }
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-3.5 rounded-2xl cs-glass-subtle">
+          <div className="space-y-1 max-w-2xl">
+            <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+              <FlaskConical className="w-4 h-4 text-[#2F5BFF] shrink-0" />
+              <span>Compute Pool (Local Experimental Runner — Frozen)</span>
+            </div>
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--cs-text-secondary)" }}>
+              Compute Pool is an experimental local-only background task runner (frozen for v1.1). It runs allowlisted local batch jobs inside Node{" "}
+              <code className="font-mono">worker_threads</code> and has no external network or redeemable credits. Keep it OFF unless you specifically want to test local worker jobs.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={labsComputeEnabled}
+            data-testid="labs-compute-pool-toggle"
+            disabled={isUpdatingLabs || !labsLoaded}
+            onClick={handleToggleLabsCompute}
+            className={`shrink-0 px-4 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+              labsComputeEnabled
+                ? "bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                : "bg-slate-500/10 border-slate-500/25 hover:bg-slate-500/15"
+            }`}
+            style={!labsComputeEnabled ? { color: "var(--cs-text-primary)" } : undefined}
+          >
+            {isUpdatingLabs
+              ? "Updating..."
+              : labsComputeEnabled
+                ? "Labs Compute Pool: ON (Hide & Disable)"
+                : "Labs Compute Pool: OFF (Enable)"}
+          </button>
         </div>
       </GlassCard>
 

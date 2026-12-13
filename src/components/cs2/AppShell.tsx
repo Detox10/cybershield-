@@ -168,6 +168,7 @@ export const AppShell: React.FC = () => {
   const [pendingDeepLink, setPendingDeepLink] = useState<PendingDeepLinkInfo | null>(null);
   const [deepLinkBusy, setDeepLinkBusy] = useState(false);
   const [prefillSupportCode, setPrefillSupportCode] = useState<{ code: string; nonce: number } | null>(null);
+  const [labsFlags, setLabsFlags] = useState<{ computePoolEnabled: boolean }>({ computePoolEnabled: false });
 
   const {
     telemetryStatus,
@@ -216,6 +217,19 @@ export const AppShell: React.FC = () => {
         })
       : () => {};
 
+    if (cy?.getLabsFlags) {
+      cy.getLabsFlags()
+        .then((f: any) => {
+          setLabsFlags({ computePoolEnabled: Boolean(f?.computePoolEnabled) });
+        })
+        .catch(() => {});
+    }
+    const unsubLabs = cy?.onLabsFlagsChanged
+      ? cy.onLabsFlagsChanged((f: any) => {
+          setLabsFlags({ computePoolEnabled: Boolean(f?.computePoolEnabled) });
+        })
+      : () => {};
+
     if (cy?.getUserSettings) {
       cy.getUserSettings()
         .then((s: any) => {
@@ -232,8 +246,15 @@ export const AppShell: React.FC = () => {
     }
     return () => {
       if (typeof unsubDeepLink === "function") unsubDeepLink();
+      if (typeof unsubLabs === "function") unsubLabs();
     };
   }, []);
+
+  useEffect(() => {
+    if (activeTab === "compute" && !labsFlags.computePoolEnabled) {
+      setActiveTab("overview");
+    }
+  }, [activeTab, labsFlags.computePoolEnabled]);
 
   useEffect(() => {
     const syncThemeState = () => {
@@ -512,18 +533,23 @@ export const AppShell: React.FC = () => {
     return out;
   }, [scans, emails]);
 
+  const visibleNavItems = useMemo(
+    () => NAV_ITEMS.filter((item) => item.id !== "compute" || labsFlags.computePoolEnabled),
+    [labsFlags.computePoolEnabled]
+  );
+
   const navWithBadges = useMemo(() => {
     const criticalIncidents = incidents.filter(
       (i) => i.severity === "CRITICAL" || i.severity === "HIGH"
     ).length;
-    return NAV_ITEMS.map((item) =>
+    return visibleNavItems.map((item) =>
       item.id === "incidents" && criticalIncidents > 0 ? { ...item, badge: criticalIncidents } : item
     );
-  }, [incidents]);
+  }, [incidents, visibleNavItems]);
 
   const paletteEntries = useMemo<CommandPaletteEntry[]>(() => {
     const entries: CommandPaletteEntry[] = [
-      ...NAV_ITEMS.map((n) => ({
+      ...visibleNavItems.map((n) => ({
         id: `page-${n.id}`,
         category: "Page" as const,
         label: `Open ${n.label}`,
@@ -635,7 +661,7 @@ export const AppShell: React.FC = () => {
       })),
     ];
     return entries;
-  }, [isDark, handleToggleTheme, fleet, scans, emails, correlatedAlerts, incidents, openAlertWithPolicy]);
+  }, [visibleNavItems, isDark, handleToggleTheme, fleet, scans, emails, correlatedAlerts, incidents, openAlertWithPolicy]);
 
   const meta = TAB_META[activeTab];
 
@@ -939,7 +965,7 @@ export const AppShell: React.FC = () => {
                   )}
                   {activeTab === "devices" && <DevicesView />}
                   {activeTab === "support" && <RemoteSupportView prefillJoinCode={prefillSupportCode} />}
-                  {activeTab === "compute" && <ComputePoolView />}
+                  {activeTab === "compute" && labsFlags.computePoolEnabled && <ComputePoolView />}
                   {activeTab === "security-tools" && (
                     <SecurityToolsView initialPromptAlert={aiExplainTarget} />
                   )}

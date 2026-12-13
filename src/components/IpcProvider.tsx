@@ -63,6 +63,8 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/settings/api-keys" && method === "POST") data = await cy.saveApiKey(body);
             else if (url === "/api/settings/user" && method === "GET") data = await cy.getUserSettings();
             else if (url === "/api/settings/user" && method === "POST") data = await cy.updateUserSettings(body);
+            else if (url === "/api/settings/labs" && method === "GET") data = await cy.getLabsFlags?.();
+            else if (url === "/api/settings/labs" && method === "POST") data = await cy.setLabsFlags?.(body);
             else if (url === "/api/settings/audit-logs" && method === "GET") data = await cy.getAuditLogs();
             else if (url === "/api/persistence/verify-integrity" && method === "GET") data = await cy.verifyAuditIntegrity();
             else if (url === "/api/persistence/policy-audit" && method === "GET") data = await cy.getPolicyAudit();

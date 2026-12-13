@@ -320,6 +320,16 @@ export const ComputePoolView: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      {/* Honest Labs / Experimental Banner */}
+      <div className="p-3.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2.5">
+        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+        <div>
+          <span className="font-semibold">Labs / Experimental — Frozen for v1.1:</span>{" "}
+          Compute Pool runs strictly local-only allowlisted <code className="font-mono">worker_threads</code> verification jobs on this machine. There is no external peer network or redeemable credit counterparty; turn it back OFF anytime in{" "}
+          <span className="font-semibold">Settings → Labs (Experimental)</span>.
+        </div>
+      </div>
+
       {/* Top Contribution Control Header */}
       <section className="cs2-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">

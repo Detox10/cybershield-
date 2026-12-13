@@ -252,6 +252,10 @@ const fleetGenerateCodeSchema = z
   })
   .optional();
 
+const labsFlagsUpdateSchema = z.object({
+  computePoolEnabled: z.boolean(),
+});
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -297,5 +301,6 @@ module.exports = {
   fleetSetListenerSchema,
   fleetIdleConfigSchema,
   fleetGenerateCodeSchema,
+  labsFlagsUpdateSchema,
   validateIpcPayload,
 };

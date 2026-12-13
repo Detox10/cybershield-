@@ -187,7 +187,28 @@ async function runE2E() {
     })()`);
     await sleep(250);
 
-    // Navigate through EVERY sidebar section + key subviews
+    // Verify Compute Pool is HIDDEN by default behind Labs
+    const computeHiddenDefault = await cdp.eval(`(() => {
+      return !document.querySelector('aside[aria-label="Primary Navigation"] button[aria-label="Compute Pool"]');
+    })()`);
+    assert.strictEqual(computeHiddenDefault, true, 'Compute Pool must be hidden from sidebar by default under Labs');
+
+    // Verify backend IPC Labs gate rejects compute enable/submit when Labs is OFF
+    const blockedCompute = await cdp.eval(`(async () => {
+      const cy = window.cybershield;
+      const flags = await cy.getLabsFlags();
+      const polRes = await cy.setComputePolicy({ enabled: true });
+      const jobRes = await cy.submitComputeJob({
+        workloadType: 'SHA256_BATCH_VERIFY',
+        items: [{ id: '1', data: 'test' }],
+      });
+      return { flags, polRes, jobRes };
+    })()`);
+    assert.strictEqual(blockedCompute.flags?.computePoolEnabled, false, 'getLabsFlags must default false');
+    assert.strictEqual(blockedCompute.polRes?.ok, false, 'compute:setPolicy({ enabled: true }) must reject when Labs OFF');
+    assert.strictEqual(blockedCompute.jobRes?.ok, false, 'compute:submitJob must reject when Labs OFF');
+
+    // Navigate through ALL 11 default core sidebar sections + key subviews
     const sidebarTabs = [
       'Overview',
       'Threat Graph',
@@ -197,7 +218,6 @@ async function runE2E() {
       'Incidents',
       'My Devices',
       'Remote Support',
-      'Compute Pool',
       'Security Toolkit',
       'System Map',
       'Settings',
@@ -294,6 +314,71 @@ async function runE2E() {
       }
     }
 
+    // Verify Settings Labs toggle reveals Compute Pool, Compute Pool renders cleanly, and toggling OFF hides it again
+    let toggledOn = false;
+    for (let i = 0; i < 20; i += 1) {
+      toggledOn = await cdp.eval(`(() => {
+        const btn = document.querySelector('[data-testid="labs-compute-pool-toggle"]');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`);
+      if (toggledOn) break;
+      await sleep(150);
+    }
+    assert.ok(toggledOn, 'Settings Labs Compute Pool toggle button not found or remained disabled');
+
+    let computeAppeared = false;
+    for (let i = 0; i < 20; i += 1) {
+      computeAppeared = await cdp.eval(`Boolean(document.querySelector('aside[aria-label="Primary Navigation"] button[aria-label="Compute Pool"]'))`);
+      if (computeAppeared) break;
+      await sleep(150);
+    }
+    assert.strictEqual(computeAppeared, true, 'Compute Pool should appear in sidebar after toggling Labs ON');
+
+    await cdp.eval(`document.querySelector('aside[aria-label="Primary Navigation"] button[aria-label="Compute Pool"]').click()`);
+    let computeReady = false;
+    await sleep(220);
+    for (let wait = 0; wait < 25; wait += 1) {
+      const st = await cdp.eval(`(() => {
+        const main = document.querySelector('main');
+        if (!main) return { ok: false };
+        const text = (main.innerText || '').trim();
+        const hasSkel = Boolean(main.querySelector('div.cs-glass.animate-pulse'));
+        return { ok: !hasSkel && text.length > 60 && text.includes('Labs / Experimental'), preCount: document.querySelectorAll('main pre').length, hasErr: /Application error:|ChunkLoadError|Unhandled Runtime Error/i.test(text) };
+      })()`);
+      if (st && st.ok && st.preCount === 0 && !st.hasErr) {
+        computeReady = true;
+        break;
+      }
+      await sleep(180);
+    }
+    assert.strictEqual(computeReady, true, 'Compute Pool view did not render cleanly with Labs banner');
+    visitedSummaries.push({ view: 'Compute Pool (Labs ON)', textLength: 1 });
+
+    // Return to Settings and toggle Labs OFF
+    await cdp.eval(`document.querySelector('aside[aria-label="Primary Navigation"] button[aria-label="Settings"]').click()`);
+    let settingsToggleBack = false;
+    for (let i = 0; i < 30; i += 1) {
+      settingsToggleBack = await cdp.eval(`(() => {
+        const btn = document.querySelector('[data-testid="labs-compute-pool-toggle"]');
+        if (!btn || btn.disabled || btn.getAttribute('aria-checked') !== 'true') return false;
+        btn.click();
+        return true;
+      })()`);
+      if (settingsToggleBack) break;
+      await sleep(150);
+    }
+    assert.ok(settingsToggleBack, 'Settings Labs toggle not found when turning Compute Pool back OFF');
+
+    let computeHiddenAgain = false;
+    for (let i = 0; i < 20; i += 1) {
+      computeHiddenAgain = await cdp.eval(`!document.querySelector('aside[aria-label="Primary Navigation"] button[aria-label="Compute Pool"]')`);
+      if (computeHiddenAgain) break;
+      await sleep(150);
+    }
+    assert.strictEqual(computeHiddenAgain, true, 'Compute Pool must disappear from sidebar when Labs toggled OFF');
+
     // Verify real live IPC round-trips from inside the sandboxed renderer context
     const ipcChecks = await cdp.eval(`(async () => {
       const cy = window.cybershield;
@@ -332,7 +417,7 @@ async function runE2E() {
     assert.strictEqual(l3Lines.length, 0, `Main captured [L3] errors:\n${l3Lines.join('\n')}`);
     assert.strictEqual(l2Lines.length, 0, `Main captured [L2] warnings:\n${l2Lines.join('\n')}`);
 
-    console.log(`✓ Verified all ${visitedSummaries.length} sidebar views + Diagnostics subtabs + Remediation Center cleanly (0 blank, 0 raw <pre>)`);
+    console.log(`✓ Verified all 11 default core tabs + Labs Compute Pool toggle-on/toggle-off + Diagnostics/Remediation subtabs cleanly (0 blank, 0 raw <pre>)`);
     console.log('✓ Verified live renderer IPC round-trips: stats=LIVE, 8 health nodes, audit chain valid, honest vault gate, offline GeoIP');
     console.log('✓ Verified zero renderer console errors ([L3]), zero warnings ([L2]), zero uncaught exceptions');
     console.log('ELECTRON PROMPT-7 E2E SUITE PASSED!');

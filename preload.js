@@ -32,6 +32,14 @@ contextBridge.exposeInMainWorld('cybershield', {
   getKeyStorageStatus: () => ipcRenderer.invoke('settings:getKeyStorageStatus'),
   getUserSettings: () => ipcRenderer.invoke('settings:getSettings'),
   updateUserSettings: (payload) => ipcRenderer.invoke('settings:updateSettings', payload),
+  getLabsFlags: () => ipcRenderer.invoke('settings:getLabsFlags'),
+  setLabsFlags: (payload) => ipcRenderer.invoke('settings:setLabsFlags', payload),
+  onLabsFlagsChanged: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, flags) => cb(flags);
+    ipcRenderer.on('settings:labs-changed', listener);
+    return () => ipcRenderer.removeListener('settings:labs-changed', listener);
+  },
   getAuditLogs: (limit) => ipcRenderer.invoke('settings:getAuditLogs', limit),
   exportConfigBackup: () => ipcRenderer.invoke('settings:exportBackup'),
   restoreConfigBackup: (payload) => ipcRenderer.invoke('settings:restoreBackup', payload),

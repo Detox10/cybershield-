@@ -84,8 +84,16 @@ const {
   fleetSetListenerSchema,
   fleetIdleConfigSchema,
   fleetGenerateCodeSchema,
+  labsFlagsUpdateSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
+const {
+  LABS_COMPUTE_POOL_KEY,
+  isLabsComputeEnabled,
+  evaluateComputePolicyLabsGate,
+  evaluateComputeJobLabsGate,
+  applyLabsComputeToggle,
+} = require('./backend/labsGate');
 const {
   extractDeepLinkFromArgv,
   parseDeepLinkUrl,
@@ -105,6 +113,7 @@ let alertLoopTimer = null;
 let pendingDeepLink = null;
 let pendingDeepLinkAuditQueued = null;
 let rendererDeepLinkReady = false;
+let labsComputePoolEnabled = false;
 
 function sanitizePendingDeepLink(pending) {
   if (!pending) return null;
@@ -1012,6 +1021,33 @@ function setupIpc() {
     return securityStore.updateSettings(v.data);
   });
 
+  ipcMain.handle('settings:getLabsFlags', async (event) => {
+    validateSender(event);
+    return {
+      ok: true,
+      computePoolEnabled: labsComputePoolEnabled,
+    };
+  });
+
+  ipcMain.handle('settings:setLabsFlags', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(labsFlagsUpdateSchema, payload);
+    if (!v.ok) return { ok: false, error: v.error };
+    return await applyLabsComputeToggle({
+      persistenceStore,
+      computePoolManager,
+      enabled: v.data.computePoolEnabled,
+      onChanged: (flags) => {
+        labsComputePoolEnabled = flags.computePoolEnabled;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          try {
+            mainWindow.webContents.send('settings:labs-changed', flags);
+          } catch (_) {}
+        }
+      },
+    });
+  });
+
   ipcMain.handle('settings:getAuditLogs', async (event, limit) => {
     validateSender(event);
     return securityStore.getAuditLogs(limit);
@@ -1674,16 +1710,33 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
   // --- BOUNDED DISTRIBUTED COMPUTE POOL IPC HANDLERS ---
   ipcMain.handle('compute:getState', async (event) => {
     validateSender(event);
-    return computePoolManager.getState();
+    return {
+      ...computePoolManager.getState(),
+      labsEnabled: labsComputePoolEnabled,
+    };
   });
 
   ipcMain.handle('compute:setPolicy', async (event, payload) => {
     validateSender(event);
-    return computePoolManager.setPolicy(payload || {});
+    const gate = evaluateComputePolicyLabsGate({
+      labsEnabled: labsComputePoolEnabled,
+      payload,
+    });
+    if (!gate.allowed) {
+      return gate.response;
+    }
+    return {
+      ...computePoolManager.setPolicy(payload || {}),
+      labsEnabled: labsComputePoolEnabled,
+    };
   });
 
   ipcMain.handle('compute:submitJob', async (event, payload) => {
     validateSender(event);
+    const gate = evaluateComputeJobLabsGate({ labsEnabled: labsComputePoolEnabled });
+    if (!gate.allowed) {
+      return gate.response;
+    }
     const vJob = validateIpcPayload(computeJobSchema, payload || {});
     if (!vJob.ok) {
       return { ok: false, status: 400, error: vJob.error };
@@ -1703,6 +1756,10 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('compute:retryJob', async (event, payload) => {
     validateSender(event);
+    const gate = evaluateComputeJobLabsGate({ labsEnabled: labsComputePoolEnabled });
+    if (!gate.allowed) {
+      return gate.response;
+    }
     const jobId = typeof payload === 'string' ? payload : payload?.jobId;
     return computePoolManager.retryJob(jobId);
   });
@@ -2121,6 +2178,11 @@ app.whenReady().then(async () => {
       pendingDeepLinkAuditQueued = null;
     }
     await computePoolManager.loadFromPersistence();
+    const rawLabsCompute = await persistenceStore.getSetting(LABS_COMPUTE_POOL_KEY, '0');
+    labsComputePoolEnabled = isLabsComputeEnabled(rawLabsCompute);
+    if (!labsComputePoolEnabled) {
+      computePoolManager.setPolicy({ enabled: false });
+    }
     await remoteSupportManager.loadFromPersistence();
   } catch (err) {
     console.error('PersistenceStore initialization error:', err);
