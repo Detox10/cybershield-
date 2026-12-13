@@ -26,12 +26,20 @@ import {
   FileWarning,
   Activity,
   FolderOpen,
+  Link2,
+  KeyRound,
+  Wifi,
+  Globe,
+  Lock,
 } from "lucide-react";
 import {
   CaptureSourceItem,
   FleetListenerStatus,
   SupportAuditEntry,
+  SupportChannelBindingState,
   SupportSessionState,
+  SupportV2InviteInfo,
+  SupportV2JoinInfo,
 } from "./types";
 import { QrCodeSvg } from "./QrCodeSvg";
 import {
@@ -43,24 +51,44 @@ import {
   uint8ToBase64,
   isDangerousFilename,
 } from "@/lib/coworkTransfer";
+import {
+  SUPPORT_DATA_CHANNELS,
+  createTransferChannelSpec,
+  buildRtcConfiguration,
+  classifyIceConnectionPath,
+  SupportIcePathClassification,
+} from "@/lib/supportRtcConfig";
 
-type SupportMode = "helper" | "recipient";
+type SupportTabMode = "recipient" | "helper";
 
-interface HelperSession {
+interface RecipientActiveSession {
   sessionId: string;
-  code: string;
-  numericId?: string;
-  tlsFingerprint?: string | null;
+  roomId?: string;
+  operatorName: string;
+  targetName: string;
+  state: SupportSessionState;
+  remoteControlAllowed: boolean;
+  controlEpoch: number;
+  targetToken: string;
+  transport: "lan" | "relay";
+  sasVerified?: boolean;
+  expiresAt?: string;
+  isLegacy?: boolean;
+}
+
+interface HelperActiveSession {
+  sessionId: string;
+  roomId?: string;
   operatorName: string;
   targetName: string | null;
   state: SupportSessionState;
   remoteControlAllowed: boolean;
   controlEpoch: number;
-  hostToken: string;
+  transport: "lan" | "relay";
   expiresAt: string;
 }
 
-interface VerifiedInviteInfo {
+interface VerifiedLegacyInvite {
   sessionId: string;
   numericId?: string;
   operatorName: string;
@@ -68,28 +96,11 @@ interface VerifiedInviteInfo {
   helperIdentityNote: string;
   state: SupportSessionState;
   expiresAt: string;
-  requestedScopes?: {
-    viewOnly?: boolean;
-    remoteControl?: boolean;
-    fileTransfer?: boolean;
-    diagnostics?: boolean;
-    durationMinutes?: number;
-  };
-}
-
-interface RecipientSession {
-  sessionId: string;
-  operatorName: string;
-  targetName: string;
-  state: SupportSessionState;
-  remoteControlAllowed: boolean;
-  controlEpoch: number;
-  targetToken: string;
-  expiresAt?: string;
 }
 
 interface PendingIncomingFile {
   transferId: string;
+  xferIndex: number;
   name: string;
   size: number;
   mimeType: string;
@@ -115,25 +126,57 @@ interface ActiveTransferState {
   };
 }
 
-interface IceDiagnostics {
-  candidateType: string;
-  localAddress: string;
-  remoteAddress: string;
+interface IceDiagnostics extends SupportIcePathClassification {
   rttMs: number | null;
   bitrateKbps: number | null;
 }
 
-function normalizeServerUrl(raw: string): string {
+function translateSupportError(codeOrMessage?: string | null, fallback = "Connection error"): string {
+  const raw = String(codeOrMessage || "").trim();
+  if (!raw) return fallback;
+  const upper = raw.toUpperCase();
+
+  if (upper.includes("CHANNEL_BINDING_FAILED")) {
+    return "Connection stopped for your safety: the security check between both computers failed. Create a new help invite and try again.";
+  }
+  if (upper.includes("TLS_PIN_MISMATCH")) {
+    return "Connection stopped for your safety: the local computer's security certificate did not match this invite link.";
+  }
+  if (upper.includes("ROOM_BURNED") || upper.includes("MAX_FAILED_JOINS")) {
+    return "This help code was locked after 3 failed attempts. Ask the person you're helping to create a fresh code.";
+  }
+  if (upper.includes("TOKEN_EXPIRED") || upper.includes("ROOM_EXPIRED")) {
+    return "This help invite has expired (invites last 10 minutes). Ask for a new link or 9-digit code.";
+  }
+  if (upper.includes("RELAY_DISABLED_BY_SETTINGS")) {
+    return "Internet Relay is turned off in Settings. Turn it on under Settings → Remote Support Network & Privacy, or connect on the same Wi-Fi.";
+  }
+  if (upper.includes("SAS_CONFIRMATION_REQUIRED")) {
+    return "Please confirm the 6-digit verification code matches what your helper read aloud before approving.";
+  }
+  if (upper.includes("PRE_APPROVAL_MEDIA_BLOCKED")) {
+    return "Screen sharing cannot begin until you click Approve.";
+  }
+  if (upper.includes("HOST_NOT_CONNECTED")) {
+    return "The person asking for help is not connected yet. Check that their Help Invite is still open.";
+  }
+  if (upper.includes("ROOM_FULL")) {
+    return "Someone else is already connected to this help code.";
+  }
+  return raw;
+}
+
+function normalizeLegacyServerUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, "");
   if (!trimmed) return "";
   const parsed = new URL(trimmed);
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("Server URL must start with https:// (recommended) or http://");
+    throw new Error("Server URL must start with https:// or http://");
   }
   return parsed.origin;
 }
 
-async function callSupportTransport(
+async function callLegacySupportTransport(
   remoteServerUrl: string,
   action: "inspect" | "approve" | "status" | "signal" | "poll" | "stop" | "control",
   payload: Record<string, any>,
@@ -141,8 +184,8 @@ async function callSupportTransport(
   tlsFingerprint?: string
 ) {
   const base = remoteServerUrl.trim();
+  const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
   if (!base) {
-    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
     const methodMap: Record<string, string> = {
       inspect: "inspectSupportInvite",
       approve: "approveSupportSession",
@@ -164,10 +207,8 @@ async function callSupportTransport(
     return await res.json();
   }
 
-  const origin = normalizeServerUrl(base);
+  const origin = normalizeLegacyServerUrl(base);
   const endpoint = `/api/support/${action}`;
-  const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
-
   if (cy && typeof cy.remoteSupportRequest === "function") {
     const relayRes = await cy.remoteSupportRequest({
       baseUrl: origin,
@@ -196,54 +237,69 @@ export interface RemoteSupportViewProps {
 }
 
 export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoinCode }) => {
-  const [mode, setMode] = useState<SupportMode>("helper");
+  const [mode, setMode] = useState<SupportTabMode>("recipient");
   const [fleetStatus, setFleetStatus] = useState<FleetListenerStatus | null>(null);
   const [isEnablingListener, setIsEnablingListener] = useState(false);
   const [iceServers, setIceServers] = useState<RTCIceServer[]>([]);
+  const [networkSettings, setNetworkSettings] = useState<{
+    relayEnabled: boolean;
+    relayUrl: string;
+    privacyRelayOnly: boolean;
+  }>({ relayEnabled: true, relayUrl: "", privacyRelayOnly: false });
   const [maxTransferMb, setMaxTransferMb] = useState<number>(50);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [auditHistory, setAuditHistory] = useState<SupportAuditEntry[]>([]);
 
-  // Helper Mode State
-  const [operatorName, setOperatorName] = useState<string>("Support Operator");
-  const [helperSession, setHelperSession] = useState<HelperSession | null>(null);
-  const [helperError, setHelperError] = useState<string | null>(null);
-  const [helperVideoConnected, setHelperVideoConnected] = useState<boolean>(false);
-  const [remainingSecs, setRemainingSecs] = useState<number>(0);
+  // Strict non-sticky consent checkboxes (always default false, never cached)
+  const [inviteScamAck, setInviteScamAck] = useState<boolean>(false);
+  const [approvalScamAck, setApprovalScamAck] = useState<boolean>(false);
+  const [sasConfirmed, setSasConfirmed] = useState<boolean>(false);
 
-  // Recipient Mode State
-  const [targetServerUrl, setTargetServerUrl] = useState<string>("");
-  const [targetTlsFingerprint, setTargetTlsFingerprint] = useState<string>("");
-  const [inviteCodeInput, setInviteCodeInput] = useState<string>("");
-  const [targetNameInput, setTargetNameInput] = useState<string>("My Workstation");
-  const [verifiedInvite, setVerifiedInvite] = useState<VerifiedInviteInfo | null>(null);
-  const [captureSources, setCaptureSources] = useState<CaptureSourceItem[]>([]);
-  const [selectedSourceId, setSelectedSourceId] = useState<string>("");
-  const [recipientSession, setRecipientSession] = useState<RecipientSession | null>(null);
-  const [recipientError, setRecipientError] = useState<string | null>(null);
-  const [isVerifying, setIsVerifying] = useState<boolean>(false);
-  const [isApproving, setIsApproving] = useState<boolean>(false);
-  const [isLoadingSources, setIsLoadingSources] = useState<boolean>(false);
-  const [recipientRemainingSecs, setRecipientRemainingSecs] = useState<number>(0);
-
-  // Invite scopes & Recipient permissions
+  // Get Help (Recipient / Host) State
+  const [targetNameInput, setTargetNameInput] = useState<string>("My Computer");
+  const [inviteMinutes, setInviteMinutes] = useState<number>(10);
   const [reqFileTransfer, setReqFileTransfer] = useState<boolean>(true);
   const [reqDiagnostics, setReqDiagnostics] = useState<boolean>(true);
-  const [inviteMinutes, setInviteMinutes] = useState<number>(15);
+  const [isCreatingInvite, setIsCreatingInvite] = useState<boolean>(false);
+  const [v2Invite, setV2Invite] = useState<SupportV2InviteInfo | null>(null);
+  const [peerDisplayName, setPeerDisplayName] = useState<string | null>(null);
+  const [peerConnectedVia, setPeerConnectedVia] = useState<"lan" | "relay" | null>(null);
+  const [recipientBinding, setRecipientBinding] = useState<SupportChannelBindingState>({ status: "idle" });
+  const [captureSources, setCaptureSources] = useState<CaptureSourceItem[]>([]);
+  const [selectedSourceId, setSelectedSourceId] = useState<string>("");
+  const [isLoadingSources, setIsLoadingSources] = useState<boolean>(false);
   const [grantFileTransfer, setGrantFileTransfer] = useState<boolean>(true);
   const [grantDiagnostics, setGrantDiagnostics] = useState<boolean>(true);
+  const [isApproving, setIsApproving] = useState<boolean>(false);
+  const [recipientSession, setRecipientSession] = useState<RecipientActiveSession | null>(null);
+  const [recipientError, setRecipientError] = useState<string | null>(null);
+  const [recipientRemainingSecs, setRecipientRemainingSecs] = useState<number>(0);
 
-  // Capture-side Privacy Masking (on Recipient before sending)
+  // Legacy SUP-* approval option inside Get Help if someone specifically pastes a legacy code
+  const [showLegacyBox, setShowLegacyBox] = useState<boolean>(false);
+  const [legacyCodeInput, setLegacyCodeInput] = useState<string>("");
+  const [legacyServerUrl, setLegacyServerUrl] = useState<string>("");
+  const [legacyTlsFingerprint, setLegacyTlsFingerprint] = useState<string>("");
+  const [verifiedLegacyInvite, setVerifiedLegacyInvite] = useState<VerifiedLegacyInvite | null>(null);
+
+  // Privacy Masking (on Recipient before video is sent)
   const [privacyMaskEnabled, setPrivacyMaskEnabled] = useState<boolean>(false);
   const [maskTopBar, setMaskTopBar] = useState<boolean>(true);
   const [maskBottomBar, setMaskBottomBar] = useState<boolean>(true);
   const [maskCenterBox, setMaskCenterBox] = useState<boolean>(false);
 
-  // Scam-safety consent checkboxes (strictly non-sticky: default false, never persisted)
-  const [inviteScamAck, setInviteScamAck] = useState<boolean>(false);
-  const [approvalScamAck, setApprovalScamAck] = useState<boolean>(false);
+  // Help Someone (Helper) State
+  const [helperNameInput, setHelperNameInput] = useState<string>("Support Helper");
+  const [joinInput, setJoinInput] = useState<string>("");
+  const [isJoining, setIsJoining] = useState<boolean>(false);
+  const [v2JoinInfo, setV2JoinInfo] = useState<SupportV2JoinInfo | null>(null);
+  const [helperBinding, setHelperBinding] = useState<SupportChannelBindingState>({ status: "idle" });
+  const [helperSession, setHelperSession] = useState<HelperActiveSession | null>(null);
+  const [helperError, setHelperError] = useState<string | null>(null);
+  const [helperVideoConnected, setHelperVideoConnected] = useState<boolean>(false);
+  const [helperRemainingSecs, setHelperRemainingSecs] = useState<number>(0);
 
-  // Co-Work Chat, Real Chunked File Transfer & Diagnostics
+  // Shared Co-Work State (Chat, File Transfer, Diagnostics Badge)
   const [chatMessages, setChatMessages] = useState<Array<{ id: string; sender: string; text: string; time: string }>>([]);
   const [chatDraft, setChatDraft] = useState<string>("");
   const [pendingOffer, setPendingOffer] = useState<PendingIncomingFile | null>(null);
@@ -251,26 +307,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   const [iceDiag, setIceDiag] = useState<IceDiagnostics | null>(null);
   const [inputBlockNotice, setInputBlockNotice] = useState<string | null>(null);
 
-  // Acquire reference-counted inputLock whenever recipient approval or incoming file-offer prompts are visible
-  useEffect(() => {
-    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
-    if (!cy?.setInputLock || !verifiedInvite) return;
-    const lockId = "remote-support-pending-approval";
-    cy.setInputLock({ lockId, locked: true, reason: "session-approval-dialog" }).catch(() => {});
-    return () => {
-      cy.setInputLock({ lockId, locked: false }).catch(() => {});
-    };
-  }, [verifiedInvite]);
-
-  useEffect(() => {
-    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
-    if (!cy?.setInputLock || !pendingOffer) return;
-    const lockId = "remote-support-file-offer";
-    cy.setInputLock({ lockId, locked: true, reason: "incoming-file-accept-dialog" }).catch(() => {});
-    return () => {
-      cy.setInputLock({ lockId, locked: false }).catch(() => {});
-    };
-  }, [pendingOffer]);
+  // WebRTC / Channel Refs
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const recipientPreviewRef = useRef<HTMLVideoElement | null>(null);
   const helperPcRef = useRef<RTCPeerConnection | null>(null);
@@ -282,15 +319,29 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   const maskSourceVideoRef = useRef<HTMLVideoElement | null>(null);
   const maskFlagsRef = useRef({ enabled: false, topBar: true, bottomBar: true, centerBox: false });
 
-  const helperSignalCursorRef = useRef<number>(0);
-  const targetSignalCursorRef = useRef<number>(0);
-  const helperOfferSentRef = useRef<boolean>(false);
-  const dataChannelRef = useRef<RTCDataChannel | null>(null);
+  // Negotiated DataChannel refs (0:ctl, 1:ptr, 2:inp, 3+:xfer-id)
+  const ctlChannelRef = useRef<RTCDataChannel | null>(null);
+  const ptrChannelRef = useRef<RTCDataChannel | null>(null);
+  const inpChannelRef = useRef<RTCDataChannel | null>(null);
+  const xferChannelsRef = useRef<Map<number, RTCDataChannel>>(new Map());
+  const nextXferIndexRef = useRef<number>(0);
+  const ptrSeqOutRef = useRef<number>(0);
+  const lastPtrSeqInRef = useRef<number>(-1);
+
+  // Handshake / Binding Refs
+  const recipientPeerHelloRef = useRef<any>(null);
+  const recipientPeerSdpRef = useRef<string | null>(null);
+  const helperPeerHelloRef = useRef<any>(null);
+  const helperPeerSdpRef = useRef<string | null>(null);
+  const legacySignalCursorRef = useRef<number>(0);
+  const lastSyncedIcePathRef = useRef<string | null>(null);
+  const prevVideoBytesRef = useRef<{ bytes: number; ts: number }>({ bytes: 0, ts: 0 });
 
   // Transfer tracking refs
-  const outgoingFileRef = useRef<{ transferId: string; bytes: Uint8Array; name: string; cancelled: boolean } | null>(null);
+  const outgoingFileRef = useRef<{ transferId: string; xferIndex: number; bytes: Uint8Array; name: string; cancelled: boolean } | null>(null);
   const incomingAssemblerRef = useRef<{
     transferId: string;
+    xferIndex: number;
     name: string;
     totalSize: number;
     totalChunks: number;
@@ -302,9 +353,14 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     cancelled: boolean;
   } | null>(null);
 
-  const prevBytesSentRef = useRef<{ bytes: number; ts: number }>({ bytes: 0, ts: 0 });
-  const recipientSessionRef = useRef<RecipientSession | null>(null);
+  const v2InviteRef = useRef<SupportV2InviteInfo | null>(null);
+  v2InviteRef.current = v2Invite;
+  const v2JoinRef = useRef<SupportV2JoinInfo | null>(null);
+  v2JoinRef.current = v2JoinInfo;
+  const recipientSessionRef = useRef<RecipientActiveSession | null>(null);
   recipientSessionRef.current = recipientSession;
+  const helperSessionRef = useRef<HelperActiveSession | null>(null);
+  helperSessionRef.current = helperSession;
 
   maskFlagsRef.current = {
     enabled: privacyMaskEnabled,
@@ -312,6 +368,30 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     bottomBar: maskBottomBar,
     centerBox: maskCenterBox,
   };
+
+  // Acquire reference-counted inputLock whenever recipient approval or incoming file-offer prompts are visible
+  const hasPendingRecipientPrompt = Boolean(
+    verifiedLegacyInvite || (v2Invite && peerConnectedVia && !recipientSession)
+  );
+  useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.setInputLock || !hasPendingRecipientPrompt) return;
+    const lockId = "remote-support-pending-approval";
+    cy.setInputLock({ lockId, locked: true, reason: "session-approval-dialog" }).catch(() => {});
+    return () => {
+      cy.setInputLock({ lockId, locked: false }).catch(() => {});
+    };
+  }, [hasPendingRecipientPrompt]);
+
+  useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.setInputLock || !pendingOffer) return;
+    const lockId = "remote-support-file-offer";
+    cy.setInputLock({ lockId, locked: true, reason: "incoming-file-accept-dialog" }).catch(() => {});
+    return () => {
+      cy.setInputLock({ lockId, locked: false }).catch(() => {});
+    };
+  }, [pendingOffer]);
 
   const loadHostContext = useCallback(async () => {
     try {
@@ -328,9 +408,34 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         if (Array.isArray(cfg?.iceServers)) setIceServers(cfg.iceServers);
         if (cfg?.maxTransferMb) setMaxTransferMb(cfg.maxTransferMb);
       }
+      if (cy?.getSupportNetworkSettings) {
+        const net = await cy.getSupportNetworkSettings();
+        if (net?.ok) {
+          setNetworkSettings({
+            relayEnabled: Boolean(net.relayEnabled),
+            relayUrl: typeof net.relayUrl === "string" ? net.relayUrl : "",
+            privacyRelayOnly: Boolean(net.privacyRelayOnly),
+          });
+        }
+      }
     } catch (err) {
       console.error("Failed to load remote support context:", err);
     }
+  }, []);
+
+  const resetDataChannelRefs = useCallback(() => {
+    ctlChannelRef.current = null;
+    ptrChannelRef.current = null;
+    inpChannelRef.current = null;
+    for (const ch of Array.from(xferChannelsRef.current.values())) {
+      try {
+        ch.close();
+      } catch (_) {}
+    }
+    xferChannelsRef.current.clear();
+    nextXferIndexRef.current = 0;
+    ptrSeqOutRef.current = 0;
+    lastPtrSeqInRef.current = -1;
   }, []);
 
   const cleanupHelperPeer = useCallback(() => {
@@ -343,12 +448,13 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = null;
     }
-    dataChannelRef.current = null;
-    helperSignalCursorRef.current = 0;
-    helperOfferSentRef.current = false;
+    resetDataChannelRefs();
+    helperPeerHelloRef.current = null;
+    helperPeerSdpRef.current = null;
     setHelperVideoConnected(false);
     setIceDiag(null);
-  }, []);
+    lastSyncedIcePathRef.current = null;
+  }, [resetDataChannelRefs]);
 
   const cleanupRecipientMedia = useCallback(() => {
     if (maskAnimRef.current !== null) {
@@ -379,10 +485,13 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       } catch (_) {}
       targetPcRef.current = null;
     }
-    dataChannelRef.current = null;
-    targetSignalCursorRef.current = 0;
+    resetDataChannelRefs();
+    recipientPeerHelloRef.current = null;
+    recipientPeerSdpRef.current = null;
+    legacySignalCursorRef.current = 0;
     setIceDiag(null);
-  }, []);
+    lastSyncedIcePathRef.current = null;
+  }, [resetDataChannelRefs]);
 
   useEffect(() => {
     loadHostContext();
@@ -392,159 +501,163 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     };
   }, [loadHostContext, cleanupHelperPeer, cleanupRecipientMedia]);
 
-  // Never-auto-acting pre-fill from verified cybershield://join link after explicit user modal confirmation
+  // Never-auto-acting pre-fill from cybershield://join link after explicit user confirmation
   useEffect(() => {
     if (!prefillJoinCode?.code) return;
-    setMode("recipient");
-    setInviteCodeInput(prefillJoinCode.code.toUpperCase());
-    setVerifiedInvite(null);
-    setSelectedSourceId("");
+    const raw = prefillJoinCode.code.trim();
+    if (/^SUP-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(raw)) {
+      setMode("recipient");
+      setShowLegacyBox(true);
+      setLegacyCodeInput(raw.toUpperCase());
+      setVerifiedLegacyInvite(null);
+      setSelectedSourceId("");
+      setApprovalScamAck(false);
+      setSasConfirmed(false);
+      setRecipientError(null);
+      return;
+    }
+    setMode("helper");
+    setJoinInput(raw);
+    setHelperError(null);
+    setInviteScamAck(false);
     setApprovalScamAck(false);
-    setRecipientError(null);
+    setSasConfirmed(false);
   }, [prefillJoinCode]);
 
   // Countdown timers
   useEffect(() => {
-    if (!helperSession || helperSession.state === "ENDED") {
-      setRemainingSecs(0);
-      return;
-    }
-    const tick = () => {
-      const diff = Math.max(0, Math.floor((new Date(helperSession.expiresAt).getTime() - Date.now()) / 1000));
-      setRemainingSecs(diff);
-    };
-    tick();
-    const t = setInterval(tick, 1000);
-    return () => clearInterval(t);
-  }, [helperSession]);
-
-  useEffect(() => {
-    if (!recipientSession || recipientSession.state !== "ACTIVE_VIEW_ONLY" || !recipientSession.expiresAt) {
+    const expiresAt = recipientSession?.expiresAt || v2Invite?.expiresAt;
+    if (!expiresAt) {
       setRecipientRemainingSecs(0);
       return;
     }
     const tick = () => {
-      const diff = Math.max(0, Math.floor((new Date(recipientSession.expiresAt!).getTime() - Date.now()) / 1000));
+      const diff = Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000));
       setRecipientRemainingSecs(diff);
     };
     tick();
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
-  }, [recipientSession]);
+  }, [recipientSession?.expiresAt, v2Invite?.expiresAt]);
 
-  // WebRTC getStats() Connection Diagnostics Polling (2s during active session)
   useEffect(() => {
-    const pc = mode === "helper" ? helperPcRef.current : targetPcRef.current;
-    const active =
-      (mode === "helper" && helperSession?.state === "ACTIVE_VIEW_ONLY") ||
-      (mode === "recipient" && recipientSession?.state === "ACTIVE_VIEW_ONLY");
-    if (!pc || !active) return;
-
-    const pollStats = async () => {
-      try {
-        const stats = await pc.getStats();
-        let selectedPair: any = null;
-        const localCands = new Map<string, any>();
-        const remoteCands = new Map<string, any>();
-        let videoBytes = 0;
-
-        stats.forEach((report: any) => {
-          if (report.type === "local-candidate") localCands.set(report.id, report);
-          if (report.type === "remote-candidate") remoteCands.set(report.id, report);
-          if (report.type === "candidate-pair" && (report.nominated || report.state === "succeeded")) {
-            selectedPair = report;
-          }
-          if ((report.type === "outbound-rtp" || report.type === "inbound-rtp") && report.kind === "video") {
-            videoBytes += Number(report.bytesSent ?? report.bytesReceived ?? 0);
-          }
-        });
-
-        const now = Date.now();
-        let bitrateKbps: number | null = null;
-        if (prevBytesSentRef.current.ts > 0 && videoBytes >= prevBytesSentRef.current.bytes) {
-          const dtSec = Math.max(0.5, (now - prevBytesSentRef.current.ts) / 1000);
-          bitrateKbps = Math.round(((videoBytes - prevBytesSentRef.current.bytes) * 8) / dtSec / 1000);
-        }
-        prevBytesSentRef.current = { bytes: videoBytes, ts: now };
-
-        if (selectedPair) {
-          const lc = localCands.get(selectedPair.localCandidateId);
-          const rc = remoteCands.get(selectedPair.remoteCandidateId);
-          setIceDiag({
-            candidateType: `${lc?.candidateType || "unknown"} -> ${rc?.candidateType || "unknown"}`,
-            localAddress: lc ? `${lc.address || lc.ip || "?"}:${lc.port || ""}` : "—",
-            remoteAddress: rc ? `${rc.address || rc.ip || "?"}:${rc.port || ""}` : "—",
-            rttMs:
-              typeof selectedPair.currentRoundTripTime === "number"
-                ? Math.round(selectedPair.currentRoundTripTime * 1000)
-                : null,
-            bitrateKbps,
-          });
-        }
-      } catch (_) {}
+    const expiresAt = helperSession?.expiresAt || v2JoinInfo?.expiresAt;
+    if (!expiresAt) {
+      setHelperRemainingSecs(0);
+      return;
+    }
+    const tick = () => {
+      const diff = Math.max(0, Math.floor((new Date(expiresAt).getTime() - Date.now()) / 1000));
+      setHelperRemainingSecs(diff);
     };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [helperSession?.expiresAt, v2JoinInfo?.expiresAt]);
 
-    const timer = setInterval(pollStats, 2000);
-    return () => clearInterval(timer);
-  }, [mode, helperSession?.state, recipientSession?.state, helperVideoConnected]);
-
-  // --- DataChannel Protocol Message Dispatcher ---
-  const sendDcJson = useCallback((obj: Record<string, any>) => {
-    const dc = dataChannelRef.current;
+  // --- DataChannel Protocol Dispatchers ---
+  const sendCtlJson = useCallback((obj: Record<string, any>) => {
+    const dc = ctlChannelRef.current;
     if (dc && dc.readyState === "open") {
       dc.send(JSON.stringify(obj));
     }
   }, []);
 
-  const pumpOutgoingChunks = useCallback(async (startIndex: number) => {
-    const dc = dataChannelRef.current;
-    const out = outgoingFileRef.current;
-    if (!dc || dc.readyState !== "open" || !out || out.cancelled) return;
-
-    dc.bufferedAmountLowThreshold = BUFFERED_LOW_THRESHOLD;
-    const totalChunks = Math.ceil(out.bytes.length / CHUNK_SIZE);
-
-    for (let idx = startIndex; idx < totalChunks; idx += 1) {
-      if (out.cancelled || dc.readyState !== "open") return;
-      if (dc.bufferedAmount > BUFFERED_LOW_THRESHOLD * 4) {
-        await new Promise<void>((resolve) => {
-          const onLow = () => {
-            dc.removeEventListener("bufferedamountlow", onLow);
-            resolve();
-          };
-          dc.addEventListener("bufferedamountlow", onLow);
-          setTimeout(() => {
-            dc.removeEventListener("bufferedamountlow", onLow);
-            resolve();
-          }, 500);
-        });
-      }
-      const start = idx * CHUNK_SIZE;
-      const slice = out.bytes.subarray(start, Math.min(out.bytes.length, start + CHUNK_SIZE));
-      const frame = encodeChunkFrame(out.transferId, idx, slice);
-      dc.send(frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength) as ArrayBuffer);
-
-      const sentBytes = Math.min(out.bytes.length, start + slice.length);
-      if (idx % 4 === 0 || idx === totalChunks - 1) {
-        setActiveTransfer((prev) =>
-          prev && prev.transferId === out.transferId
-            ? {
-                ...prev,
-                transferredBytes: sentBytes,
-                status: idx === totalChunks - 1 ? "COMPLETED" : "TRANSFERRING",
-              }
-            : prev
-        );
-      }
+  const sendReliableInputJson = useCallback((obj: Record<string, any>) => {
+    const dc =
+      inpChannelRef.current && inpChannelRef.current.readyState === "open"
+        ? inpChannelRef.current
+        : ctlChannelRef.current;
+    if (dc && dc.readyState === "open") {
+      dc.send(JSON.stringify(obj));
     }
-    sendDcJson({ kind: "file-complete", transferId: out.transferId });
-  }, [sendDcJson]);
+  }, []);
+
+  const sendUnreliablePointerJson = useCallback((obj: Record<string, any>) => {
+    const dc =
+      ptrChannelRef.current && ptrChannelRef.current.readyState === "open"
+        ? ptrChannelRef.current
+        : inpChannelRef.current;
+    if (dc && dc.readyState === "open") {
+      const seq = ptrSeqOutRef.current;
+      ptrSeqOutRef.current += 1;
+      dc.send(JSON.stringify({ ...obj, seq }));
+    }
+  }, []);
+
+  const getOrCreateTransferChannel = useCallback(
+    (pc: RTCPeerConnection | null, xferIndex: number): RTCDataChannel | null => {
+      const existing = xferChannelsRef.current.get(xferIndex);
+      if (existing) return existing;
+      if (!pc) return null;
+      const spec = createTransferChannelSpec(xferIndex);
+      const dc = pc.createDataChannel(spec.label, spec);
+      dc.binaryType = "arraybuffer";
+      xferChannelsRef.current.set(xferIndex, dc);
+      return dc;
+    },
+    []
+  );
+
+  const pumpOutgoingChunks = useCallback(
+    async (startIndex: number) => {
+      const out = outgoingFileRef.current;
+      if (!out || out.cancelled) return;
+      const xferDc = xferChannelsRef.current.get(out.xferIndex);
+      const dc =
+        xferDc && xferDc.readyState === "open"
+          ? xferDc
+          : inpChannelRef.current && inpChannelRef.current.readyState === "open"
+            ? inpChannelRef.current
+            : ctlChannelRef.current;
+      if (!dc || dc.readyState !== "open") return;
+
+      dc.bufferedAmountLowThreshold = BUFFERED_LOW_THRESHOLD;
+      const totalChunks = Math.ceil(out.bytes.length / CHUNK_SIZE);
+
+      for (let idx = startIndex; idx < totalChunks; idx += 1) {
+        if (out.cancelled || dc.readyState !== "open") return;
+        if (dc.bufferedAmount > BUFFERED_LOW_THRESHOLD * 4) {
+          await new Promise<void>((resolve) => {
+            const onLow = () => {
+              dc.removeEventListener("bufferedamountlow", onLow);
+              resolve();
+            };
+            dc.addEventListener("bufferedamountlow", onLow);
+            setTimeout(() => {
+              dc.removeEventListener("bufferedamountlow", onLow);
+              resolve();
+            }, 500);
+          });
+        }
+        const start = idx * CHUNK_SIZE;
+        const slice = out.bytes.subarray(start, Math.min(out.bytes.length, start + CHUNK_SIZE));
+        const frame = encodeChunkFrame(out.transferId, idx, slice);
+        dc.send(frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.byteLength) as ArrayBuffer);
+
+        const sentBytes = Math.min(out.bytes.length, start + slice.length);
+        if (idx % 4 === 0 || idx === totalChunks - 1) {
+          setActiveTransfer((prev) =>
+            prev && prev.transferId === out.transferId
+              ? {
+                  ...prev,
+                  transferredBytes: sentBytes,
+                  status: idx === totalChunks - 1 ? "COMPLETED" : "TRANSFERRING",
+                }
+              : prev
+          );
+        }
+      }
+      sendCtlJson({ kind: "file-complete", transferId: out.transferId });
+    },
+    [sendCtlJson]
+  );
 
   const finalizeIncomingAssembly = useCallback(async () => {
     const asm = incomingAssemblerRef.current;
     if (!asm || asm.cancelled) return;
     if (asm.receivedCount !== asm.totalChunks) {
-      sendDcJson({
+      sendCtlJson({
         kind: "file-resume-req",
         transferId: asm.transferId,
         nextExpectedIndex: asm.chunks.findIndex((c) => !c),
@@ -552,9 +665,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       return;
     }
 
-    setActiveTransfer((prev) =>
-      prev && prev.transferId === asm.transferId ? { ...prev, status: "SCANNING" } : prev
-    );
+    setActiveTransfer((prev) => (prev && prev.transferId === asm.transferId ? { ...prev, status: "SCANNING" } : prev));
 
     const joined = new Uint8Array(asm.totalSize);
     let offset = 0;
@@ -612,386 +723,188 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       });
     }
     incomingAssemblerRef.current = null;
-  }, [maxTransferMb, sendDcJson]);
+  }, [maxTransferMb, sendCtlJson]);
 
-  const attachDataChannelHandlers = useCallback(
-    (dc: RTCDataChannel, role: SupportMode) => {
-      dataChannelRef.current = dc;
+  const handleIncomingBinaryChunk = useCallback(
+    async (buf: ArrayBuffer) => {
+      const asm = incomingAssemblerRef.current;
+      if (!asm || asm.cancelled) return;
+      try {
+        const { transferId, chunkIndex, payload } = decodeChunkFrame(buf);
+        if (transferId !== asm.transferId) return;
+        if (chunkIndex < 0 || chunkIndex >= asm.totalChunks) return;
+        if (!asm.chunks[chunkIndex]) {
+          asm.chunks[chunkIndex] = payload;
+          asm.receivedCount += 1;
+          asm.receivedBytes += payload.length;
+        }
+        if (asm.receivedCount % 4 === 0 || asm.receivedCount === asm.totalChunks) {
+          setActiveTransfer((prev) =>
+            prev && prev.transferId === asm.transferId
+              ? { ...prev, transferredBytes: asm.receivedBytes, status: "TRANSFERRING" }
+              : prev
+          );
+        }
+        if (asm.receivedCount === asm.totalChunks) {
+          await finalizeIncomingAssembly();
+        }
+      } catch (_) {}
+    },
+    [finalizeIncomingAssembly]
+  );
+
+  const attachTransferChannelHandlers = useCallback(
+    (dc: RTCDataChannel) => {
       dc.binaryType = "arraybuffer";
       dc.onmessage = async (ev) => {
         if (ev.data instanceof ArrayBuffer) {
-          const asm = incomingAssemblerRef.current;
-          if (!asm || asm.cancelled) return;
-          try {
-            const { transferId, chunkIndex, payload } = decodeChunkFrame(ev.data);
-            if (transferId !== asm.transferId) return;
-            if (chunkIndex < 0 || chunkIndex >= asm.totalChunks) return;
-            if (!asm.chunks[chunkIndex]) {
-              asm.chunks[chunkIndex] = payload;
-              asm.receivedCount += 1;
-              asm.receivedBytes += payload.length;
-            }
-            if (asm.receivedCount % 4 === 0 || asm.receivedCount === asm.totalChunks) {
-              setActiveTransfer((prev) =>
-                prev && prev.transferId === asm.transferId
-                  ? { ...prev, transferredBytes: asm.receivedBytes, status: "TRANSFERRING" }
-                  : prev
-              );
-            }
-            if (asm.receivedCount === asm.totalChunks) {
-              await finalizeIncomingAssembly();
-            }
-          } catch (_) {}
+          await handleIncomingBinaryChunk(ev.data);
+        }
+      };
+    },
+    [handleIncomingBinaryChunk]
+  );
+
+  const handleControlChannelJson = useCallback(
+    async (msg: Record<string, any>, role: SupportTabMode) => {
+      if (msg.kind === "chat") {
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${prev.length}`,
+            sender: msg.sender || "Peer",
+            text: msg.text,
+            time: new Date().toLocaleTimeString(),
+          },
+        ]);
+      } else if (msg.kind === "control-consent" && role === "helper") {
+        setHelperSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                remoteControlAllowed: Boolean(msg.allowed),
+                controlEpoch: Number.isInteger(Number(msg.controlEpoch)) ? Number(msg.controlEpoch) : prev.controlEpoch,
+              }
+            : null
+        );
+      } else if (msg.kind === "input-event" && role === "recipient") {
+        const activeRec = recipientSessionRef.current;
+        if (!activeRec || activeRec.state !== "ACTIVE_VIEW_ONLY" || !activeRec.remoteControlAllowed) {
           return;
         }
-
-        try {
-          const msg = JSON.parse(String(ev.data || "{}"));
-          if (msg.kind === "chat") {
-            setChatMessages((prev) => [
-              ...prev,
-              {
-                id: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${prev.length}`,
-                sender: msg.sender || "Peer",
-                text: msg.text,
-                time: new Date().toLocaleTimeString(),
-              },
-            ]);
-          } else if (msg.kind === "control-consent" && role === "helper") {
-            setHelperSession((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    remoteControlAllowed: Boolean(msg.allowed),
-                    controlEpoch: Number.isInteger(Number(msg.controlEpoch))
-                      ? Number(msg.controlEpoch)
-                      : prev.controlEpoch,
-                  }
-                : null
-            );
-          } else if (msg.kind === "input-event" && role === "recipient") {
-            const activeRec = recipientSessionRef.current;
-            if (!activeRec || activeRec.state !== "ACTIVE_VIEW_ONLY" || !activeRec.remoteControlAllowed) {
-              return; // strictly ignore whenever recipient input consent is OFF
-            }
-            const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
-            if (cy?.injectSupportInput) {
-              const injRes = await cy.injectSupportInput({
-                sessionId: activeRec.sessionId,
-                targetToken: activeRec.targetToken,
-                controlEpoch: Number.isInteger(Number(msg.controlEpoch))
-                  ? Number(msg.controlEpoch)
-                  : activeRec.controlEpoch,
-                kind: msg.inputKind,
-                nx: msg.nx,
-                ny: msg.ny,
-                vk: msg.vk,
-                deltaY: msg.deltaY,
-              });
-              if (injRes?.dropped) {
-                setInputBlockNotice(injRes.error || injRes.reason || "Input blocked by safety lock");
-              }
-            }
-          } else if (msg.kind === "file-offer") {
-            setPendingOffer({
-              transferId: String(msg.transferId),
-              name: String(msg.name || "file"),
-              size: Number(msg.size) || 0,
-              mimeType: String(msg.mimeType || "application/octet-stream"),
-              sha256: String(msg.sha256 || ""),
-              totalChunks: Number(msg.totalChunks) || 1,
-              dangerous: isDangerousFilename(String(msg.name || "")),
-            });
-          } else if (msg.kind === "file-accept") {
-            if (outgoingFileRef.current?.transferId === msg.transferId) {
-              setActiveTransfer((prev) =>
-                prev ? { ...prev, status: "TRANSFERRING" } : null
-              );
-              pumpOutgoingChunks(Number(msg.startIndex) || 0);
-            }
-          } else if (msg.kind === "file-resume-req") {
-            if (outgoingFileRef.current?.transferId === msg.transferId) {
-              pumpOutgoingChunks(Math.max(0, Number(msg.nextExpectedIndex) || 0));
-            }
-          } else if (msg.kind === "file-decline" || msg.kind === "file-cancel") {
-            const outgoing = outgoingFileRef.current;
-            if (outgoing && outgoing.transferId === msg.transferId) {
-              outgoing.cancelled = true;
-              outgoingFileRef.current = null;
-            }
-            const incoming = incomingAssemblerRef.current;
-            if (incoming && incoming.transferId === msg.transferId) {
-              incoming.cancelled = true;
-              incomingAssemblerRef.current = null;
-            }
-            setPendingOffer((p) => (p?.transferId === msg.transferId ? null : p));
-            setActiveTransfer((prev) =>
-              prev && prev.transferId === msg.transferId
-                ? { ...prev, status: msg.kind === "file-decline" ? "DECLINED" : "CANCELLED" }
-                : prev
-            );
-          } else if (msg.kind === "file-complete") {
-            await finalizeIncomingAssembly();
+        if (msg.inputKind === "move" && typeof msg.seq === "number") {
+          if (msg.seq <= lastPtrSeqInRef.current) return;
+          lastPtrSeqInRef.current = msg.seq;
+        }
+        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+        if (cy?.injectSupportInput) {
+          const injRes = await cy.injectSupportInput({
+            sessionId: activeRec.sessionId,
+            targetToken: activeRec.targetToken,
+            controlEpoch: Number.isInteger(Number(msg.controlEpoch)) ? Number(msg.controlEpoch) : activeRec.controlEpoch,
+            kind: msg.inputKind,
+            nx: msg.nx,
+            ny: msg.ny,
+            vk: msg.vk,
+            deltaY: msg.deltaY,
+          });
+          if (injRes?.dropped) {
+            setInputBlockNotice(injRes.error || injRes.reason || "Input blocked by safety lock");
           }
+        }
+      } else if (msg.kind === "file-offer") {
+        const xIdx = Number.isInteger(Number(msg.xferIndex)) ? Number(msg.xferIndex) : 0;
+        const pc = role === "recipient" ? targetPcRef.current : helperPcRef.current;
+        const xDc = getOrCreateTransferChannel(pc, xIdx);
+        if (xDc) attachTransferChannelHandlers(xDc);
+        setPendingOffer({
+          transferId: String(msg.transferId),
+          xferIndex: xIdx,
+          name: String(msg.name || "file"),
+          size: Number(msg.size) || 0,
+          mimeType: String(msg.mimeType || "application/octet-stream"),
+          sha256: String(msg.sha256 || ""),
+          totalChunks: Number(msg.totalChunks) || 1,
+          dangerous: isDangerousFilename(String(msg.name || "")),
+        });
+      } else if (msg.kind === "file-accept") {
+        if (outgoingFileRef.current?.transferId === msg.transferId) {
+          setActiveTransfer((prev) => (prev ? { ...prev, status: "TRANSFERRING" } : null));
+          pumpOutgoingChunks(Number(msg.startIndex) || 0);
+        }
+      } else if (msg.kind === "file-resume-req") {
+        if (outgoingFileRef.current?.transferId === msg.transferId) {
+          pumpOutgoingChunks(Math.max(0, Number(msg.nextExpectedIndex) || 0));
+        }
+      } else if (msg.kind === "file-decline" || msg.kind === "file-cancel") {
+        const outgoing = outgoingFileRef.current;
+        if (outgoing && outgoing.transferId === msg.transferId) {
+          outgoing.cancelled = true;
+          outgoingFileRef.current = null;
+        }
+        const incoming = incomingAssemblerRef.current;
+        if (incoming && incoming.transferId === msg.transferId) {
+          incoming.cancelled = true;
+          incomingAssemblerRef.current = null;
+        }
+        setPendingOffer((p) => (p?.transferId === msg.transferId ? null : p));
+        setActiveTransfer((prev) =>
+          prev && prev.transferId === msg.transferId
+            ? { ...prev, status: msg.kind === "file-decline" ? "DECLINED" : "CANCELLED" }
+            : prev
+        );
+      } else if (msg.kind === "file-complete") {
+        await finalizeIncomingAssembly();
+      }
+    },
+    [attachTransferChannelHandlers, finalizeIncomingAssembly, getOrCreateTransferChannel, pumpOutgoingChunks]
+  );
+
+  const attachNegotiatedChannels = useCallback(
+    (pc: RTCPeerConnection, role: SupportTabMode) => {
+      const ctl = pc.createDataChannel(SUPPORT_DATA_CHANNELS.ctl.label, SUPPORT_DATA_CHANNELS.ctl);
+      const ptr = pc.createDataChannel(SUPPORT_DATA_CHANNELS.ptr.label, SUPPORT_DATA_CHANNELS.ptr);
+      const inp = pc.createDataChannel(SUPPORT_DATA_CHANNELS.inp.label, SUPPORT_DATA_CHANNELS.inp);
+
+      [ctl, ptr, inp].forEach((dc) => {
+        dc.binaryType = "arraybuffer";
+        dc.onmessage = async (ev) => {
+          if (ev.data instanceof ArrayBuffer) {
+            await handleIncomingBinaryChunk(ev.data);
+            return;
+          }
+          try {
+            const parsed = JSON.parse(String(ev.data || "{}"));
+            await handleControlChannelJson(parsed, role);
+          } catch (_) {}
+        };
+      });
+
+      ctlChannelRef.current = ctl;
+      ptrChannelRef.current = ptr;
+      inpChannelRef.current = inp;
+      return { ctl, ptr, inp };
+    },
+    [handleControlChannelJson, handleIncomingBinaryChunk]
+  );
+
+  const attachLegacyDataChannel = useCallback(
+    (dc: RTCDataChannel, role: SupportTabMode) => {
+      ctlChannelRef.current = dc;
+      dc.binaryType = "arraybuffer";
+      dc.onmessage = async (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          await handleIncomingBinaryChunk(ev.data);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(String(ev.data || "{}"));
+          await handleControlChannelJson(parsed, role);
         } catch (_) {}
       };
     },
-    [finalizeIncomingAssembly, pumpOutgoingChunks]
+    [handleControlChannelJson, handleIncomingBinaryChunk]
   );
-
-  // --- Helper WebRTC Poll Loop ---
-  useEffect(() => {
-    if (!helperSession || (helperSession.state !== "AWAITING_APPROVAL" && helperSession.state !== "ACTIVE_VIEW_ONLY")) {
-      return;
-    }
-
-    let cancelled = false;
-    const pollStep = async () => {
-      try {
-        const statusRes = await callSupportTransport(
-          "",
-          "status",
-          { sessionId: helperSession.sessionId },
-          helperSession.hostToken
-        );
-        if (cancelled) return;
-
-        if (!statusRes?.ok || statusRes.state === "ENDED") {
-          cleanupHelperPeer();
-          setHelperSession((prev) => (prev ? { ...prev, state: "ENDED", remoteControlAllowed: false } : null));
-          setInviteScamAck(false);
-          loadHostContext();
-          return;
-        }
-
-        if (statusRes.state === "AWAITING_APPROVAL") return;
-
-        if (
-          helperSession.state !== "ACTIVE_VIEW_ONLY" ||
-          helperSession.remoteControlAllowed !== Boolean(statusRes.remoteControlAllowed) ||
-          helperSession.controlEpoch !== Number(statusRes.controlEpoch || 0)
-        ) {
-          setHelperSession((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  state: "ACTIVE_VIEW_ONLY",
-                  targetName: statusRes.targetName || prev.targetName,
-                  remoteControlAllowed: Boolean(statusRes.remoteControlAllowed),
-                  controlEpoch: Number(statusRes.controlEpoch || 0),
-                }
-              : null
-          );
-          loadHostContext();
-        }
-
-        if (!helperPcRef.current) {
-          const pc = new RTCPeerConnection({ iceServers });
-          helperPcRef.current = pc;
-          pc.addTransceiver("video", { direction: "recvonly" });
-
-          const dc = pc.createDataChannel("cybershield-cowork");
-          attachDataChannelHandlers(dc, "helper");
-
-          pc.ontrack = (ev) => {
-            if (remoteVideoRef.current && ev.streams[0]) {
-              remoteVideoRef.current.srcObject = ev.streams[0];
-              setHelperVideoConnected(true);
-            }
-          };
-
-          pc.onicecandidate = async (ev) => {
-            if (ev.candidate) {
-              await callSupportTransport(
-                "",
-                "signal",
-                { sessionId: helperSession.sessionId, type: "ice-candidate", payload: ev.candidate.toJSON() },
-                helperSession.hostToken
-              );
-            }
-          };
-
-          if (!helperOfferSentRef.current) {
-            helperOfferSentRef.current = true;
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            await callSupportTransport(
-              "",
-              "signal",
-              { sessionId: helperSession.sessionId, type: "offer", payload: { type: offer.type, sdp: offer.sdp } },
-              helperSession.hostToken
-            );
-          }
-        }
-
-        const pollRes = await callSupportTransport(
-          "",
-          "poll",
-          { sessionId: helperSession.sessionId, sinceIndex: helperSignalCursorRef.current },
-          helperSession.hostToken
-        );
-        if (cancelled) return;
-        if (pollRes?.ok && Array.isArray(pollRes.messages)) {
-          helperSignalCursorRef.current = pollRes.nextIndex ?? helperSignalCursorRef.current;
-          for (const msg of pollRes.messages) {
-            if (!helperPcRef.current) break;
-            if (msg.type === "answer" && msg.payload) {
-              await helperPcRef.current.setRemoteDescription(new RTCSessionDescription(msg.payload));
-            } else if (msg.type === "ice-candidate" && msg.payload) {
-              await helperPcRef.current.addIceCandidate(new RTCIceCandidate(msg.payload)).catch(() => {});
-            }
-          }
-        }
-      } catch (err) {
-        console.error("Helper poll error:", err);
-      }
-    };
-
-    pollStep();
-    const interval = setInterval(pollStep, 1000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [helperSession, iceServers, cleanupHelperPeer, loadHostContext, attachDataChannelHandlers]);
-
-  // --- Recipient WebRTC Poll Loop ---
-  useEffect(() => {
-    if (!recipientSession || recipientSession.state !== "ACTIVE_VIEW_ONLY") return;
-
-    let cancelled = false;
-    const pollTargetSignals = async () => {
-      try {
-        const pollRes = await callSupportTransport(
-          targetServerUrl,
-          "poll",
-          { sessionId: recipientSession.sessionId, sinceIndex: targetSignalCursorRef.current },
-          recipientSession.targetToken,
-          targetTlsFingerprint
-        );
-        if (cancelled) return;
-
-        if (!pollRes?.ok || pollRes.state === "ENDED") {
-          cleanupRecipientMedia();
-          setRecipientSession((prev) => (prev ? { ...prev, state: "ENDED", remoteControlAllowed: false } : null));
-          loadHostContext();
-          return;
-        }
-
-        if (Array.isArray(pollRes.messages)) {
-          targetSignalCursorRef.current = pollRes.nextIndex ?? targetSignalCursorRef.current;
-          for (const msg of pollRes.messages) {
-            const pc = targetPcRef.current;
-            if (!pc) break;
-            if (msg.type === "offer" && msg.payload) {
-              await pc.setRemoteDescription(new RTCSessionDescription(msg.payload));
-              const answer = await pc.createAnswer();
-              await pc.setLocalDescription(answer);
-              await callSupportTransport(
-                targetServerUrl,
-                "signal",
-                { sessionId: recipientSession.sessionId, type: "answer", payload: { type: answer.type, sdp: answer.sdp } },
-                recipientSession.targetToken,
-                targetTlsFingerprint
-              );
-            } else if (msg.type === "ice-candidate" && msg.payload) {
-              await pc.addIceCandidate(new RTCIceCandidate(msg.payload)).catch(() => {});
-            }
-          }
-        }
-      } catch (err) {
-        console.error("Recipient poll error:", err);
-      }
-    };
-
-    pollTargetSignals();
-    const interval = setInterval(pollTargetSignals, 1000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [recipientSession, targetServerUrl, targetTlsFingerprint, cleanupRecipientMedia, loadHostContext]);
-
-  const handleEnableLanListener = async () => {
-    setIsEnablingListener(true);
-    setHelperError(null);
-    try {
-      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
-      if (cy?.setFleetListener) {
-        const res = await cy.setFleetListener({ enabled: true, port: fleetStatus?.port || 18495 });
-        if (res?.success === false && res.error) setHelperError(res.error);
-      }
-      await loadHostContext();
-    } catch (err: any) {
-      setHelperError(String(err?.message || err));
-    } finally {
-      setIsEnablingListener(false);
-    }
-  };
-
-  const handleGenerateInvite = async () => {
-    setHelperError(null);
-    if (!inviteScamAck) {
-      setHelperError("Please confirm the scam safety check before creating a help code.");
-      return;
-    }
-    cleanupHelperPeer();
-    setChatMessages([]);
-    setActiveTransfer(null);
-    try {
-      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
-      const payload = {
-        operatorName: operatorName.trim(),
-        expiresInMs: inviteMinutes * 60 * 1000,
-        scamWarningAcknowledged: true,
-        requestedScopes: { viewOnly: true, fileTransfer: reqFileTransfer, diagnostics: reqDiagnostics },
-      };
-      const res = cy?.createSupportInvite
-        ? await cy.createSupportInvite(payload)
-        : await fetch("/api/support/invite", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          }).then((r) => r.json());
-      if (!res?.ok) {
-        setHelperError(res?.error || "Failed to create help code");
-        return;
-      }
-      setInviteScamAck(false);
-      setHelperSession({
-        sessionId: res.sessionId,
-        code: res.code,
-        numericId: res.numericId,
-        tlsFingerprint: res.tlsFingerprint || fleetStatus?.tlsFingerprint || null,
-        operatorName: res.operatorName,
-        targetName: null,
-        state: res.state,
-        remoteControlAllowed: false,
-        controlEpoch: Number(res.controlEpoch || 0),
-        hostToken: res.hostToken,
-        expiresAt: res.expiresAt,
-      });
-      loadHostContext();
-    } catch (err: any) {
-      setHelperError(String(err?.message || err));
-    }
-  };
-
-  const handleEndHelperSession = async () => {
-    if (!helperSession) return;
-    cleanupHelperPeer();
-    setInviteScamAck(false);
-    try {
-      await callSupportTransport(
-        "",
-        "stop",
-        { sessionId: helperSession.sessionId, reason: "Ended by helper" },
-        helperSession.hostToken
-      );
-    } catch (_) {}
-    setHelperSession((prev) => (prev ? { ...prev, state: "ENDED", remoteControlAllowed: false } : null));
-    loadHostContext();
-  };
 
   const loadCaptureSources = useCallback(async () => {
     setIsLoadingSources(true);
@@ -1002,56 +915,480 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         : await fetch("/api/support/sources").then((r) => r.json());
       setCaptureSources(Array.isArray(sources) ? sources : []);
     } catch (err: any) {
-      setRecipientError(String(err?.message || err));
+      setRecipientError(translateSupportError(err?.message));
     } finally {
       setIsLoadingSources(false);
     }
   }, []);
 
-  const handleVerifyInvite = async () => {
-    setRecipientError(null);
-    setVerifiedInvite(null);
-    setSelectedSourceId("");
-    setApprovalScamAck(false);
-    setIsVerifying(true);
-    try {
-      const res = await callSupportTransport(
-        targetServerUrl,
-        "inspect",
-        { code: inviteCodeInput.trim().toUpperCase() },
-        undefined,
-        targetTlsFingerprint
-      );
-      if (!res?.ok) {
-        setRecipientError(res?.error || "Unable to verify help code");
+  // Poll pc.getStats() during active session for plain-language Connection Path Badge & SQLite icePath sync
+  useEffect(() => {
+    const pc = mode === "helper" ? helperPcRef.current : targetPcRef.current;
+    const activeSid =
+      mode === "helper"
+        ? helperSession?.state === "ACTIVE_VIEW_ONLY"
+          ? helperSession.sessionId
+          : null
+        : recipientSession?.state === "ACTIVE_VIEW_ONLY"
+          ? recipientSession.sessionId
+          : null;
+    if (!pc || !activeSid) return;
+
+    const pollStats = async () => {
+      try {
+        const stats = await pc.getStats();
+        const classified = classifyIceConnectionPath(stats);
+
+        let selectedPair: any = null;
+        let videoBytes = 0;
+        stats.forEach((report: any) => {
+          if (report.type === "candidate-pair" && report.state === "succeeded" && (report.nominated || report.selected)) {
+            selectedPair = report;
+          }
+          if ((report.type === "outbound-rtp" || report.type === "inbound-rtp") && report.kind === "video") {
+            videoBytes += Number(report.bytesSent ?? report.bytesReceived ?? 0);
+          }
+        });
+
+        const now = Date.now();
+        let bitrateKbps: number | null = null;
+        if (prevVideoBytesRef.current.ts > 0 && videoBytes >= prevVideoBytesRef.current.bytes) {
+          const dtSec = Math.max(0.5, (now - prevVideoBytesRef.current.ts) / 1000);
+          bitrateKbps = Math.round(((videoBytes - prevVideoBytesRef.current.bytes) * 8) / dtSec / 1000);
+        }
+        prevVideoBytesRef.current = { bytes: videoBytes, ts: now };
+
+        setIceDiag({
+          ...classified,
+          rttMs:
+            selectedPair && typeof selectedPair.currentRoundTripTime === "number"
+              ? Math.round(selectedPair.currentRoundTripTime * 1000)
+              : null,
+          bitrateKbps,
+        });
+
+        if (classified.path !== "connecting" && lastSyncedIcePathRef.current !== classified.path) {
+          lastSyncedIcePathRef.current = classified.path;
+          const mappedIce =
+            classified.path === "relayed" ? "relay" : classified.path === "direct-lan" ? "host" : "srflx";
+          const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+          cy?.updateSupportIcePath?.({ sessionId: activeSid, icePath: mappedIce }).catch(() => {});
+        }
+      } catch (_) {}
+    };
+
+    pollStats();
+    const timer = setInterval(pollStats, 2500);
+    return () => clearInterval(timer);
+  }, [mode, helperSession?.state, helperSession?.sessionId, recipientSession?.state, recipientSession?.sessionId, helperVideoConnected]);
+
+  // --- Stage 1/2 v2 Push Event Handler (`support:v2-event`) ---
+  useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.onSupportV2Event) return;
+
+    const finalizeChannelBinding = async (
+      role: SupportTabMode,
+      sessionId: string,
+      remoteSdp: string,
+      hello: any
+    ) => {
+      const helloRes = await cy.processSupportPeerHello({ sessionId, remoteSdp, hello });
+      if (!helloRes?.ok) {
+        const msg = translateSupportError(helloRes?.code || helloRes?.error);
+        if (role === "recipient") {
+          setRecipientError(msg);
+          setRecipientBinding({ status: "failed", error: msg });
+        } else {
+          setHelperError(msg);
+          setHelperBinding({ status: "failed", error: msg });
+        }
+      }
+    };
+
+    const off = cy.onSupportV2Event(async (evt: any) => {
+      if (!evt || !evt.sessionId) return;
+      const curInvite = v2InviteRef.current;
+      const curJoin = v2JoinRef.current;
+
+      // HOST / RECIPIENT v2 events
+      if (curInvite && evt.sessionId === curInvite.sessionId) {
+        if (evt.event === "peer_joined") {
+          setPeerDisplayName(String(evt.displayName || "Remote Helper"));
+          setPeerConnectedVia(evt.transport === "lan" ? "lan" : "relay");
+          setRecipientBinding({ status: "negotiating" });
+          loadCaptureSources();
+
+          // Stage 1: create data-only RTCPeerConnection (zero video/audio tracks!)
+          if (!targetPcRef.current) {
+            const pc = new RTCPeerConnection(
+              buildRtcConfiguration({
+                iceServers,
+                privacyRelayOnly: Boolean(curInvite.privacyRelayOnly),
+              })
+            );
+            targetPcRef.current = pc;
+            attachNegotiatedChannels(pc, "recipient");
+
+            pc.onicecandidate = async (ev) => {
+              if (ev.candidate) {
+                await cy.sendSupportV2Signal({
+                  sessionId: curInvite.sessionId,
+                  type: "ice",
+                  candidate: ev.candidate.toJSON(),
+                });
+              }
+            };
+
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            if (offer.sdp) {
+              await cy.beginSupportChannelBinding({
+                sessionId: curInvite.sessionId,
+                localSdp: offer.sdp,
+              });
+              await cy.sendSupportV2Signal({
+                sessionId: curInvite.sessionId,
+                type: "offer",
+                stage: "binding",
+                sdp: offer.sdp,
+              });
+            }
+          }
+          return;
+        }
+
+        if (evt.event === "signal" && evt.frame) {
+          const frame = evt.frame;
+          const pc = targetPcRef.current;
+          if (frame.type === "answer" && frame.sdp && pc) {
+            await pc.setRemoteDescription(new RTCSessionDescription({ type: "answer", sdp: frame.sdp })).catch(() => {});
+            if (frame.stage === "binding" || !recipientSessionRef.current) {
+              recipientPeerSdpRef.current = frame.sdp;
+              if (recipientPeerHelloRef.current) {
+                await finalizeChannelBinding("recipient", curInvite.sessionId, frame.sdp, recipientPeerHelloRef.current);
+              }
+            }
+          } else if (frame.kind === "channel_hello") {
+            if (frame.sdp) recipientPeerSdpRef.current = frame.sdp;
+            if (frame.payload?.hello) recipientPeerHelloRef.current = frame.payload.hello;
+            if (recipientPeerSdpRef.current && recipientPeerHelloRef.current) {
+              await finalizeChannelBinding(
+                "recipient",
+                curInvite.sessionId,
+                recipientPeerSdpRef.current,
+                recipientPeerHelloRef.current
+              );
+            }
+          } else if (frame.kind === "channel_auth" && frame.payload?.auth) {
+            const authRes = await cy.processSupportPeerHelloAuth({
+              sessionId: curInvite.sessionId,
+              auth: frame.payload.auth,
+            });
+            if (!authRes?.ok || authRes?.aborted) {
+              const errMsg = translateSupportError(authRes?.code || authRes?.error);
+              cleanupRecipientMedia();
+              setV2Invite(null);
+              setPeerConnectedVia(null);
+              setPeerDisplayName(null);
+              setRecipientBinding({ status: "failed", error: errMsg });
+              setRecipientError(errMsg);
+              loadHostContext();
+            } else {
+              setRecipientBinding({
+                status: "verified",
+                mode: authRes.mode,
+                autoVerified: Boolean(authRes.autoVerified),
+                requiresSasConfirmation: Boolean(authRes.requiresSasConfirmation),
+                sasFormatted: authRes.sas?.formatted || null,
+              });
+            }
+          } else if (frame.type === "ice" && frame.candidate && pc) {
+            await pc.addIceCandidate(new RTCIceCandidate(frame.candidate)).catch(() => {});
+          }
+          return;
+        }
+
+        if (evt.event === "room_burned" || evt.event === "auth_fail" || evt.event === "tls_pin_mismatch" || evt.event === "bye") {
+          const codeMap: Record<string, string> = {
+            room_burned: "ROOM_BURNED",
+            auth_fail: "CHANNEL_BINDING_FAILED",
+            tls_pin_mismatch: "TLS_PIN_MISMATCH",
+            bye: "Ended by peer",
+          };
+          cleanupRecipientMedia();
+          setV2Invite(null);
+          setPeerConnectedVia(null);
+          setPeerDisplayName(null);
+          setRecipientSession(null);
+          setApprovalScamAck(false);
+          setSasConfirmed(false);
+          if (evt.event !== "bye") {
+            setRecipientError(translateSupportError(codeMap[evt.event] || evt.error));
+          }
+          loadHostContext();
+        }
         return;
       }
-      setVerifiedInvite({
-        sessionId: res.sessionId,
-        numericId: res.numericId,
-        operatorName: res.operatorName,
-        helperIdentityVerified: res.helperIdentityVerified === true,
-        helperIdentityNote: res.helperIdentityNote || "Self-reported display name — not independently verified",
-        state: res.state,
-        expiresAt: res.expiresAt,
-        requestedScopes: res.requestedScopes,
-      });
-      await loadCaptureSources();
+
+      // HELPER v2 events
+      if (curJoin && evt.sessionId === curJoin.sessionId) {
+        if (evt.event === "signal" && evt.frame) {
+          const frame = evt.frame;
+          const pc = helperPcRef.current;
+
+          if (frame.type === "offer" && frame.kind === "session_approved") {
+            setHelperSession((prev) =>
+              prev ? { ...prev, state: "ACTIVE_VIEW_ONLY", approvedAt: frame.payload?.approvedAt } as any : null
+            );
+            loadHostContext();
+            return;
+          }
+
+          if (frame.type === "offer" && frame.sdp && pc) {
+            await pc.setRemoteDescription(new RTCSessionDescription({ type: "offer", sdp: frame.sdp })).catch(() => {});
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            if (frame.stage === "binding" || !helperSessionRef.current || helperSessionRef.current.state !== "ACTIVE_VIEW_ONLY") {
+              helperPeerSdpRef.current = frame.sdp;
+              if (answer.sdp) {
+                await cy.beginSupportChannelBinding({
+                  sessionId: curJoin.sessionId,
+                  localSdp: answer.sdp,
+                });
+                await cy.sendSupportV2Signal({
+                  sessionId: curJoin.sessionId,
+                  type: "answer",
+                  stage: "binding",
+                  sdp: answer.sdp,
+                });
+              }
+              if (helperPeerSdpRef.current && helperPeerHelloRef.current) {
+                await finalizeChannelBinding("helper", curJoin.sessionId, helperPeerSdpRef.current, helperPeerHelloRef.current);
+              }
+            } else if (answer.sdp) {
+              await cy.sendSupportV2Signal({
+                sessionId: curJoin.sessionId,
+                type: "answer",
+                stage: "media",
+                sdp: answer.sdp,
+              });
+            }
+          } else if (frame.kind === "channel_hello") {
+            if (frame.sdp) helperPeerSdpRef.current = frame.sdp;
+            if (frame.payload?.hello) helperPeerHelloRef.current = frame.payload.hello;
+            if (helperPeerSdpRef.current && helperPeerHelloRef.current) {
+              await finalizeChannelBinding(
+                "helper",
+                curJoin.sessionId,
+                helperPeerSdpRef.current,
+                helperPeerHelloRef.current
+              );
+            }
+          } else if (frame.kind === "channel_auth" && frame.payload?.auth) {
+            const authRes = await cy.processSupportPeerHelloAuth({
+              sessionId: curJoin.sessionId,
+              auth: frame.payload.auth,
+            });
+            if (!authRes?.ok || authRes?.aborted) {
+              const errMsg = translateSupportError(authRes?.code || authRes?.error);
+              cleanupHelperPeer();
+              setV2JoinInfo(null);
+              setHelperSession(null);
+              setHelperBinding({ status: "failed", error: errMsg });
+              setHelperError(errMsg);
+              loadHostContext();
+            } else {
+              setHelperBinding({
+                status: "verified",
+                mode: authRes.mode,
+                autoVerified: Boolean(authRes.autoVerified),
+                requiresSasConfirmation: Boolean(authRes.requiresSasConfirmation),
+                sasFormatted: authRes.sas?.formatted || null,
+              });
+            }
+          } else if (frame.type === "ice" && frame.candidate && pc) {
+            await pc.addIceCandidate(new RTCIceCandidate(frame.candidate)).catch(() => {});
+          }
+          return;
+        }
+
+        if (evt.event === "room_burned" || evt.event === "auth_fail" || evt.event === "tls_pin_mismatch" || evt.event === "bye") {
+          const codeMap: Record<string, string> = {
+            room_burned: "ROOM_BURNED",
+            auth_fail: "CHANNEL_BINDING_FAILED",
+            tls_pin_mismatch: "TLS_PIN_MISMATCH",
+            bye: "Session ended by the other person",
+          };
+          cleanupHelperPeer();
+          setV2JoinInfo(null);
+          setHelperSession(null);
+          if (evt.event !== "bye") {
+            setHelperError(translateSupportError(codeMap[evt.event] || evt.error));
+          }
+          loadHostContext();
+        }
+      }
+    });
+
+    return () => {
+      off?.();
+    };
+  }, [
+    attachNegotiatedChannels,
+    cleanupHelperPeer,
+    cleanupRecipientMedia,
+    iceServers,
+    loadCaptureSources,
+    loadHostContext,
+  ]);
+
+  // --- Legacy SUP-* Polling Loop (kept for backwards compatibility with legacy direct LAN codes) ---
+  useEffect(() => {
+    if (!recipientSession || !recipientSession.isLegacy || recipientSession.state !== "ACTIVE_VIEW_ONLY") return;
+    let cancelled = false;
+    const pollLegacy = async () => {
+      try {
+        const pollRes = await callLegacySupportTransport(
+          legacyServerUrl,
+          "poll",
+          { sessionId: recipientSession.sessionId, sinceIndex: legacySignalCursorRef.current },
+          recipientSession.targetToken,
+          legacyTlsFingerprint
+        );
+        if (cancelled) return;
+        if (!pollRes?.ok || pollRes.state === "ENDED") {
+          cleanupRecipientMedia();
+          setRecipientSession((prev) => (prev ? { ...prev, state: "ENDED", remoteControlAllowed: false } : null));
+          loadHostContext();
+          return;
+        }
+        if (Array.isArray(pollRes.messages)) {
+          legacySignalCursorRef.current = pollRes.nextIndex ?? legacySignalCursorRef.current;
+          for (const msg of pollRes.messages) {
+            const pc = targetPcRef.current;
+            if (!pc) break;
+            if (msg.type === "offer" && msg.payload) {
+              await pc.setRemoteDescription(new RTCSessionDescription(msg.payload));
+              const answer = await pc.createAnswer();
+              await pc.setLocalDescription(answer);
+              await callLegacySupportTransport(
+                legacyServerUrl,
+                "signal",
+                { sessionId: recipientSession.sessionId, type: "answer", payload: { type: answer.type, sdp: answer.sdp } },
+                recipientSession.targetToken,
+                legacyTlsFingerprint
+              );
+            } else if (msg.type === "ice-candidate" && msg.payload) {
+              await pc.addIceCandidate(new RTCIceCandidate(msg.payload)).catch(() => {});
+            }
+          }
+        }
+      } catch (err) {
+        console.error("Legacy support poll error:", err);
+      }
+    };
+    pollLegacy();
+    const timer = setInterval(pollLegacy, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [recipientSession, legacyServerUrl, legacyTlsFingerprint, cleanupRecipientMedia, loadHostContext]);
+
+  const handleEnableLanListener = async () => {
+    setIsEnablingListener(true);
+    setRecipientError(null);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.setFleetListener) {
+        const res = await cy.setFleetListener({ enabled: true, port: fleetStatus?.port || 18495 });
+        if (res?.success === false && res.error) setRecipientError(translateSupportError(res.error));
+      }
+      await loadHostContext();
     } catch (err: any) {
-      setRecipientError(String(err?.message || err));
+      setRecipientError(translateSupportError(err?.message || err));
     } finally {
-      setIsVerifying(false);
+      setIsEnablingListener(false);
     }
   };
 
-  const handleDeclineInvite = () => {
-    setVerifiedInvite(null);
-    setSelectedSourceId("");
-    setApprovalScamAck(false);
+  // --- GET HELP (RECIPIENT) ACTIONS ---
+  const handleCreateV2HelpInvite = async () => {
     setRecipientError(null);
+    if (!inviteScamAck) {
+      setRecipientError("Please confirm the scam safety check before creating a help invite.");
+      return;
+    }
+    setIsCreatingInvite(true);
+    cleanupRecipientMedia();
+    setChatMessages([]);
+    setPendingOffer(null);
+    setActiveTransfer(null);
+    setPeerDisplayName(null);
+    setPeerConnectedVia(null);
+    setRecipientBinding({ status: "idle" });
+    setApprovalScamAck(false);
+    setSasConfirmed(false);
+
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const res = cy?.createSupportV2Invite
+        ? await cy.createSupportV2Invite({
+            targetName: targetNameInput.trim() || "My Computer",
+            expiresInMs: inviteMinutes * 60 * 1000,
+            scamWarningAcknowledged: true,
+            requestedScopes: { viewOnly: true, fileTransfer: reqFileTransfer, diagnostics: reqDiagnostics },
+          })
+        : null;
+
+      if (!res?.ok) {
+        setRecipientError(translateSupportError(res?.code || res?.error, "Could not create help invite"));
+        return;
+      }
+
+      setInviteScamAck(false);
+      setV2Invite({
+        sessionId: res.sessionId,
+        roomId: res.roomId,
+        code: res.code,
+        numericId: res.numericId,
+        dictationCode: res.dictationCode,
+        token: res.token,
+        inviteLink: res.inviteLink,
+        relayUrl: res.relayUrl || null,
+        lanCandidates: Array.isArray(res.lanCandidates) ? res.lanCandidates : [],
+        certFp: res.certFp || null,
+        transport: res.transport || "lan",
+        privacyRelayOnly: Boolean(res.privacyRelayOnly),
+        hostPublicKeyFp: res.hostPublicKeyFp,
+        expiresAt: res.expiresAt,
+      });
+      loadHostContext();
+    } catch (err: any) {
+      setRecipientError(translateSupportError(err?.code || err?.message));
+    } finally {
+      setIsCreatingInvite(false);
+    }
   };
 
-  // Capture-side Canvas Privacy Masking pipeline
+  const handleCancelPendingV2Invite = async () => {
+    const inv = v2Invite;
+    cleanupRecipientMedia();
+    setV2Invite(null);
+    setPeerConnectedVia(null);
+    setPeerDisplayName(null);
+    setRecipientBinding({ status: "idle" });
+    setApprovalScamAck(false);
+    setSasConfirmed(false);
+    setInviteScamAck(false);
+    if (inv) {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      await cy?.stopSupportSession?.({ sessionId: inv.sessionId, reason: "Declined or cancelled before sharing" }).catch(() => {});
+      loadHostContext();
+    }
+  };
+
   const buildPrivacyCanvasPipeline = (rawStream: MediaStream): MediaStream => {
     const srcVideo = document.createElement("video");
     srcVideo.muted = true;
@@ -1080,12 +1417,8 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         const flags = maskFlagsRef.current;
         if (flags.enabled) {
           ctx.fillStyle = "#0F172A";
-          if (flags.topBar) {
-            ctx.fillRect(0, 0, w, Math.round(h * 0.08));
-          }
-          if (flags.bottomBar) {
-            ctx.fillRect(0, Math.round(h * 0.92), w, Math.round(h * 0.08));
-          }
+          if (flags.topBar) ctx.fillRect(0, 0, w, Math.round(h * 0.08));
+          if (flags.bottomBar) ctx.fillRect(0, Math.round(h * 0.92), w, Math.round(h * 0.08));
           if (flags.centerBox) {
             const bw = Math.round(w * 0.36);
             const bh = Math.round(h * 0.24);
@@ -1104,7 +1437,13 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   };
 
   const handleApproveAndShare = async () => {
-    if (!verifiedInvite || !selectedSourceId || !approvalScamAck || isApproving) return;
+    const isV2Flow = Boolean(v2Invite && peerConnectedVia);
+    if (!selectedSourceId || !approvalScamAck || isApproving) return;
+    if (isV2Flow && recipientBinding.requiresSasConfirmation && !sasConfirmed) {
+      setRecipientError(translateSupportError("SAS_CONFIRMATION_REQUIRED"));
+      return;
+    }
+
     setIsApproving(true);
     setRecipientError(null);
     setChatMessages([]);
@@ -1116,7 +1455,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       if (cy?.selectSupportCaptureSource) {
         const sel = await cy.selectSupportCaptureSource({ sourceId: selectedSourceId });
         if (!sel?.ok) {
-          setRecipientError(sel?.error || "Screen source selection rejected");
+          setRecipientError(translateSupportError(sel?.error, "Screen source selection rejected"));
           return;
         }
       }
@@ -1135,12 +1474,80 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         return;
       }
 
-      const approveRes = await callSupportTransport(
-        targetServerUrl,
+      if (isV2Flow && v2Invite) {
+        const approveRes = await cy.approveSupportSession({
+          sessionId: v2Invite.sessionId,
+          code: v2Invite.roomId,
+          targetName: targetNameInput.trim() || "My Computer",
+          scamWarningAcknowledged: true,
+          sasConfirmed: recipientBinding.requiresSasConfirmation ? sasConfirmed : undefined,
+          grantedScopes: {
+            viewOnly: true,
+            remoteControl: false,
+            fileTransfer: grantFileTransfer,
+            diagnostics: grantDiagnostics,
+          },
+        });
+        if (!approveRes?.ok) {
+          rawStream.getTracks().forEach((t) => t.stop());
+          setRecipientError(translateSupportError(approveRes?.code || approveRes?.error, "Failed to approve session"));
+          return;
+        }
+
+        rawScreenStreamRef.current = rawStream;
+        const processedStream = buildPrivacyCanvasPipeline(rawStream);
+        outgoingStreamRef.current = processedStream;
+        if (recipientPreviewRef.current) recipientPreviewRef.current.srcObject = processedStream;
+
+        const pc = targetPcRef.current;
+        if (pc) {
+          processedStream.getVideoTracks().forEach((track) => pc.addTrack(track, processedStream));
+          rawStream.getVideoTracks().forEach((track) => {
+            track.onended = () => handleStopRecipientSharing("Screen share track stopped by user");
+          });
+          const mediaOffer = await pc.createOffer();
+          await pc.setLocalDescription(mediaOffer);
+          if (mediaOffer.sdp) {
+            await cy.sendSupportV2Signal({
+              sessionId: approveRes.sessionId,
+              type: "offer",
+              stage: "media",
+              sdp: mediaOffer.sdp,
+            });
+          }
+        }
+
+        setRecipientSession({
+          sessionId: approveRes.sessionId,
+          roomId: v2Invite.roomId,
+          operatorName: approveRes.operatorName,
+          targetName: approveRes.targetName,
+          state: "ACTIVE_VIEW_ONLY",
+          remoteControlAllowed: false,
+          controlEpoch: Number(approveRes.controlEpoch || 0),
+          targetToken: approveRes.targetToken,
+          transport: v2Invite.transport,
+          sasVerified: Boolean(approveRes.sasVerified),
+          expiresAt: v2Invite.expiresAt,
+          isLegacy: false,
+        });
+        setApprovalScamAck(false);
+        setSasConfirmed(false);
+        loadHostContext();
+        return;
+      }
+
+      // Legacy SUP-* approval path
+      if (!verifiedLegacyInvite) {
+        rawStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const approveRes = await callLegacySupportTransport(
+        legacyServerUrl,
         "approve",
         {
-          code: inviteCodeInput.trim().toUpperCase(),
-          targetName: targetNameInput.trim() || "Recipient Workstation",
+          code: legacyCodeInput.trim().toUpperCase(),
+          targetName: targetNameInput.trim() || "My Computer",
           scamWarningAcknowledged: true,
           grantedScopes: {
             viewOnly: true,
@@ -1150,40 +1557,33 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
           },
         },
         undefined,
-        targetTlsFingerprint
+        legacyTlsFingerprint
       );
-
       if (!approveRes?.ok) {
         rawStream.getTracks().forEach((t) => t.stop());
-        setRecipientError(approveRes?.error || "Failed to approve support session");
+        setRecipientError(translateSupportError(approveRes?.code || approveRes?.error));
         return;
       }
-
       rawScreenStreamRef.current = rawStream;
       const processedStream = buildPrivacyCanvasPipeline(rawStream);
       outgoingStreamRef.current = processedStream;
+      if (recipientPreviewRef.current) recipientPreviewRef.current.srcObject = processedStream;
 
-      if (recipientPreviewRef.current) {
-        recipientPreviewRef.current.srcObject = processedStream;
-      }
-
-      const pc = new RTCPeerConnection({ iceServers });
+      const pc = new RTCPeerConnection(buildRtcConfiguration({ iceServers, privacyRelayOnly: false }));
       targetPcRef.current = pc;
-      pc.ondatachannel = (ev) => attachDataChannelHandlers(ev.channel, "recipient");
-
+      pc.ondatachannel = (ev) => attachLegacyDataChannel(ev.channel, "recipient");
       processedStream.getVideoTracks().forEach((track) => pc.addTrack(track, processedStream));
       rawStream.getVideoTracks().forEach((track) => {
         track.onended = () => handleStopRecipientSharing("Screen share track stopped by user");
       });
-
       pc.onicecandidate = async (ev) => {
         if (ev.candidate) {
-          await callSupportTransport(
-            targetServerUrl,
+          await callLegacySupportTransport(
+            legacyServerUrl,
             "signal",
             { sessionId: approveRes.sessionId, type: "ice-candidate", payload: ev.candidate.toJSON() },
             approveRes.targetToken,
-            targetTlsFingerprint
+            legacyTlsFingerprint
           );
         }
       };
@@ -1196,14 +1596,16 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         remoteControlAllowed: false,
         controlEpoch: Number(approveRes.controlEpoch || 0),
         targetToken: approveRes.targetToken,
-        expiresAt: verifiedInvite.expiresAt,
+        transport: "lan",
+        expiresAt: verifiedLegacyInvite.expiresAt,
+        isLegacy: true,
       });
-      setVerifiedInvite(null);
+      setVerifiedLegacyInvite(null);
       setApprovalScamAck(false);
       loadHostContext();
     } catch (err: any) {
       cleanupRecipientMedia();
-      setRecipientError(String(err?.message || err));
+      setRecipientError(translateSupportError(err?.code || err?.message));
     } finally {
       setIsApproving(false);
     }
@@ -1213,30 +1615,47 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     const active = recipientSession;
     cleanupRecipientMedia();
     setApprovalScamAck(false);
+    setSasConfirmed(false);
+    setV2Invite(null);
+    setPeerConnectedVia(null);
+    setPeerDisplayName(null);
+    setRecipientBinding({ status: "idle" });
+
     if (active) {
-      try {
-        await callSupportTransport(
-          targetServerUrl,
+      if (active.isLegacy) {
+        await callLegacySupportTransport(
+          legacyServerUrl,
           "stop",
           { sessionId: active.sessionId, reason },
           active.targetToken,
-          targetTlsFingerprint
-        );
-      } catch (_) {}
-      setRecipientSession((prev) => (prev ? { ...prev, state: "ENDED", remoteControlAllowed: false } : null));
+          legacyTlsFingerprint
+        ).catch(() => {});
+      } else {
+        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+        await cy?.stopSupportSession?.({ sessionId: active.sessionId, reason }).catch(() => {});
+      }
+      setRecipientSession(null);
     }
     loadHostContext();
   };
 
   const handleToggleRecipientControl = async (nextAllowed: boolean) => {
     if (!recipientSession) return;
-    const res = await callSupportTransport(
-      targetServerUrl,
-      "control",
-      { sessionId: recipientSession.sessionId, remoteControlAllowed: nextAllowed },
-      recipientSession.targetToken,
-      targetTlsFingerprint
-    );
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    const res = recipientSession.isLegacy
+      ? await callLegacySupportTransport(
+          legacyServerUrl,
+          "control",
+          { sessionId: recipientSession.sessionId, remoteControlAllowed: nextAllowed },
+          recipientSession.targetToken,
+          legacyTlsFingerprint
+        )
+      : await cy?.setSupportControlConsent?.({
+          sessionId: recipientSession.sessionId,
+          token: recipientSession.targetToken,
+          remoteControlAllowed: nextAllowed,
+        });
+
     if (res?.ok) {
       const nextEpoch = Number(res.controlEpoch ?? (recipientSession.controlEpoch || 0) + 1);
       setInputBlockNotice(null);
@@ -1249,7 +1668,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
             }
           : null
       );
-      sendDcJson({
+      sendCtlJson({
         kind: "control-consent",
         allowed: Boolean(res.remoteControlAllowed),
         controlEpoch: nextEpoch,
@@ -1258,15 +1677,155 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     }
   };
 
+  const handleVerifyLegacyInvite = async () => {
+    setRecipientError(null);
+    setVerifiedLegacyInvite(null);
+    setSelectedSourceId("");
+    setApprovalScamAck(false);
+    try {
+      const res = await callLegacySupportTransport(
+        legacyServerUrl,
+        "inspect",
+        { code: legacyCodeInput.trim().toUpperCase() },
+        undefined,
+        legacyTlsFingerprint
+      );
+      if (!res?.ok) {
+        setRecipientError(translateSupportError(res?.code || res?.error, "Unable to check help code"));
+        return;
+      }
+      setVerifiedLegacyInvite({
+        sessionId: res.sessionId,
+        numericId: res.numericId,
+        operatorName: res.operatorName,
+        helperIdentityVerified: false,
+        helperIdentityNote: res.helperIdentityNote || "Self-reported name — not verified",
+        state: res.state,
+        expiresAt: res.expiresAt,
+      });
+      await loadCaptureSources();
+    } catch (err: any) {
+      setRecipientError(translateSupportError(err?.message));
+    }
+  };
+
+  // --- HELP SOMEONE (HELPER) ACTIONS ---
+  const handleHelperConnect = async () => {
+    const cleanInput = joinInput.trim();
+    if (!cleanInput || isJoining) return;
+    setHelperError(null);
+    setIsJoining(true);
+    cleanupHelperPeer();
+    setChatMessages([]);
+    setPendingOffer(null);
+    setActiveTransfer(null);
+    setHelperBinding({ status: "idle" });
+
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const res = cy?.joinSupportV2Invite
+        ? await cy.joinSupportV2Invite({
+            inviteInput: cleanInput,
+            displayName: helperNameInput.trim() || "Support Helper",
+          })
+        : null;
+
+      if (!res?.ok) {
+        setHelperError(translateSupportError(res?.code || res?.error, "Could not connect using that invite"));
+        return;
+      }
+
+      let activeServers = iceServers;
+      if (res.transport === "relay" && cy?.fetchSupportV2Turn) {
+        try {
+          const turnRes = await cy.fetchSupportV2Turn({ sessionId: res.sessionId });
+          if (turnRes?.ok && Array.isArray(turnRes.iceServers) && turnRes.iceServers.length > 0) {
+            activeServers = [...turnRes.iceServers, ...iceServers];
+          }
+        } catch (_) {}
+      }
+
+      const pc = new RTCPeerConnection(
+        buildRtcConfiguration({
+          iceServers: activeServers,
+          privacyRelayOnly: Boolean(res.privacyRelayOnly),
+        })
+      );
+      helperPcRef.current = pc;
+      attachNegotiatedChannels(pc, "helper");
+
+      pc.ontrack = (ev) => {
+        if (remoteVideoRef.current && ev.streams[0]) {
+          remoteVideoRef.current.srcObject = ev.streams[0];
+          setHelperVideoConnected(true);
+        }
+      };
+
+      pc.onicecandidate = async (ev) => {
+        if (ev.candidate) {
+          await cy.sendSupportV2Signal({
+            sessionId: res.sessionId,
+            type: "ice",
+            candidate: ev.candidate.toJSON(),
+          });
+        }
+      };
+
+      setV2JoinInfo({
+        sessionId: res.sessionId,
+        roomId: res.roomId,
+        mode: res.mode,
+        hasSecretK: Boolean(res.hasSecretK),
+        requiresSasConfirmation: Boolean(res.requiresSasConfirmation),
+        transport: res.transport,
+        privacyRelayOnly: Boolean(res.privacyRelayOnly),
+        fallbackOccurred: Boolean(res.fallbackOccurred),
+        fallbackReason: res.fallbackReason || null,
+        helperPublicKeyFp: res.helperPublicKeyFp,
+        expiresAt: res.expiresAt,
+      });
+      setHelperBinding({ status: "negotiating" });
+      setHelperSession({
+        sessionId: res.sessionId,
+        roomId: res.roomId,
+        operatorName: helperNameInput.trim() || "Support Helper",
+        targetName: null,
+        state: "AWAITING_APPROVAL",
+        remoteControlAllowed: false,
+        controlEpoch: 0,
+        transport: res.transport,
+        expiresAt: res.expiresAt,
+      });
+      loadHostContext();
+    } catch (err: any) {
+      setHelperError(translateSupportError(err?.code || err?.message));
+    } finally {
+      setIsJoining(false);
+    }
+  };
+
+  const handleEndHelperSession = async () => {
+    const active = helperSession;
+    cleanupHelperPeer();
+    setV2JoinInfo(null);
+    setHelperBinding({ status: "idle" });
+    setHelperSession(null);
+    if (active) {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      await cy?.stopSupportSession?.({ sessionId: active.sessionId, reason: "Ended by helper" }).catch(() => {});
+    }
+    loadHostContext();
+  };
+
   // --- Shared Chat & File Transfer Handlers ---
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
     const txt = chatDraft.trim();
     if (!txt) return;
-    const senderLabel = mode === "helper" ? operatorName : targetNameInput;
+    const senderLabel = mode === "helper" ? helperNameInput : targetNameInput;
     const entry = { id: String(Date.now()), sender: senderLabel, text: txt, time: new Date().toLocaleTimeString() };
     setChatMessages((prev) => [...prev, entry]);
-    sendDcJson({ kind: "chat", sender: senderLabel, text: txt });
+    sendCtlJson({ kind: "chat", sender: senderLabel, text: txt });
     setChatDraft("");
   };
 
@@ -1284,7 +1843,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         totalBytes: file.size,
         transferredBytes: 0,
         status: "FAILED",
-        error: `File exceeds configured ${maxTransferMb} MB max transfer limit`,
+        error: `File exceeds ${maxTransferMb} MB transfer limit`,
       });
       return;
     }
@@ -1293,8 +1852,14 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     const sha256 = await computeSha256Hex(bytes);
     const transferId = `xfer-${Date.now()}`;
     const totalChunks = Math.max(1, Math.ceil(bytes.length / CHUNK_SIZE));
+    const xferIndex = nextXferIndexRef.current % 60;
+    nextXferIndexRef.current += 1;
 
-    outgoingFileRef.current = { transferId, bytes, name: file.name, cancelled: false };
+    const pc = mode === "helper" ? helperPcRef.current : targetPcRef.current;
+    const xDc = getOrCreateTransferChannel(pc, xferIndex);
+    if (xDc) attachTransferChannelHandlers(xDc);
+
+    outgoingFileRef.current = { transferId, xferIndex, bytes, name: file.name, cancelled: false };
     setActiveTransfer({
       transferId,
       direction: "send",
@@ -1304,9 +1869,10 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       status: "WAITING_ACCEPT",
     });
 
-    sendDcJson({
+    sendCtlJson({
       kind: "file-offer",
       transferId,
+      xferIndex,
       name: file.name,
       size: bytes.length,
       mimeType: file.type || "application/octet-stream",
@@ -1320,13 +1886,13 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     const offer = pendingOffer;
 
     if (!accept) {
-      sendDcJson({ kind: "file-decline", transferId: offer.transferId });
+      sendCtlJson({ kind: "file-decline", transferId: offer.transferId });
       setPendingOffer(null);
       return;
     }
 
     if (offer.size > maxTransferMb * 1024 * 1024) {
-      sendDcJson({ kind: "file-decline", transferId: offer.transferId });
+      sendCtlJson({ kind: "file-decline", transferId: offer.transferId });
       setPendingOffer(null);
       return;
     }
@@ -1341,6 +1907,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
 
     incomingAssemblerRef.current = {
       transferId: offer.transferId,
+      xferIndex: offer.xferIndex,
       name: offer.name,
       totalSize: offer.size,
       totalChunks: offer.totalChunks,
@@ -1362,7 +1929,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       status: "TRANSFERRING",
       savePath: chosenPath,
     });
-    sendDcJson({ kind: "file-accept", transferId: offer.transferId, startIndex: 0 });
+    sendCtlJson({ kind: "file-accept", transferId: offer.transferId, startIndex: 0 });
   };
 
   const handleCancelActiveTransfer = () => {
@@ -1375,18 +1942,25 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       incomingAssemblerRef.current.cancelled = true;
       incomingAssemblerRef.current = null;
     }
-    sendDcJson({ kind: "file-cancel", transferId: activeTransfer.transferId });
+    sendCtlJson({ kind: "file-cancel", transferId: activeTransfer.transferId });
     setActiveTransfer((prev) => (prev ? { ...prev, status: "CANCELLED" } : null));
   };
 
-  // --- Helper Remote Input Capture (ONLY sends when Recipient explicitly toggled Input ON) ---
-  const forwardPointerInput = (inputKind: "move" | "click" | "dblclick" | "rightclick", e: React.MouseEvent<HTMLVideoElement>) => {
+  const forwardPointerInput = (
+    inputKind: "move" | "click" | "dblclick" | "rightclick",
+    e: React.MouseEvent<HTMLVideoElement>
+  ) => {
     if (!helperSession?.remoteControlAllowed || !helperVideoConnected) return;
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    sendDcJson({ kind: "input-event", inputKind, nx, ny, controlEpoch: helperSession.controlEpoch });
+    const payload = { kind: "input-event", inputKind, nx, ny, controlEpoch: helperSession.controlEpoch };
+    if (inputKind === "move") {
+      sendUnreliablePointerJson(payload);
+    } else {
+      sendReliableInputJson(payload);
+    }
   };
 
   const handleExportAuditJson = () => {
@@ -1422,24 +1996,42 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   };
 
-  const primaryLanIp = fleetStatus?.hostAddresses?.[0] || "127.0.0.1";
-  const helperProto = fleetStatus?.protocol || "https";
-  const helperLanUrl = `${helperProto}://${primaryLanIp}:${fleetStatus?.port || 18495}`;
+  const renderConnectionPathBadge = () => {
+    if (!iceDiag) return null;
+    const toneClass =
+      iceDiag.path === "relayed"
+        ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25"
+        : iceDiag.path === "connecting"
+          ? "bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/25"
+          : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25";
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${toneClass}`}
+        title={iceDiag.detail}
+        data-testid="support-connection-path-badge"
+      >
+        {iceDiag.path === "relayed" ? <Globe className="w-3 h-3" /> : <Wifi className="w-3 h-3" />}
+        <span>{iceDiag.label}</span>
+        {iceDiag.rttMs !== null && <span className="opacity-75 font-mono">· {iceDiag.rttMs} ms</span>}
+      </span>
+    );
+  };
 
-  // Reusable Co-Work Chat + File Transfer Panel rendered identically on BOTH Helper and Recipient
-  const renderCoWorkPanel = (role: SupportMode) => (
-    <div className="rounded-2xl border p-3.5 flex flex-col justify-between gap-2.5" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+  const renderCoWorkPanel = (role: SupportTabMode) => (
+    <div
+      className="rounded-2xl border p-3.5 flex flex-col justify-between gap-2.5"
+      style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}
+    >
       <div className="flex items-center justify-between gap-2 pb-2 border-b" style={{ borderColor: "var(--cs-border)" }}>
         <span className="text-xs font-bold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
           <MessageSquare className="w-3.5 h-3.5 text-[#2F5BFF]" />
-          <span>Co-Work Chat &amp; Encrypted File Channel</span>
+          <span>Encrypted Chat &amp; File Transfer</span>
         </span>
         <span className="text-[10px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
-          Max {maxTransferMb} MB · 16 KB chunks
+          Max {maxTransferMb} MB
         </span>
       </div>
 
-      {/* Incoming File Consent Modal/Prompt (Recipient) */}
       {pendingOffer && (
         <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2 text-xs">
           <div className="font-bold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
@@ -1447,7 +2039,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
             <span>Incoming File Approval Required: {pendingOffer.name}</span>
           </div>
           <div className="font-mono text-[10px]" style={{ color: "var(--cs-text-secondary)" }}>
-            Size: {(pendingOffer.size / 1024).toFixed(1)} KB · SHA-256: {pendingOffer.sha256.slice(0, 18)}...
+            Size: {(pendingOffer.size / 1024).toFixed(1)} KB · Channel xfer-{pendingOffer.xferIndex}
           </div>
           {pendingOffer.dangerous && (
             <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
@@ -1473,14 +2065,13 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         </div>
       )}
 
-      {/* Real Byte-Accurate Transfer Progress & Scan Verdict */}
       {activeTransfer && (
         <div className="p-2.5 rounded-xl border space-y-1.5 text-[11px]" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
           <div className="flex items-center justify-between gap-2">
             <span className="font-semibold truncate">{activeTransfer.name}</span>
             <span className="font-mono shrink-0">
               {activeTransfer.status === "TRANSFERRING"
-                ? `${Math.round((activeTransfer.transferredBytes / Math.max(1, activeTransfer.totalBytes)) * 100)}% (${(activeTransfer.transferredBytes / 1024).toFixed(0)} KB)`
+                ? `${Math.round((activeTransfer.transferredBytes / Math.max(1, activeTransfer.totalBytes)) * 100)}%`
                 : activeTransfer.status}
             </span>
           </div>
@@ -1499,14 +2090,11 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
               Cancel Transfer
             </button>
           )}
-          {activeTransfer.error && (
-            <div className="text-[10px] text-rose-500">{activeTransfer.error}</div>
-          )}
+          {activeTransfer.error && <div className="text-[10px] text-rose-500">{activeTransfer.error}</div>}
           {activeTransfer.scanSummary && (
             <div className="pt-1 border-t flex flex-wrap items-center justify-between gap-2 text-[10px]" style={{ borderColor: "var(--cs-border)" }}>
               <span>
-                Scanner: <strong>{activeTransfer.scanSummary.peClass}</strong> · YARA hits:{" "}
-                <strong>{activeTransfer.scanSummary.yaraCount}</strong>
+                Scan: <strong>{activeTransfer.scanSummary.peClass}</strong> · Alerts: <strong>{activeTransfer.scanSummary.yaraCount}</strong>
               </span>
               {activeTransfer.savePath && !activeTransfer.scanSummary.dangerousExtension && (
                 <button
@@ -1523,23 +2111,23 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         </div>
       )}
 
-      {/* Connection ICE Diagnostics */}
       {iceDiag && (
-        <div className="p-2 rounded-xl border text-[10px] font-mono flex flex-wrap items-center justify-between gap-2" style={{ borderColor: "var(--cs-border)", color: "var(--cs-text-secondary)" }}>
-          <span className="inline-flex items-center gap-1">
-            <Activity className="w-3 h-3 text-[#2F5BFF]" />
-            <span>{iceDiag.candidateType}</span>
+        <div className="p-2 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2" style={{ borderColor: "var(--cs-border)", color: "var(--cs-text-secondary)" }}>
+          <span className="inline-flex items-center gap-1.5">
+            <Activity className="w-3.5 h-3.5 text-[#2F5BFF]" />
+            <span>{iceDiag.label}</span>
           </span>
-          <span>RTT: {iceDiag.rttMs ?? "—"} ms</span>
-          <span>Bitrate: {iceDiag.bitrateKbps ?? "—"} kbps</span>
+          <span className="font-mono text-[10px]">
+            {iceDiag.rttMs !== null ? `${iceDiag.rttMs} ms` : ""}
+            {iceDiag.bitrateKbps !== null ? ` · ${iceDiag.bitrateKbps} kbps` : ""}
+          </span>
         </div>
       )}
 
-      {/* Chat Log */}
       <div className="flex-1 min-h-[140px] max-h-[210px] overflow-y-auto space-y-2 text-[11px]">
         {chatMessages.length === 0 ? (
           <div className="text-center py-6" style={{ color: "var(--cs-text-muted)" }}>
-            DataChannel ready ({role}). Send encrypted messages or files.
+            Encrypted channel ready ({role === "recipient" ? "Get Help" : "Help Someone"}).
           </div>
         ) : (
           chatMessages.map((m) => (
@@ -1554,9 +2142,8 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         )}
       </div>
 
-      {/* Chat + File Input Bar */}
       <form onSubmit={handleSendChat} className="flex items-center gap-1.5 pt-2 border-t" style={{ borderColor: "var(--cs-border)" }}>
-        <label className="p-1.5 rounded-lg border cursor-pointer" style={{ borderColor: "var(--cs-border)" }} title="Offer file over RTCDataChannel">
+        <label className="p-1.5 rounded-lg border cursor-pointer" style={{ borderColor: "var(--cs-border)" }} title="Send a file">
           <Paperclip className="w-3.5 h-3.5" />
           <input type="file" onChange={handleStartFileOffer} className="hidden" />
         </label>
@@ -1564,7 +2151,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
           type="text"
           value={chatDraft}
           onChange={(e) => setChatDraft(e.target.value)}
-          placeholder="Message peer over DataChannel..."
+          placeholder="Send a message..."
           className="flex-1 h-8 px-2.5 rounded-xl border text-xs"
           style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
         />
@@ -1594,9 +2181,9 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
               <div className="text-[11px] text-rose-100 truncate">
                 Helper <strong>{recipientSession.operatorName}</strong> ·{" "}
                 {recipientSession.remoteControlAllowed
-                  ? "Mouse & keyboard consent ON (CyberShield dialogs & windows protected · Click Stop Sharing to revoke)"
+                  ? "Mouse & keyboard control ON (CyberShield prompts & windows remain locked)"
                   : "Remote input blocked · Audio disabled"}
-                {inputBlockNotice ? ` · Shielded: ${inputBlockNotice}` : ""}
+                {inputBlockNotice ? ` · Protected: ${inputBlockNotice}` : ""}
               </div>
             </div>
           </div>
@@ -1607,7 +2194,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer"
             >
               <MousePointer className="w-3.5 h-3.5" />
-              <span>{recipientSession.remoteControlAllowed ? "Revoke Input Control" : "Allow Input Control"}</span>
+              <span>{recipientSession.remoteControlAllowed ? "Revoke Control" : "Allow Control"}</span>
             </button>
             <button
               type="button"
@@ -1631,14 +2218,21 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-sm font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-                  Attended Remote Support &amp; Co-Working
+                  Remote Support
                 </h2>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                  Explicit Consent · HTTPS TLS Pinned · Hash-Chained Audit
+                  View-Only Default · Verified Connections · Signed Log
                 </span>
+                {renderConnectionPathBadge()}
               </div>
               <p className="text-xs mt-1" style={{ color: "var(--cs-text-secondary)" }}>
-                ICE Servers configured: <strong>{iceServers.length > 0 ? `${iceServers.length} STUN/TURN endpoint(s)` : "Direct LAN ICE only (configure STUN/TURN in Settings)"}</strong>
+                {!networkSettings.relayEnabled
+                  ? "Internet relay disabled in Settings — direct same-Wi-Fi mode only."
+                  : networkSettings.privacyRelayOnly
+                    ? "Privacy Mode ON — your IP address stays hidden behind your relay server."
+                    : networkSettings.relayUrl
+                      ? "Cross-network relay ready — share a link, QR code, or 9-digit phone code."
+                      : "Same-network (LAN) mode active — configure a Relay URL in Settings to connect across different networks."}
               </p>
             </div>
           </div>
@@ -1650,49 +2244,51 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
             <button
               type="button"
               onClick={() => {
-                setMode("helper");
-                setInviteScamAck(false);
-                setApprovalScamAck(false);
-              }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                mode === "helper" ? "bg-[#2F5BFF] text-white shadow-sm" : "hover:bg-slate-500/10"
-              }`}
-              style={mode !== "helper" ? { color: "var(--cs-text-secondary)" } : undefined}
-            >
-              Provide Assistance (Helper)
-            </button>
-            <button
-              type="button"
-              onClick={() => {
                 setMode("recipient");
                 setInviteScamAck(false);
                 setApprovalScamAck(false);
+                setSasConfirmed(false);
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                 mode === "recipient" ? "bg-[#2F5BFF] text-white shadow-sm" : "hover:bg-slate-500/10"
               }`}
               style={mode !== "recipient" ? { color: "var(--cs-text-secondary)" } : undefined}
             >
-              Get Help (Share View-Only)
+              Get Help (Share Screen)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode("helper");
+                setInviteScamAck(false);
+                setApprovalScamAck(false);
+                setSasConfirmed(false);
+              }}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                mode === "helper" ? "bg-[#2F5BFF] text-white shadow-sm" : "hover:bg-slate-500/10"
+              }`}
+              style={mode !== "helper" ? { color: "var(--cs-text-secondary)" } : undefined}
+            >
+              Help Someone
             </button>
           </div>
         </div>
       </section>
 
-      {/* MODE 1: HELPER WORKSPACE */}
-      {mode === "helper" && (
+      {/* MODE 1: GET HELP (RECIPIENT) */}
+      {mode === "recipient" && (
         <section className="cs2-card rounded-2xl p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-                Helper Console — Request Attended Support Session
+                Get Help — Share Your Screen Safely
               </h3>
               <p className="text-xs mt-0.5" style={{ color: "var(--cs-text-secondary)" }}>
-                Generate a single-use 9-digit PIN / `SUP-*` invite code pinned with your host TLS SHA-256 fingerprint.
+                Create a one-time help link, QR code, or 9-digit phone code. Nothing shares until you pick a screen and click Approve.
               </p>
             </div>
 
-            {fleetStatus && !fleetStatus.running && (
+            {fleetStatus && !fleetStatus.running && !networkSettings.privacyRelayOnly && (
               <button
                 type="button"
                 onClick={handleEnableLanListener}
@@ -1700,21 +2296,397 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs font-medium cursor-pointer"
               >
                 <Radio className="w-3.5 h-3.5" />
-                <span>{isEnablingListener ? "Starting HTTPS LAN Receiver..." : "Enable HTTPS LAN Receiver"}</span>
+                <span>{isEnablingListener ? "Starting Same-Wi-Fi Receiver..." : "Enable Same-Wi-Fi Receiver"}</span>
               </button>
             )}
           </div>
 
-          {helperError && (
+          {recipientError && (
             <div className="flex items-start gap-2 p-3 rounded-xl border border-rose-500/30 bg-rose-500/5 text-xs text-rose-600 dark:text-rose-400">
               <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{helperError}</span>
+              <span>{recipientError}</span>
             </div>
           )}
 
-          {!helperSession || helperSession.state === "ENDED" ? (
+          {recipientSession?.state === "ACTIVE_VIEW_ONLY" ? (
+            /* Active Recipient Workspace */
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+              <div className="lg:col-span-7 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+                  <span className="text-xs font-semibold">Live Outgoing Screen (&quot;What Helper Sees&quot;)</span>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPrivacyMaskEnabled((p) => !p)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border cursor-pointer ${
+                        privacyMaskEnabled ? "bg-[#2F5BFF] text-white border-[#2F5BFF]" : ""
+                      }`}
+                    >
+                      {privacyMaskEnabled ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                      <span>{privacyMaskEnabled ? "Privacy Mask: ON" : "Privacy Mask: OFF"}</span>
+                    </button>
+                    {privacyMaskEnabled && (
+                      <label className="inline-flex items-center gap-1 cursor-pointer">
+                        <input type="checkbox" checked={maskCenterBox} onChange={(e) => setMaskCenterBox(e.target.checked)} />
+                        <span>Mask Center Area</span>
+                      </label>
+                    )}
+                  </div>
+                </div>
+                <div className="rounded-2xl overflow-hidden border bg-slate-950 aspect-video" style={{ borderColor: "var(--cs-border)" }}>
+                  <video ref={recipientPreviewRef} autoPlay playsInline muted className="w-full h-full object-contain" />
+                </div>
+              </div>
+              <div className="lg:col-span-5">{renderCoWorkPanel("recipient")}</div>
+            </div>
+          ) : verifiedLegacyInvite ? (
+            /* Legacy SUP-* Code Approval Screen */
+            <div className="p-4 rounded-2xl border space-y-4" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+              <div className="rounded-xl border-2 border-rose-500/45 bg-rose-500/10 p-3.5 flex items-start gap-2.5">
+                <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                <div className="space-y-1 text-xs">
+                  <div className="font-bold text-rose-800 dark:text-rose-200">
+                    Did someone contact you unexpectedly? Stop and click Decline.
+                  </div>
+                  <p style={{ color: "var(--cs-text-primary)" }}>
+                    {verifiedLegacyInvite.helperIdentityNote || "Self-reported name — not verified"}. Confirm who they are directly before approving.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span style={{ color: "var(--cs-text-secondary)" }}>Helper Display Name:</span>
+                <strong style={{ color: "var(--cs-text-primary)" }}>{verifiedLegacyInvite.operatorName}</strong>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35">
+                  Self-reported name — not verified
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                {captureSources.map((src) => {
+                  const selected = selectedSourceId === src.id;
+                  return (
+                    <button
+                      key={src.id}
+                      type="button"
+                      onClick={() => setSelectedSourceId(src.id)}
+                      className={`p-2 rounded-xl border text-left cursor-pointer ${
+                        selected ? "border-[#2F5BFF] ring-2 ring-[#2F5BFF]/30 bg-[#2F5BFF]/5" : "hover:border-slate-400"
+                      }`}
+                    >
+                      <div className="aspect-video rounded-lg overflow-hidden bg-slate-900 mb-1.5 flex items-center justify-center">
+                        {src.thumbnailDataUrl ? (
+                          <img src={src.thumbnailDataUrl} alt={src.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <Monitor className="w-5 h-5 text-slate-500" />
+                        )}
+                      </div>
+                      <div className="text-[11px] font-medium truncate">{src.name}</div>
+                    </button>
+                  );
+                })}
+              </div>
+              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-amber-500/35 bg-amber-500/10 cursor-pointer text-xs font-semibold">
+                <input
+                  type="checkbox"
+                  checked={approvalScamAck}
+                  onChange={(e) => setApprovalScamAck(e.target.checked)}
+                  className="mt-0.5 accent-[#2F5BFF] shrink-0"
+                />
+                <span>I know who this person is, I expected their request right now, and I want to let them view my screen.</span>
+              </label>
+              <div className="flex justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVerifiedLegacyInvite(null);
+                    setApprovalScamAck(false);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-rose-500/45 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs font-bold cursor-pointer"
+                >
+                  Decline / Block
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApproveAndShare}
+                  disabled={!selectedSourceId || !approvalScamAck || isApproving}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {isApproving ? "Starting View-Only Sharing..." : "Approve (Start View-Only Sharing)"}
+                </button>
+              </div>
+            </div>
+          ) : v2Invite ? (
+            /* Active V2 Invite Created -> Waiting for Peer & Approval Screen */
             <div className="space-y-4">
-              {/* Scam Safety Interstitial — required unchecked confirmation before generating a Help Code */}
+              {!peerConnectedVia ? (
+                <div className="p-4 rounded-2xl border space-y-4" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400 font-medium">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Share the link, QR code, or 9-digit phone code with your helper...</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs font-mono" style={{ color: "var(--cs-text-secondary)" }}>
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>Expires in {formatCountdown(recipientRemainingSecs)}</span>
+                    </div>
+                  </div>
+
+                  {!v2Invite.relayUrl && (
+                    <div className="p-3 rounded-xl border border-sky-500/30 bg-sky-500/10 text-xs" style={{ color: "var(--cs-text-primary)" }}>
+                      Same-network (LAN) mode active — configure a Relay URL in Settings to connect across different networks.
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+                    <div className="lg:col-span-8 space-y-3">
+                      <div className="p-3.5 rounded-xl border space-y-1.5" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wide flex items-center gap-1.5" style={{ color: "var(--cs-text-muted)" }}>
+                            <Link2 className="w-3.5 h-3.5 text-[#2F5BFF]" />
+                            <span>Option 1: One-Click Invite Link (Verified Automatically)</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy("inviteLink", v2Invite.inviteLink)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs text-[#2F5BFF] font-medium cursor-pointer"
+                            style={{ borderColor: "var(--cs-border)" }}
+                          >
+                            {copiedKey === "inviteLink" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedKey === "inviteLink" ? "Copied" : "Copy Link"}</span>
+                          </button>
+                        </div>
+                        <div className="text-[11px] font-mono break-all select-all" style={{ color: "var(--cs-text-primary)" }}>
+                          {v2Invite.inviteLink}
+                        </div>
+                      </div>
+
+                      <div className="p-3.5 rounded-xl border flex items-center justify-between gap-3" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
+                        <div>
+                          <div className="text-[11px] font-semibold uppercase tracking-wide flex items-center gap-1.5" style={{ color: "var(--cs-text-muted)" }}>
+                            <KeyRound className="w-3.5 h-3.5 text-[#2F5BFF]" />
+                            <span>Option 2: 9-Digit Phone Code (Read Aloud)</span>
+                          </div>
+                          <div className="text-2xl font-bold font-mono tracking-widest text-[#2F5BFF] mt-1">
+                            {v2Invite.dictationCode}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy("dictationCode", v2Invite.dictationCode)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs text-[#2F5BFF] font-medium cursor-pointer shrink-0"
+                          style={{ borderColor: "var(--cs-border)" }}
+                        >
+                          {copiedKey === "dictationCode" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{copiedKey === "dictationCode" ? "Copied" : "Copy Code"}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-4 flex flex-col items-center justify-center gap-1">
+                      <QrCodeSvg value={v2Invite.inviteLink} size={148} />
+                      <span className="text-[10px]" style={{ color: "var(--cs-text-muted)" }}>
+                        100% offline QR code
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleCancelPendingV2Invite}
+                      className="px-3.5 py-1.5 rounded-xl border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-medium cursor-pointer"
+                    >
+                      Cancel Invite
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                /* Peer Joined -> Recipient Approval & Channel Binding Gate */
+                <div className="p-4 rounded-2xl border space-y-4" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+                  <div className="rounded-xl border-2 border-rose-500/45 bg-rose-500/10 p-3.5 flex items-start gap-2.5">
+                    <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1 text-xs">
+                      <div className="font-bold text-rose-800 dark:text-rose-200">
+                        Did someone contact you unexpectedly? Stop and click Decline.
+                      </div>
+                      <p style={{ color: "var(--cs-text-primary)" }}>
+                        Anyone can type any display name. Confirm you know who this is directly before sharing your screen.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span style={{ color: "var(--cs-text-secondary)" }}>Helper Display Name:</span>
+                      <strong style={{ color: "var(--cs-text-primary)" }}>{peerDisplayName || "Remote Helper"}</strong>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35">
+                        Self-reported name — not verified
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={loadCaptureSources}
+                      disabled={isLoadingSources}
+                      className="inline-flex items-center gap-1 text-[11px] text-[#2F5BFF] hover:underline cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isLoadingSources ? "animate-spin" : ""}`} />
+                      <span>Refresh Screens/Windows</span>
+                    </button>
+                  </div>
+
+                  {/* Verification Result Box */}
+                  {recipientBinding.status === "negotiating" && (
+                    <div className="p-3 rounded-xl border border-sky-500/30 bg-sky-500/10 flex items-center gap-2 text-xs">
+                      <Loader2 className="w-4 h-4 animate-spin text-[#2F5BFF]" />
+                      <span>Checking security proof between both computers...</span>
+                    </div>
+                  )}
+
+                  {recipientBinding.status === "verified" && recipientBinding.autoVerified && (
+                    <div className="p-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
+                      <span>Invite link cryptographically verified</span>
+                    </div>
+                  )}
+
+                  {recipientBinding.status === "verified" && recipientBinding.requiresSasConfirmation && (
+                    <div className="p-3.5 rounded-xl border-2 border-[#2F5BFF]/40 bg-[#2F5BFF]/10 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                            Ask your helper to read their 6-digit Verification Code aloud:
+                          </div>
+                          <div className="text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                            Only continue if their code matches this exact number.
+                          </div>
+                        </div>
+                        <div className="px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border text-2xl font-bold font-mono tracking-widest text-[#2F5BFF]">
+                          {recipientBinding.sasFormatted || "—"}
+                        </div>
+                      </div>
+                      <label className="flex items-start gap-2.5 pt-2 border-t border-[#2F5BFF]/20 cursor-pointer text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                        <input
+                          type="checkbox"
+                          checked={sasConfirmed}
+                          onChange={(e) => setSasConfirmed(e.target.checked)}
+                          className="mt-0.5 accent-[#2F5BFF] shrink-0"
+                        />
+                        <span>The 6-digit code matches what my helper read aloud</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {/* Screen / App Window Picker */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
+                      Pick one screen or application window to share (audio stays muted):
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                      {captureSources.map((src) => {
+                        const selected = selectedSourceId === src.id;
+                        return (
+                          <button
+                            key={src.id}
+                            type="button"
+                            onClick={() => setSelectedSourceId(src.id)}
+                            className={`p-2 rounded-xl border text-left cursor-pointer ${
+                              selected ? "border-[#2F5BFF] ring-2 ring-[#2F5BFF]/30 bg-[#2F5BFF]/5" : "hover:border-slate-400"
+                            }`}
+                            style={!selected ? { borderColor: "var(--cs-border)", backgroundColor: "var(--cs-glass-elevated)" } : undefined}
+                          >
+                            <div className="aspect-video rounded-lg overflow-hidden bg-slate-900 mb-1.5 flex items-center justify-center">
+                              {src.thumbnailDataUrl ? (
+                                <img src={src.thumbnailDataUrl} alt={src.name} className="w-full h-full object-cover" />
+                              ) : (
+                                <Monitor className="w-5 h-5 text-slate-500" />
+                              )}
+                            </div>
+                            <div className="text-[11px] font-medium truncate">{src.name}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Permissions + Pre-Capture Privacy Mask */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    <div className="p-3 rounded-xl border space-y-2" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
+                      <div className="font-semibold">Permissions (View-Only Default)</div>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input type="checkbox" checked={grantFileTransfer} onChange={(e) => setGrantFileTransfer(e.target.checked)} className="accent-[#2F5BFF]" />
+                        <span>Allow File Offers (Requires Accept Each Time)</span>
+                      </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input type="checkbox" checked={grantDiagnostics} onChange={(e) => setGrantDiagnostics(e.target.checked)} className="accent-[#2F5BFF]" />
+                        <span>Allow Read-Only Diagnostics</span>
+                      </label>
+                    </div>
+                    <div className="p-3 rounded-xl border space-y-2" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
+                      <div className="font-semibold">Privacy Masking (Blackout Before Send)</div>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input type="checkbox" checked={privacyMaskEnabled} onChange={(e) => setPrivacyMaskEnabled(e.target.checked)} className="accent-[#2F5BFF]" />
+                        <span>Enable Blackout Masking</span>
+                      </label>
+                      <div className="flex flex-wrap gap-3 text-[11px] pl-4">
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input type="checkbox" checked={maskTopBar} onChange={(e) => setMaskTopBar(e.target.checked)} />
+                          <span>Top Bar</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input type="checkbox" checked={maskBottomBar} onChange={(e) => setMaskBottomBar(e.target.checked)} />
+                          <span>Taskbar</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                          <input type="checkbox" checked={maskCenterBox} onChange={(e) => setMaskCenterBox(e.target.checked)} />
+                          <span>Center Zone</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Fresh Unchecked Confirmation */}
+                  <div className="p-3 rounded-xl border border-amber-500/35 bg-amber-500/10">
+                    <label className="flex items-start gap-2.5 cursor-pointer text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                      <input
+                        type="checkbox"
+                        checked={approvalScamAck}
+                        onChange={(e) => setApprovalScamAck(e.target.checked)}
+                        className="mt-0.5 accent-[#2F5BFF] shrink-0"
+                      />
+                      <span>I know who this person is, I expected their request right now, and I want to let them view my screen.</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleCancelPendingV2Invite}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-500/45 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-bold cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Decline / Block</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleApproveAndShare}
+                      disabled={
+                        recipientBinding.status !== "verified" ||
+                        (recipientBinding.requiresSasConfirmation && !sasConfirmed) ||
+                        !selectedSourceId ||
+                        !approvalScamAck ||
+                        isApproving
+                      }
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {isApproving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
+                      <span>{isApproving ? "Starting View-Only Sharing..." : "Approve (Start View-Only Sharing)"}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Step 1: Scam Interstitial + Create Help Invite */
+            <div className="space-y-4">
               <div className="rounded-2xl border-2 border-amber-500/45 bg-amber-500/10 p-4 space-y-2.5">
                 <div className="flex items-start gap-2.5">
                   <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -1751,12 +2723,12 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
               <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
                 <div className="flex-1 max-w-sm space-y-1.5">
                   <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    Your Helper Display Name (Self-Reported)
+                    This Computer&apos;s Name
                   </label>
                   <input
                     type="text"
-                    value={operatorName}
-                    onChange={(e) => setOperatorName(e.target.value)}
+                    value={targetNameInput}
+                    onChange={(e) => setTargetNameInput(e.target.value)}
                     maxLength={64}
                     className="w-full px-3 py-2 rounded-xl border text-xs"
                     style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
@@ -1764,7 +2736,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                 </div>
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    Help Code Expiry
+                    Invite Expires In
                   </label>
                   <select
                     value={inviteMinutes}
@@ -1779,93 +2751,182 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                 </div>
                 <button
                   type="button"
-                  onClick={handleGenerateInvite}
-                  disabled={!inviteScamAck}
-                  className="px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
+                  onClick={handleCreateV2HelpInvite}
+                  disabled={!inviteScamAck || isCreatingInvite}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
                 >
-                  Create Help Code
+                  {isCreatingInvite && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{isCreatingInvite ? "Creating Invite..." : "Create Help Invite"}</span>
                 </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 text-xs" style={{ color: "var(--cs-text-secondary)" }}>
-                <label className="inline-flex items-center gap-1.5">
-                  <input type="checkbox" checked disabled className="accent-[#2F5BFF]" />
-                  <span>View Screen Only Default</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={reqFileTransfer} onChange={(e) => setReqFileTransfer(e.target.checked)} className="accent-[#2F5BFF]" />
-                  <span>Request File Transfer</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input type="checkbox" checked={reqDiagnostics} onChange={(e) => setReqDiagnostics(e.target.checked)} className="accent-[#2F5BFF]" />
-                  <span>Request Read-Only Diagnostics</span>
-                </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: "var(--cs-text-secondary)" }}>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex items-center gap-1.5">
+                    <input type="checkbox" checked disabled className="accent-[#2F5BFF]" />
+                    <span>View-Only Default</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input type="checkbox" checked={reqFileTransfer} onChange={(e) => setReqFileTransfer(e.target.checked)} className="accent-[#2F5BFF]" />
+                    <span>Allow File Transfer</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input type="checkbox" checked={reqDiagnostics} onChange={(e) => setReqDiagnostics(e.target.checked)} className="accent-[#2F5BFF]" />
+                    <span>Allow Read-Only Diagnostics</span>
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowLegacyBox((s) => !s)}
+                  className="text-[11px] text-[#2F5BFF] hover:underline cursor-pointer"
+                >
+                  {showLegacyBox ? "Hide Legacy SUP-* Entry" : "Have a legacy SUP-* code?"}
+                </button>
+              </div>
+
+              {showLegacyBox && (
+                <div className="p-3.5 rounded-xl border space-y-3" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+                  <div className="text-xs font-semibold">Legacy Local Network SUP-* Code Entry</div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={legacyServerUrl}
+                      onChange={(e) => setLegacyServerUrl(e.target.value)}
+                      placeholder="Optional https://192.168.x.x:18495"
+                      className="px-3 py-1.5 rounded-xl border text-xs font-mono"
+                      style={{ borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
+                    />
+                    <input
+                      type="text"
+                      value={legacyTlsFingerprint}
+                      onChange={(e) => setLegacyTlsFingerprint(e.target.value)}
+                      placeholder="Host TLS SHA-256"
+                      className="px-3 py-1.5 rounded-xl border text-xs font-mono"
+                      style={{ borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
+                    />
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={legacyCodeInput}
+                        onChange={(e) => setLegacyCodeInput(e.target.value.toUpperCase())}
+                        placeholder="SUP-XXXX-XXXX"
+                        className="flex-1 px-3 py-1.5 rounded-xl border text-xs font-mono uppercase"
+                        style={{ borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleVerifyLegacyInvite}
+                        disabled={!legacyCodeInput.trim()}
+                        className="px-3 py-1.5 rounded-xl bg-[#2F5BFF] text-white text-xs font-medium cursor-pointer disabled:opacity-45"
+                      >
+                        Check
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* MODE 2: HELP SOMEONE (HELPER) */}
+      {mode === "helper" && (
+        <section className="cs2-card rounded-2xl p-5 space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+              Help Someone — Connect With Link or 9-Digit Code
+            </h3>
+            <p className="text-xs mt-0.5" style={{ color: "var(--cs-text-secondary)" }}>
+              Paste the invite link or type the 9-digit phone code they shared with you. No IP addresses or technical setup needed.
+            </p>
+          </div>
+
+          {helperError && (
+            <div className="flex items-start gap-2 p-3 rounded-xl border border-rose-500/30 bg-rose-500/5 text-xs text-rose-600 dark:text-rose-400">
+              <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{helperError}</span>
+            </div>
+          )}
+
+          {!helperSession ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-4 space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
+                    Your Display Name (Shown to Them)
+                  </label>
+                  <input
+                    type="text"
+                    value={helperNameInput}
+                    onChange={(e) => setHelperNameInput(e.target.value)}
+                    maxLength={64}
+                    className="w-full px-3 py-2 rounded-xl border text-xs"
+                    style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
+                  />
+                </div>
+                <div className="md:col-span-6 space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
+                    Invite Link or 9-Digit Help Code
+                  </label>
+                  <input
+                    type="text"
+                    value={joinInput}
+                    onChange={(e) => setJoinInput(e.target.value)}
+                    placeholder="cybershield://join#... or 123 456 789"
+                    className="w-full px-3 py-2 rounded-xl border text-xs font-mono"
+                    style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <button
+                    type="button"
+                    onClick={handleHelperConnect}
+                    disabled={!joinInput.trim() || isJoining}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {isJoining ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                    <span>{isJoining ? "Connecting..." : "Connect"}</span>
+                  </button>
+                </div>
               </div>
             </div>
           ) : helperSession.state === "AWAITING_APPROVAL" ? (
             <div className="p-4 rounded-2xl border space-y-3" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs text-amber-600 dark:text-amber-400 font-medium">
+                <div className="flex items-center gap-2 text-xs font-medium text-amber-600 dark:text-amber-400">
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Waiting for recipient verification &amp; explicit approval...</span>
+                  <span>Connected — waiting for them to pick a screen and click Approve...</span>
                 </div>
                 <div className="flex items-center gap-1.5 text-xs font-mono" style={{ color: "var(--cs-text-secondary)" }}>
                   <Clock className="w-3.5 h-3.5" />
-                  <span>Expires in {formatCountdown(remainingSecs)}</span>
+                  <span>Expires in {formatCountdown(helperRemainingSecs)}</span>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-center">
-                <div className="p-3 rounded-xl border flex items-center justify-between gap-2" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
+              {helperBinding.status === "verified" && helperBinding.autoVerified && (
+                <div className="p-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>Invite link verified — waiting for the other person to approve screen sharing.</span>
+                </div>
+              )}
+
+              {helperBinding.status === "verified" && helperBinding.requiresSasConfirmation && (
+                <div className="p-4 rounded-xl border-2 border-[#2F5BFF]/40 bg-[#2F5BFF]/10 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="text-[10px] uppercase font-medium" style={{ color: "var(--cs-text-muted)" }}>
-                      9-Digit Help Code &amp; Invite
+                    <div className="text-xs font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                      6-Digit Verification Code
                     </div>
-                    <div className="text-base font-bold font-mono tracking-wider text-[#2F5BFF]">
-                      {helperSession.numericId || "—"}
-                    </div>
-                    <div className="text-xs font-mono" style={{ color: "var(--cs-text-secondary)" }}>
-                      {helperSession.code}
+                    <div className="text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                      Read this 6-digit code aloud to the person you&apos;re helping, then wait for them to approve.
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCopy("code", helperSession.numericId || helperSession.code)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs text-[#2F5BFF] cursor-pointer"
-                    style={{ borderColor: "var(--cs-border)" }}
-                  >
-                    {copiedKey === "code" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedKey === "code" ? "Copied" : "Copy"}</span>
-                  </button>
-                </div>
-
-                <div className="p-3 rounded-xl border space-y-1.5" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
-                  <div className="text-[10px] uppercase font-medium" style={{ color: "var(--cs-text-muted)" }}>
-                    HTTPS Endpoint &amp; Pinned TLS SHA-256
+                  <div className="px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border text-2xl font-bold font-mono tracking-widest text-[#2F5BFF]">
+                    {helperBinding.sasFormatted || "—"}
                   </div>
-                  <div className="text-[11px] font-mono truncate" style={{ color: "var(--cs-text-primary)" }}>
-                    {fleetStatus?.running ? helperLanUrl : "Same-PC IPC Mode"}
-                  </div>
-                  {helperSession.tlsFingerprint && (
-                    <div className="flex items-center justify-between gap-1 text-[10px] font-mono">
-                      <span className="truncate" style={{ color: "var(--cs-text-muted)" }}>
-                        FP: {helperSession.tlsFingerprint.slice(0, 20)}...
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleCopy("fp", helperSession.tlsFingerprint!)}
-                        className="text-[#2F5BFF] font-semibold hover:underline cursor-pointer shrink-0"
-                      >
-                        {copiedKey === "fp" ? "Copied" : "Copy FP"}
-                      </button>
-                    </div>
-                  )}
                 </div>
-
-                <div className="flex justify-center">
-                  <QrCodeSvg value={`cybershield://support?code=${helperSession.code}`} size={92} />
-                </div>
-              </div>
+              )}
 
               <div className="flex justify-end">
                 <button
@@ -1873,7 +2934,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                   onClick={handleEndHelperSession}
                   className="px-3.5 py-1.5 rounded-xl border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-medium cursor-pointer"
                 >
-                  Cancel Help Code
+                  Disconnect
                 </button>
               </div>
             </div>
@@ -1884,14 +2945,15 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                   <CheckCircle2 className="w-4 h-4 text-emerald-500" />
                   <div>
                     <div className="text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-                      Connected to {helperSession.targetName || "Recipient Workstation"}
+                      Viewing {helperSession.targetName || "Remote Computer"}
                     </div>
                     <div className="text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
-                      Session {helperSession.sessionId.slice(0, 8)}... · {formatCountdown(remainingSecs)} remaining
+                      {formatCountdown(helperRemainingSecs)} remaining
                     </div>
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
+                  {renderConnectionPathBadge()}
                   <span
                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
                       helperSession.remoteControlAllowed
@@ -1935,7 +2997,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                         const rect = e.currentTarget.getBoundingClientRect();
                         const nx = rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : undefined;
                         const ny = rect.height > 0 ? Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)) : undefined;
-                        sendDcJson({
+                        sendReliableInputJson({
                           kind: "input-event",
                           inputKind: "wheel",
                           nx,
@@ -1947,7 +3009,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                     }}
                     onKeyDown={(e) => {
                       if (helperSession.remoteControlAllowed && e.key.length === 1) {
-                        sendDcJson({
+                        sendReliableInputJson({
                           kind: "input-event",
                           inputKind: "key",
                           vk: e.key.toUpperCase().charCodeAt(0),
@@ -1960,11 +3022,10 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                   {!helperVideoConnected && (
                     <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300 text-xs">
                       <Loader2 className="w-5 h-5 animate-spin text-[#2F5BFF]" />
-                      <span>Negotiating WebRTC video + DataChannel...</span>
+                      <span>Waiting for shared video stream...</span>
                     </div>
                   )}
                 </div>
-
                 <div className="lg:col-span-4">{renderCoWorkPanel("helper")}</div>
               </div>
             </div>
@@ -1972,286 +3033,13 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         </section>
       )}
 
-      {/* MODE 2: RECIPIENT WORKSPACE */}
-      {mode === "recipient" && (
-        <section className="cs2-card rounded-2xl p-5 space-y-4">
-          <div>
-            <h3 className="text-sm font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-              Get Help — View-Only Screen Sharing &amp; Privacy Shield
-            </h3>
-            <p className="text-xs mt-0.5" style={{ color: "var(--cs-text-secondary)" }}>
-              Enter your Help Code, verify who is asking to view your screen, pick one screen or app window, and hide sensitive areas before View-Only Sharing begins.
-            </p>
-          </div>
-
-          {recipientError && (
-            <div className="flex items-start gap-2 p-3 rounded-xl border border-rose-500/30 bg-rose-500/5 text-xs text-rose-600 dark:text-rose-400">
-              <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{recipientError}</span>
-            </div>
-          )}
-
-          {(!recipientSession || recipientSession.state === "ENDED") ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    Helper HTTPS LAN URL (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={targetServerUrl}
-                    onChange={(e) => setTargetServerUrl(e.target.value)}
-                    placeholder="Empty = Same-PC IPC, or https://192.168.x.x:18495"
-                    className="w-full px-3 py-2 rounded-xl border text-xs font-mono"
-                    style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    Pinned Host TLS SHA-256
-                  </label>
-                  <input
-                    type="text"
-                    value={targetTlsFingerprint}
-                    onChange={(e) => setTargetTlsFingerprint(e.target.value)}
-                    placeholder="Required for https:// (AA:BB:...)"
-                    className="w-full px-3 py-2 rounded-xl border text-xs font-mono"
-                    style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    Help Code (9-Digit or SUP Code)
-                  </label>
-                  <input
-                    type="text"
-                    value={inviteCodeInput}
-                    onChange={(e) => setInviteCodeInput(e.target.value.toUpperCase())}
-                    placeholder="123-456-789 or SUP-..."
-                    className="w-full px-3 py-2 rounded-xl border text-xs font-mono uppercase"
-                    style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    Your Workstation Name
-                  </label>
-                  <input
-                    type="text"
-                    value={targetNameInput}
-                    onChange={(e) => setTargetNameInput(e.target.value)}
-                    maxLength={64}
-                    className="w-full px-3 py-2 rounded-xl border text-xs"
-                    style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <button
-                  type="button"
-                  onClick={handleVerifyInvite}
-                  disabled={!inviteCodeInput.trim() || isVerifying}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
-                >
-                  {isVerifying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                  <span>{isVerifying ? "Checking Help Code..." : "Check Help Code"}</span>
-                </button>
-              </div>
-
-              {verifiedInvite && (
-                <div className="p-4 rounded-2xl border space-y-4" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
-                  {/* Prominent "Unexpected Caller" Scam Warning Banner */}
-                  <div className="rounded-xl border-2 border-rose-500/45 bg-rose-500/10 p-3.5 flex items-start gap-2.5">
-                    <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-                    <div className="space-y-1 text-xs">
-                      <div className="font-bold text-rose-800 dark:text-rose-200">
-                        Did someone contact you unexpectedly? Stop and click Decline.
-                      </div>
-                      <p style={{ color: "var(--cs-text-primary)" }}>
-                        {verifiedInvite.helperIdentityNote || "Self-reported display name — not independently verified"}. Anyone can type any name here, including &quot;Bank Support&quot; or &quot;IT Helpdesk&quot;. Confirm who they are directly before approving.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
-                      <div className="text-xs flex flex-wrap items-center gap-2">
-                        <span style={{ color: "var(--cs-text-secondary)" }}>Helper Display Name:</span>
-                        <strong style={{ color: "var(--cs-text-primary)" }}>{verifiedInvite.operatorName}</strong>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35">
-                          Self-reported name — not verified
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={loadCaptureSources}
-                      disabled={isLoadingSources}
-                      className="inline-flex items-center gap-1 text-[11px] text-[#2F5BFF] hover:underline cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${isLoadingSources ? "animate-spin" : ""}`} />
-                      <span>Refresh Screens/Windows</span>
-                    </button>
-                  </div>
-
-                  {/* Capture Source Selection */}
-                  <div className="space-y-2">
-                    <div className="text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                      Step 2: Select a specific screen or application window (only selected source is shared)
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                      {captureSources.map((src) => {
-                        const selected = selectedSourceId === src.id;
-                        return (
-                          <button
-                            key={src.id}
-                            type="button"
-                            onClick={() => setSelectedSourceId(src.id)}
-                            className={`p-2 rounded-xl border text-left cursor-pointer ${
-                              selected ? "border-[#2F5BFF] ring-2 ring-[#2F5BFF]/30 bg-[#2F5BFF]/5" : "hover:border-slate-400"
-                            }`}
-                            style={!selected ? { borderColor: "var(--cs-border)", backgroundColor: "var(--cs-glass-elevated)" } : undefined}
-                          >
-                            <div className="aspect-video rounded-lg overflow-hidden bg-slate-900 mb-1.5 flex items-center justify-center">
-                              {src.thumbnailDataUrl ? (
-                                <img src={src.thumbnailDataUrl} alt={src.name} className="w-full h-full object-cover" />
-                              ) : (
-                                <Monitor className="w-5 h-5 text-slate-500" />
-                              )}
-                            </div>
-                            <div className="text-[11px] font-medium truncate">{src.name}</div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Capture-side Redaction + Permissions */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                    <div className="p-3 rounded-xl border space-y-2" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
-                      <div className="font-semibold">Granular Consent Permissions</div>
-                      <label className="flex items-center gap-2">
-                        <input type="checkbox" checked disabled className="accent-[#2F5BFF]" />
-                        <span>View-Only Screen Share (Audio &amp; Input Blocked by Default)</span>
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" checked={grantFileTransfer} onChange={(e) => setGrantFileTransfer(e.target.checked)} className="accent-[#2F5BFF]" />
-                        <span>Allow Co-Work File Transfer Offers (Requires Explicit Accept)</span>
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" checked={grantDiagnostics} onChange={(e) => setGrantDiagnostics(e.target.checked)} className="accent-[#2F5BFF]" />
-                        <span>Allow Read-Only Diagnostics</span>
-                      </label>
-                    </div>
-
-                    <div className="p-3 rounded-xl border space-y-2" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
-                      <div className="font-semibold">Pre-Capture Privacy Masking (Blackout Before Send)</div>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input type="checkbox" checked={privacyMaskEnabled} onChange={(e) => setPrivacyMaskEnabled(e.target.checked)} className="accent-[#2F5BFF]" />
-                        <span>Enable Canvas Redaction Regions</span>
-                      </label>
-                      <div className="flex flex-wrap gap-3 text-[11px] pl-4">
-                        <label className="inline-flex items-center gap-1 cursor-pointer">
-                          <input type="checkbox" checked={maskTopBar} onChange={(e) => setMaskTopBar(e.target.checked)} />
-                          <span>Top Bar / URLs</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1 cursor-pointer">
-                          <input type="checkbox" checked={maskBottomBar} onChange={(e) => setMaskBottomBar(e.target.checked)} />
-                          <span>Taskbar / Dock</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1 cursor-pointer">
-                          <input type="checkbox" checked={maskCenterBox} onChange={(e) => setMaskCenterBox(e.target.checked)} />
-                          <span>Center Password Zone</span>
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Fresh unchecked caller confirmation checkbox required before approving */}
-                  <div className="p-3 rounded-xl border border-amber-500/35 bg-amber-500/10">
-                    <label className="flex items-start gap-2.5 cursor-pointer text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-                      <input
-                        type="checkbox"
-                        checked={approvalScamAck}
-                        onChange={(e) => setApprovalScamAck(e.target.checked)}
-                        className="mt-0.5 accent-[#2F5BFF] shrink-0"
-                      />
-                      <span>
-                        I know who this person is, I expected their request right now, and I want to let them view my screen.
-                      </span>
-                    </label>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={handleDeclineInvite}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-500/45 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-bold cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>Decline / Block</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleApproveAndShare}
-                      disabled={!selectedSourceId || !approvalScamAck || isApproving}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
-                    >
-                      {isApproving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
-                      <span>{isApproving ? "Starting View-Only Sharing..." : "Approve (Start View-Only Sharing)"}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : (
-            /* MIRRORED ACTIVE RECIPIENT WORKSPACE ("What the Helper Sees" + Chat + File Transfer + Masking Controls) */
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-              <div className="lg:col-span-7 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
-                  <span className="text-xs font-semibold">Live Outgoing Stream (&quot;What Helper Sees&quot;)</span>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setPrivacyMaskEnabled((p) => !p)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border cursor-pointer ${
-                        privacyMaskEnabled ? "bg-[#2F5BFF] text-white border-[#2F5BFF]" : ""
-                      }`}
-                    >
-                      {privacyMaskEnabled ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                      <span>{privacyMaskEnabled ? "Privacy Mask: ON" : "Privacy Mask: OFF"}</span>
-                    </button>
-                    {privacyMaskEnabled && (
-                      <>
-                        <label className="inline-flex items-center gap-1 cursor-pointer">
-                          <input type="checkbox" checked={maskCenterBox} onChange={(e) => setMaskCenterBox(e.target.checked)} />
-                          <span>Mask Center Box</span>
-                        </label>
-                      </>
-                    )}
-                  </div>
-                </div>
-                <div className="rounded-2xl overflow-hidden border bg-slate-950 aspect-video" style={{ borderColor: "var(--cs-border)" }}>
-                  <video ref={recipientPreviewRef} autoPlay playsInline muted className="w-full h-full object-contain" />
-                </div>
-              </div>
-
-              <div className="lg:col-span-5">{renderCoWorkPanel("recipient")}</div>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* SQLite Session History & Hash-Verified Report Export */}
+      {/* SQLite Session History & Report Export */}
       <section className="cs2-card rounded-2xl p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <History className="w-4 h-4 text-[#2F5BFF]" />
             <h3 className="text-sm font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-              Attended Session Audit Log (SQLite Hash-Chained)
+              Remote Support Activity Log (Signed SQLite Trail)
             </h3>
           </div>
           <div className="flex items-center gap-2">
@@ -2287,7 +3075,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
 
         {auditHistory.length === 0 ? (
           <p className="text-xs py-3" style={{ color: "var(--cs-text-muted)" }}>
-            No attended remote support sessions recorded in SQLite yet.
+            No remote support sessions recorded yet.
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -2296,8 +3084,8 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                 <tr className="border-b" style={{ borderColor: "var(--cs-border)", color: "var(--cs-text-muted)" }}>
                   <th className="py-2 pr-3 font-medium">Session ID</th>
                   <th className="py-2 px-3 font-medium">Event</th>
-                  <th className="py-2 px-3 font-medium">Operator</th>
-                  <th className="py-2 px-3 font-medium">Target</th>
+                  <th className="py-2 px-3 font-medium">Helper</th>
+                  <th className="py-2 px-3 font-medium">Computer</th>
                   <th className="py-2 px-3 font-medium">Status</th>
                   <th className="py-2 pl-3 font-medium text-right">Timestamp</th>
                 </tr>
@@ -2309,20 +3097,16 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                       {entry.sessionId.slice(0, 8)}...
                     </td>
                     <td className="py-2.5 px-3 font-medium">{entry.event}</td>
-                    <td className="py-2.5 px-3" style={{ color: "var(--cs-text-secondary)" }}>
-                      {entry.operatorName}
-                    </td>
-                    <td className="py-2.5 px-3" style={{ color: "var(--cs-text-secondary)" }}>
-                      {entry.targetName || "—"}
-                    </td>
+                    <td className="py-2.5 px-3" style={{ color: "var(--cs-text-secondary)" }}>{entry.operatorName}</td>
+                    <td className="py-2.5 px-3" style={{ color: "var(--cs-text-secondary)" }}>{entry.targetName || "—"}</td>
                     <td className="py-2.5 px-3">
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
                           entry.state === "ACTIVE_VIEW_ONLY"
                             ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                             : entry.state === "AWAITING_APPROVAL"
-                            ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
-                            : "bg-slate-500/10 text-slate-500"
+                              ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                              : "bg-slate-500/10 text-slate-500"
                         }`}
                       >
                         {entry.state}

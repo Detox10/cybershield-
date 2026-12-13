@@ -1564,16 +1564,29 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
     const v = validateIpcPayload(supportCreateV2InviteSchema, payload);
     if (!v.ok) return { ...v, status: 400 };
     const data = { ...v.data };
-    if (!data.privacyMode && (!data.lanCandidates || data.lanCandidates.length === 0)) {
-      const fleetStatus = typeof fleetManager.getStatus === 'function' ? fleetManager.getStatus() : null;
-      if (fleetStatus && fleetStatus.listenerActive && Array.isArray(fleetStatus.bindableAddresses) && fleetStatus.bindableAddresses.length > 0) {
-        data.lanCandidates = fleetStatus.bindableAddresses.slice(0, 4).map((ip) => ({
-          ip,
-          port: fleetStatus.port || 18495,
-        }));
+    const netSettings = await getSupportNetworkSettings(persistenceStore).catch(() => ({
+      privacyRelayOnly: false,
+      relayUrl: '',
+    }));
+    const hideLan = Boolean(data.privacyMode || netSettings.privacyRelayOnly);
+    if (!hideLan && (!data.lanCandidates || data.lanCandidates.length === 0)) {
+      const fleetStatus = typeof fleetManager.getStatus === 'function' ? await fleetManager.getStatus() : null;
+      if (fleetStatus && fleetStatus.running) {
+        const lanIps =
+          Array.isArray(fleetStatus.hostAddresses) && fleetStatus.hostAddresses.length > 0
+            ? fleetStatus.hostAddresses
+            : fleetStatus.boundHost
+              ? [fleetStatus.boundHost]
+              : [];
+        if (lanIps.length > 0) {
+          data.lanCandidates = lanIps.slice(0, 4).map((ip) => ({
+            ip,
+            port: fleetStatus.port || 18495,
+          }));
+        }
       }
     }
-    if (!data.privacyMode && !data.certFp && typeof fleetManager.getTlsFingerprint === 'function') {
+    if (!hideLan && !data.certFp && typeof fleetManager.getTlsFingerprint === 'function') {
       data.certFp = fleetManager.getTlsFingerprint() || null;
     }
     const res = await remoteSupportManager.createCrossNetworkInvite(data);

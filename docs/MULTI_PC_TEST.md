@@ -1,77 +1,87 @@
-# CyberShield 1.0.0 — Multi-PC & NAT Verification Guide
+# CyberShield v1.1 — Multi-PC Physical Verification Playbook
 
-Automated tests verify single-host Electron rendering, TLS pinning math, WebRTC consent signaling, and companion agent behavior over loopback. Follow this procedure to validate **two physical machines** over LAN or across internet NATs.
+> **Status:** Automated headless, integration, and Electron smoke/E2E suites have passed on a single Windows host. Multi-PC physical LAN, cross-network cellular hotspot, symmetric NAT, OS `WDA_EXCLUDEFROMCAPTURE` screen-capture, and end-to-end physical UI tests below remain **`PENDING MANUAL VERIFICATION`** until executed across two physical computers.
 
 ---
 
 ## Prerequisites
 
-- **Machine A (CyberShield Host / Helper)**: Windows 10/11 running `CyberShield Setup 1.0.0.exe` (or `npm run build` + `npx electron .`).
-- **Machine B (Companion Endpoint or Support Recipient)**:
-  - For **Fleet Pairing**: Windows, Linux, or macOS with Node.js >= 20 (`agent/cybershield-agent.js`).
-  - For **Attended Remote Support**: Windows PC running CyberShield Desktop.
-- Allow inbound TCP **`18495`** on Machine A's local network firewall only while the opt-in HTTPS LAN Receiver is toggled ON.
+1. Build and install/launch **CyberShield** on two separate Windows machines (**PC-A: Person Getting Help / Recipient**, **PC-B: Trusted Helper**).
+2. For cross-network tests (**B, C, D**), deploy the untrusted signaling relay & optional TURN broker following [RELAY_DEPLOY.md](RELAY_DEPLOY.md).
+3. On both PCs, open **Settings → Remote Support Network & Privacy**, ensure **Internet Relay Connection (Kill Switch)** is **ON**, enter your deployed `wss://<your-relay>` URL, and click **Test Connection** to confirm `Connected cleanly`.
 
 ---
 
-## Test 1 — LAN TLS-Pinned Fleet Enrollment & Remote Diagnostics
+## Scenario A — Same-LAN Direct Connection (Zero Relay Required)
 
-1. **On Machine A**:
-   - Open **My Devices** (`DevicesView`) and toggle **LAN Fleet Receiver** **ON** (`https://<LAN_IP>:18495`).
-   - Record the **TLS SHA-256 Fingerprint** shown in the UI (`XX:XX:...`).
-   - Click **Generate Enrollment Code** (valid 10 minutes, single-use `CS-XXXX-XXXX`).
-2. **On Machine B**:
-   - Copy `agent/cybershield-agent.js` to Machine B and run:
-     ```bash
-     node cybershield-agent.js enroll --server https://<MACHINE_A_LAN_IP>:18495 --code CS-XXXX-XXXX --fingerprint <SHA256_FINGERPRINT>
-     node cybershield-agent.js run
-     ```
-   - Verify stdout prints clean enrollment + live telemetry heartbeats with redacted token output.
-   - Verify re-running `enroll` with the same `CS-*` code fails immediately (`401`).
-   - Verify enrolling with a deliberately wrong `--fingerprint` aborts TLS handshake immediately.
-3. **Inspect & Revoke on Machine A**:
-   - In **My Devices**, confirm Machine B shows **`ONLINE`** with live CPU %, RAM %, Disk %, and uptime.
-   - Click **Run Remote Diagnostics** -> inspect CPU, memory, OS, disk, network interfaces, and platform `capabilities` inside the **Device Diagnostics Drawer** (no arbitrary commands accepted).
-   - Click **Revoke Access** -> confirm Machine B receives HTTP `401` on next heartbeat and terminates cleanly.
+1. Connect **PC-A** and **PC-B** to the same Private Wi-Fi / LAN network (Windows Network Profile set to **Private**).
+2. On **PC-A**, open **Remote Support → Get Help (Share Screen)**:
+   - Click **Enable Same-Wi-Fi Receiver** if prompted.
+   - Read the scam warning, check **I asked this person for help myself...**, and click **Create Help Invite**.
+   - **Expected:** Displays one-click `cybershield://join#<token>` link, crisp offline `<svg>` QR code, and 9-digit code (`XXX XXX XXX`). Users never manually copy IPs or SHA-256 TLS hashes.
+3. Transfer the `cybershield://join#...` link to **PC-B** (or paste it into **Remote Support → Help Someone** on **PC-B**) and click **Connect**.
+4. **Expected on PC-A:**
+   - Approval screen displays Helper's self-reported display name with **`Self-reported name — not verified`**, **Unexpected Caller** warning, and green **`Invite link cryptographically verified`** banner (no 6-digit SAS match needed in link mode).
+   - Pick a screen/window, check the confirmation box, and click **Approve (Start View-Only Sharing)**.
+5. **Expected on Both PCs:**
+   - Red active sharing banner appears on **PC-A**; live view-only screen stream renders on **PC-B**.
+   - Connection path badge reads **`Direct (same network)`**.
+   - Verify **PC-A**'s CyberShield window renders **black / excluded** (`WDA_EXCLUDEFROMCAPTURE`) inside **PC-B**'s video view.
 
 ---
 
-## Test 2 — Two-Machine Attended Remote Support (LAN Direct)
+## Scenario B — Cross-Network Connection (Home Wi-Fi vs Phone Hotspot)
 
-1. **On Machine A (Helper)**:
-   - Open **Remote Support** -> ensure LAN Receiver `:18495` is **ON** -> click **Create Support Invite**.
-   - Share the `https://<MACHINE_A_LAN_IP>:18495` URL, **TLS SHA-256 Fingerprint**, and one-time **9-digit PIN** / **`SUP-*`** code with Machine B.
-2. **On Machine B (Recipient)**:
-   - Open **Remote Support -> Recipient Panel**.
-   - Enter Server URL, TLS SHA-256 Fingerprint, Invite Code/PIN, and optionally toggle **Privacy Masking ON** (must happen *before* screen selection to exclude flagged/sensitive windows cleanly).
-   - Select a display/window in the Electron picker and click **Approve View-Only Screen Share**.
-   - Confirm **`SCREEN SHARING ACTIVE — VIEW ONLY`** persistent banner appears and **Remote Control** defaults **OFF**.
-3. **Verify Real Features & Controls**:
-   - Exchange real text messages over **DataChannel Chat**.
-   - Send a benign test file via **RTCDataChannel File Transfer** -> verify Recipient must explicitly confirm **Accept & Scan File**, SHA-256 checksum matches sender, and received executable extension checks run cleanly.
-   - Open **Connection Diagnostics** on both sides and confirm live `RTCPeerConnection.getStats()` bitrate / RTT / ICE candidate pair values.
-   - Toggle **Allow Remote Control** ON briefly on Machine B -> verify helper pointer/key click reaches Machine B only while consented -> toggle **OFF** and confirm helper input is ignored immediately.
-   - Click **Stop Sharing** (Kill Switch) -> confirm screen stream & DataChannel terminate within `< 1s` and audit entry hashes cleanly in SQLite (`Settings -> Verify audit log integrity`).
+1. Keep **PC-A** on Home/Office Wi-Fi and connect **PC-B** to a separate **Mobile Hotspot / Cellular** network.
+2. On **PC-A**, verify **Same-Wi-Fi Receiver** does not leak if on a Public hotspot, and create a new **Help Invite**.
+3. On **PC-B**, paste the `cybershield://join#...` link into **Help Someone** and click **Connect**.
+4. **Expected:**
+   - If LAN candidates are unreachable from cellular, **PC-B** automatically falls back cleanly to the configured `wss://` relay (`TRANSPORT_FALLBACK` audited).
+   - After **PC-A** picks a screen and clicks **Approve**, video stream + encrypted chat (`ctl`) + file transfer (`xfer-0`) work smoothly.
+   - Connection path badge reads **`Direct (internet)`** (STUN hole-punch) or **`Relayed`** (strict firewall/CGNAT).
 
 ---
 
-## Test 3 — Across Different Networks / Symmetric NATs (`coturn` TURN)
+## Scenario C — Forced "Relayed" Mode (Symmetric NAT / Privacy Mode)
 
-1. Deploy `coturn` on a public TLS server following [docs/TURN_SETUP.md](TURN_SETUP.md).
-2. Configure `STUN URL`, `TURN URL` (`turns:<domain>:5349`), `TURN Username`, and `TURN Password` in **Settings -> OS Keychain API Integrations** on both Machine A & Machine B.
-3. Re-run Test 2 from separate networks and confirm ICE candidate pair resolves via `relay` cleanly in **Connection Diagnostics**.
+1. On **PC-A** (and optionally **PC-B**), open **Settings → Remote Support Network & Privacy** and toggle **Hide My IP (Relay-Only Privacy Mode)** to **ON**.
+2. Verify the status pill switches to **`disable_non_proxied_udp`** (`Privacy Mode: ON`).
+3. Create a Help Invite on **PC-A** and join from **PC-B**.
+4. **Expected:**
+   - Direct LAN addresses are omitted from the generated invite token.
+   - WebRTC uses `iceTransportPolicy: 'relay'` via TURN; peers never exchange direct/LAN IP candidates.
+   - Active session badge reads **`Relayed`**.
 
 ---
 
-## Pass / Fail Checklist
+## Scenario D — 9-Digit Phone Dictation & Mandatory 6-Digit SAS Gate
 
-| Check | Result (`PASS` / `FAIL`) | Notes |
-| --- | --- | --- |
-| TLS wrong fingerprint rejected before credential exchange | | |
-| One-time fleet code rejected on second attempt | | |
-| Agent stops on revocation (`401`) | | |
-| Remote Support blocks signaling before Recipient approval (`403`) | | |
-| Privacy Mask excludes hidden/sensitive state prior to capture | | |
-| File transfer requires explicit Recipient accept + SHA-256 verification | | |
-| Kill Switch terminates WebRTC session immediately | | |
-| Audit hash chain verifies green (`Settings -> Verify audit log integrity`) | | |
+1. On **PC-A**, create a Help Invite and read ONLY the **9-digit code** (`XXX XXX XXX`) aloud over a voice call to **PC-B** (do NOT send the link).
+2. On **PC-B → Help Someone**, type the 9 digits and click **Connect**.
+3. **Expected:**
+   - Both **PC-A** and **PC-B** complete Stage 1 data-only DTLS binding and display the **same 6-digit Verification Code (`XXX XXX`)**.
+   - **PC-A**'s **Approve** button remains **disabled** until the user checks **"The 6-digit code matches what my helper read aloud"** (`sasConfirmed`) AND confirms the caller warning.
+   - Checking both and clicking **Approve** records `SAS_CONFIRMED` and `SESSION_APPROVED` in SQLite.
+
+---
+
+## Scenario E — Security Controls, Input Lock & Kill Switches
+
+1. **Pre-Approval Screen Guard:** Before **PC-A** clicks **Approve**, verify no screen frames or audio are transmitted.
+2. **CyberShield Window Self-Approval Defense (`inputLock` / C1):** While screen sharing is active and **Allow Control** is temporarily toggled **ON**, have **PC-B** try to move/click/type into **PC-A**'s CyberShield window or file-accept dialog.
+   - **Expected:** Events targeting CyberShield windows/bounds are dropped (`INPUT_BLOCKED` / `TARGET_CYBERSHIELD_WINDOW`).
+3. **Instant Revoke & Stop (`C5`):** Click **Revoke Control** or **Stop Sharing Immediately** on **PC-A**; verify input halts immediately and queued events flush cleanly.
+4. **Relay Kill Switch:** Turn **Internet Relay Connection (Kill Switch)** to **OFF** in Settings, then try creating a relay invite or entering a 9-digit code — verify clean refusal (`Internet Relay is turned off in Settings...`).
+5. **1-Click Deep-Link Safety:** Open a `cybershield://join#...` link from an external browser/Run prompt on **PC-B** — verify CyberShield focuses and opens an `inputLock`-protected confirmation modal without auto-connecting.
+
+---
+
+## Manual Verification Log
+
+| Test ID | Scenario | PC-A / PC-B Hardware | Result | Operator Notes |
+| --- | --- | --- | --- | --- |
+| `MPC-01` | Same-LAN Direct (`Direct (same network)`) & Capture Exclusion | Windows 10/11 × 2 | **PENDING MANUAL VERIFICATION** | — |
+| `MPC-02` | Home Wi-Fi ↔ Mobile Hotspot Cross-Network Session | Windows 10/11 × 2 | **PENDING MANUAL VERIFICATION** | — |
+| `MPC-03` | Symmetric NAT / Privacy Mode (`Relayed` Badge, IP Hidden) | Windows 10/11 × 2 + TURN | **PENDING MANUAL VERIFICATION** | — |
+| `MPC-04` | 9-Digit Dictation & Matching 6-Digit SAS Gate (`sasConfirmed`) | Windows 10/11 × 2 | **PENDING MANUAL VERIFICATION** | — |
+| `MPC-05` | `inputLock`, Control Revoke, Kill Switch & `cybershield://` Prompt | Windows 10/11 × 2 | **PENDING MANUAL VERIFICATION** | — |

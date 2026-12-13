@@ -262,6 +262,50 @@ export interface DeviceDiagnosticsPayload {
 
 export type SupportSessionState = "AWAITING_APPROVAL" | "ACTIVE_VIEW_ONLY" | "ENDED";
 
+export type SupportV2Transport = "lan" | "relay";
+
+export type SupportV2ConnectionPath = "direct-lan" | "direct-internet" | "relayed" | "connecting";
+
+export interface SupportV2InviteInfo {
+  sessionId: string;
+  roomId: string;
+  code: string;
+  numericId: string;
+  dictationCode: string;
+  token: string;
+  inviteLink: string;
+  relayUrl: string | null;
+  lanCandidates: Array<{ ip: string; port: number }>;
+  certFp: string | null;
+  transport: SupportV2Transport;
+  privacyRelayOnly: boolean;
+  hostPublicKeyFp: string;
+  expiresAt: string;
+}
+
+export interface SupportV2JoinInfo {
+  sessionId: string;
+  roomId: string;
+  mode: "link" | "dictation";
+  hasSecretK: boolean;
+  requiresSasConfirmation: boolean;
+  transport: SupportV2Transport;
+  privacyRelayOnly: boolean;
+  fallbackOccurred: boolean;
+  fallbackReason: string | null;
+  helperPublicKeyFp: string;
+  expiresAt: string;
+}
+
+export interface SupportChannelBindingState {
+  status: "idle" | "negotiating" | "verified" | "failed";
+  mode?: "link" | "dictation";
+  autoVerified?: boolean;
+  requiresSasConfirmation?: boolean;
+  sasFormatted?: string | null;
+  error?: string | null;
+}
+
 export interface CaptureSourceItem {
   id: string;
   name: string;
