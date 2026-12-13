@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:ccef87ce-dfc5-44ec-8896-8e188591133d",
+  "serialNumber": "urn:uuid:5665e5ea-becf-445a-9be5-f48bfe4ada24",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-12T13:23:16.865Z",
+    "timestamp": "2026-12-13T10:59:25.995Z",
     "component": {
       "type": "application",
       "bom-ref": "pkg:npm/cybershield@1.0.0",
@@ -106,26 +106,11 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/%40electron/fuses@1.8.0",
+      "bom-ref": "pkg:npm/%40electron/fuses@2.1.3",
       "name": "@electron/fuses",
-      "version": "1.8.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40electron/fuses@1.8.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40electron/fuses/node_modules/fs-extra@9.1.0",
-      "name": "@electron/fuses/node_modules/fs-extra",
-      "version": "9.1.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40electron/fuses/node_modules/fs-extra@9.1.0",
+      "version": "2.1.3",
+      "scope": "optional",
+      "purl": "pkg:npm/%40electron/fuses@2.1.3",
       "licenses": [
         {
           "license": {
@@ -2371,201 +2356,6 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/api@2.12.0",
-      "name": "@tauri-apps/api",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/api@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli@2.12.0",
-      "name": "@tauri-apps/cli",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-darwin-arm64@2.12.0",
-      "name": "@tauri-apps/cli-darwin-arm64",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-darwin-arm64@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-darwin-x64@2.12.0",
-      "name": "@tauri-apps/cli-darwin-x64",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-darwin-x64@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-linux-arm-gnueabihf@2.12.0",
-      "name": "@tauri-apps/cli-linux-arm-gnueabihf",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-linux-arm-gnueabihf@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-linux-arm64-gnu@2.12.0",
-      "name": "@tauri-apps/cli-linux-arm64-gnu",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-linux-arm64-gnu@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-linux-arm64-musl@2.12.0",
-      "name": "@tauri-apps/cli-linux-arm64-musl",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-linux-arm64-musl@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-linux-riscv64-gnu@2.12.0",
-      "name": "@tauri-apps/cli-linux-riscv64-gnu",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-linux-riscv64-gnu@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-linux-x64-gnu@2.12.0",
-      "name": "@tauri-apps/cli-linux-x64-gnu",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-linux-x64-gnu@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-linux-x64-musl@2.12.0",
-      "name": "@tauri-apps/cli-linux-x64-musl",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-linux-x64-musl@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-win32-arm64-msvc@2.12.0",
-      "name": "@tauri-apps/cli-win32-arm64-msvc",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-win32-arm64-msvc@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-win32-ia32-msvc@2.12.0",
-      "name": "@tauri-apps/cli-win32-ia32-msvc",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-win32-ia32-msvc@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
-      "bom-ref": "pkg:npm/%40tauri-apps/cli-win32-x64-msvc@2.12.0",
-      "name": "@tauri-apps/cli-win32-x64-msvc",
-      "version": "2.12.0",
-      "scope": "required",
-      "purl": "pkg:npm/%40tauri-apps/cli-win32-x64-msvc@2.12.0",
-      "licenses": [
-        {
-          "license": {
-            "id": "Apache-2.0 OR MIT"
-          }
-        }
-      ]
-    },
-    {
-      "type": "library",
       "bom-ref": "pkg:npm/%40tybys/wasm-util@0.10.3",
       "name": "@tybys/wasm-util",
       "version": "0.10.3",
@@ -3756,6 +3546,66 @@
       "version": "26.15.3",
       "scope": "required",
       "purl": "pkg:npm/app-builder-lib@26.15.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/app-builder-lib/node_modules/%40electron/fuses@1.8.0",
+      "name": "app-builder-lib/node_modules/@electron/fuses",
+      "version": "1.8.0",
+      "scope": "required",
+      "purl": "pkg:npm/app-builder-lib/node_modules/%40electron/fuses@1.8.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/app-builder-lib/node_modules/%40electron/fuses/node_modules/fs-extra@9.1.0",
+      "name": "app-builder-lib/node_modules/@electron/fuses/node_modules/fs-extra",
+      "version": "9.1.0",
+      "scope": "required",
+      "purl": "pkg:npm/app-builder-lib/node_modules/%40electron/fuses/node_modules/fs-extra@9.1.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/app-builder-lib/node_modules/%40electron/fuses/node_modules/jsonfile@6.2.1",
+      "name": "app-builder-lib/node_modules/@electron/fuses/node_modules/jsonfile",
+      "version": "6.2.1",
+      "scope": "required",
+      "purl": "pkg:npm/app-builder-lib/node_modules/%40electron/fuses/node_modules/jsonfile@6.2.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:npm/app-builder-lib/node_modules/%40electron/fuses/node_modules/universalify@2.0.1",
+      "name": "app-builder-lib/node_modules/@electron/fuses/node_modules/universalify",
+      "version": "2.0.1",
+      "scope": "required",
+      "purl": "pkg:npm/app-builder-lib/node_modules/%40electron/fuses/node_modules/universalify@2.0.1",
       "licenses": [
         {
           "license": {
