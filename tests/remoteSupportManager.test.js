@@ -41,11 +41,12 @@ async function runTests() {
   const supportMgr = new RemoteSupportManager();
   const fleetMgr = new FleetManager({
     port: 0,
+    host: '127.0.0.1',
     getPrisma: () => null,
     remoteSupportManager: supportMgr
   });
 
-  const startRes = await fleetMgr.startListener(0);
+  const startRes = await fleetMgr.startListener({ port: 0, host: '127.0.0.1' });
   assert.strictEqual(startRes.success, true);
   const baseUrl = `https://127.0.0.1:${startRes.port}`;
 

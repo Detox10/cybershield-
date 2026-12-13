@@ -67,9 +67,9 @@ async function runTests() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs-fleet-e2e-'));
   const configPath = path.join(tmpDir, 'credentials.json');
   const store = createInMemoryAgentStore();
-  const manager = new FleetManager({ port: 0, getPrisma: () => store.prismaMock, onlineWindowMs: 60000 });
+  const manager = new FleetManager({ port: 0, host: '127.0.0.1', getPrisma: () => store.prismaMock, onlineWindowMs: 60000 });
 
-  const startRes = await manager.startListener(0);
+  const startRes = await manager.startListener({ port: 0, host: '127.0.0.1' });
   assert.strictEqual(startRes.success, true);
   assert.strictEqual(startRes.protocol, 'https');
   const serverUrl = `https://127.0.0.1:${startRes.port}`;

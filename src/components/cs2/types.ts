@@ -155,10 +155,30 @@ export interface FleetDevice {
 export interface FleetListenerStatus {
   running: boolean;
   port: number;
+  boundHost?: string | null;
   protocol?: string;
   tlsFingerprint?: string | null;
   hostAddresses: string[];
+  privateInterfaces?: Array<{
+    name: string;
+    address: string;
+    netmask?: string | null;
+  }>;
   lastError: string | null;
+  networkProfile?: {
+    status: string;
+    profiles?: Array<{
+      name: string;
+      interfaceAlias?: string;
+      category: string;
+    }>;
+    checkedAt?: string;
+    reason?: string | null;
+  } | null;
+  idleAutoOffMinutes?: number;
+  lastActivityAt?: string | null;
+  idleRemainingMs?: number | null;
+  lastAutoOffAt?: string | null;
   deviceCounts: {
     total: number;
     online: number;
@@ -173,10 +193,15 @@ export interface EnrollmentCodePayload {
   expiresAt: string;
   expiresInMs: number;
   listenPort: number;
+  boundHost?: string | null;
+  hostName?: string;
+  preferredIp?: string;
   protocol?: string;
   tlsFingerprint?: string | null;
   hostAddresses: string[];
   listenerRunning: boolean;
+  enrollmentToken?: string | null;
+  enrollCommand?: string | null;
 }
 
 export interface RemoteDiagnosticReport {

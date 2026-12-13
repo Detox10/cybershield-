@@ -150,8 +150,8 @@ async function runTests() {
   const configB = path.join(tmpDir, 'device-b.json');
 
   const store = createInMemoryFleetStore();
-  const manager = new FleetManager({ port: 0, getPrisma: () => store.prismaMock, onlineWindowMs: 60000 });
-  const startRes = await manager.startListener(0);
+  const manager = new FleetManager({ port: 0, host: '127.0.0.1', getPrisma: () => store.prismaMock, onlineWindowMs: 60000 });
+  const startRes = await manager.startListener({ port: 0, host: '127.0.0.1' });
   assert.strictEqual(startRes.success, true);
   const serverUrl = `https://127.0.0.1:${startRes.port}`;
 

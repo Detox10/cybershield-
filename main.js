@@ -80,6 +80,10 @@ const {
   supportApproveSessionSchema,
   retentionPruneSchema,
   deepLinkResolutionSchema,
+  fleetStartListenerSchema,
+  fleetSetListenerSchema,
+  fleetIdleConfigSchema,
+  fleetGenerateCodeSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const {
@@ -1054,11 +1058,48 @@ function setupIpc() {
     return await fleetManager.getStatus();
   });
 
+  ipcMain.handle('fleet:startListener', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(fleetStartListenerSchema, payload || {});
+    if (!v.ok) {
+      return { success: false, running: false, error: v.error };
+    }
+    if (v.data?.idleAutoOffMinutes) {
+      const cfg = fleetManager.setIdleAutoOffMinutes(v.data.idleAutoOffMinutes);
+      await persistenceStore.setSetting('fleet_idle_auto_off_minutes', cfg.idleAutoOffMinutes).catch(() => {});
+    }
+    return await fleetManager.startListener(v.data || {});
+  });
+
+  ipcMain.handle('fleet:stopListener', async (event) => {
+    validateSender(event);
+    return await fleetManager.stopListener('manual_stop');
+  });
+
   ipcMain.handle('fleet:setListener', async (event, payload) => {
     validateSender(event);
-    const enabled = Boolean(payload && payload.enabled);
-    const port = payload && payload.port ? Number(payload.port) : undefined;
-    return enabled ? await fleetManager.startListener(port) : await fleetManager.stopListener();
+    const v = validateIpcPayload(fleetSetListenerSchema, payload);
+    if (!v.ok) {
+      return { success: false, running: false, error: v.error };
+    }
+    if (v.data.idleAutoOffMinutes) {
+      const cfg = fleetManager.setIdleAutoOffMinutes(v.data.idleAutoOffMinutes);
+      await persistenceStore.setSetting('fleet_idle_auto_off_minutes', cfg.idleAutoOffMinutes).catch(() => {});
+    }
+    return v.data.enabled
+      ? await fleetManager.startListener({ port: v.data.port, host: v.data.host })
+      : await fleetManager.stopListener('manual_stop');
+  });
+
+  ipcMain.handle('fleet:setIdleAutoOff', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(fleetIdleConfigSchema, payload);
+    if (!v.ok) {
+      return { ok: false, error: v.error };
+    }
+    const res = fleetManager.setIdleAutoOffMinutes(v.data.minutes);
+    await persistenceStore.setSetting('fleet_idle_auto_off_minutes', res.idleAutoOffMinutes).catch(() => {});
+    return res;
   });
 
   ipcMain.handle('fleet:listDevices', async (event) => {
@@ -1068,7 +1109,11 @@ function setupIpc() {
 
   ipcMain.handle('fleet:generateEnrollmentCode', async (event, payload) => {
     validateSender(event);
-    return fleetManager.generateEnrollmentCode(payload || {});
+    const v = validateIpcPayload(fleetGenerateCodeSchema, payload || {});
+    if (!v.ok) {
+      return { error: v.error };
+    }
+    return fleetManager.generateEnrollmentCode(v.data || {});
   });
 
   ipcMain.handle('fleet:revokeDevice', async (event, deviceId) => {
@@ -2054,9 +2099,21 @@ app.whenReady().then(async () => {
     handleIncomingDeepLink(coldDeepLink, 'cold-start');
   }
   fleetManager.safeStorage = safeStorage;
+  fleetManager.auditLogger = (entry) => persistenceStore.appendPolicyAudit(entry);
+  fleetManager.onStatusChanged = (status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.webContents.send('fleet:listener-status-changed', status);
+      } catch (_) {}
+    }
+  };
   const prismaInstance = initDb();
   try {
     await persistenceStore.init(prismaInstance);
+    const savedIdleMin = await persistenceStore.getSetting('fleet_idle_auto_off_minutes', null);
+    if (savedIdleMin !== null && Number.isFinite(Number(savedIdleMin))) {
+      fleetManager.setIdleAutoOffMinutes(Number(savedIdleMin));
+    }
     if (pendingDeepLinkAuditQueued) {
       await persistenceStore.appendPolicyAudit(pendingDeepLinkAuditQueued).catch(() => {});
       pendingDeepLinkAuditQueued = null;

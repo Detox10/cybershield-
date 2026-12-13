@@ -90,12 +90,13 @@ async function runTests() {
     const support = new RemoteSupportManager();
     fleet = new FleetManager({
       port: 0,
+      host: '127.0.0.1',
       getPrisma: () => null,
       tlsDir: tmpDir,
       remoteSupportManager: support,
     });
 
-    const listener = await fleet.startListener(0);
+    const listener = await fleet.startListener({ port: 0, host: '127.0.0.1' });
     assert.strictEqual(listener.success, true, 'Expected HTTPS listener to start');
     assert.strictEqual(listener.protocol, 'https', 'Expected HTTPS protocol');
     assert.strictEqual(listener.tlsFingerprint, certInfo.fingerprint256, 'Listener must expose certificate fingerprint');

@@ -51,6 +51,8 @@ export const DevicesView: React.FC = () => {
   const [isTogglingListener, setIsTogglingListener] = useState<boolean>(false);
   const [listenerError, setListenerError] = useState<string | null>(null);
   const [ipcUnavailable, setIpcUnavailable] = useState<boolean>(false);
+  const [bindHostChoice, setBindHostChoice] = useState<string>("");
+  const [isUpdatingIdle, setIsUpdatingIdle] = useState<boolean>(false);
 
   // Add Device modal state
   const [isAddOpen, setIsAddOpen] = useState<boolean>(false);
@@ -155,6 +157,15 @@ export const DevicesView: React.FC = () => {
   useEffect(() => {
     fetchSystemStats();
     loadFleetData();
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (cy?.onFleetStatusChanged) {
+      return cy.onFleetStatusChanged((updatedStatus: FleetListenerStatus) => {
+        setFleetStatus((prev) => ({ ...(prev || {}), ...updatedStatus }));
+        if (updatedStatus && "lastError" in updatedStatus) {
+          setListenerError(updatedStatus.lastError || null);
+        }
+      });
+    }
   }, [fetchSystemStats, loadFleetData]);
 
   // Zero background polling when listener is OFF and no remote devices are enrolled
@@ -192,14 +203,21 @@ export const DevicesView: React.FC = () => {
     try {
       const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
       const nextEnabled = !fleetStatus.running;
+      const reqPayload: Record<string, any> = {
+        enabled: nextEnabled,
+        port: fleetStatus.port,
+      };
+      if (nextEnabled && bindHostChoice) {
+        reqPayload.host = bindHostChoice;
+      }
       let res: any = null;
       if (cy?.setFleetListener) {
-        res = await cy.setFleetListener({ enabled: nextEnabled, port: fleetStatus.port });
+        res = await cy.setFleetListener(reqPayload);
       } else {
         const httpRes = await fetch("/api/fleet/listener", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: nextEnabled, port: fleetStatus.port }),
+          body: JSON.stringify(reqPayload),
         });
         res = await httpRes.json();
       }
@@ -212,6 +230,28 @@ export const DevicesView: React.FC = () => {
       setListenerError(String(err?.message || err));
     } finally {
       setIsTogglingListener(false);
+    }
+  };
+
+  const handleIdleMinutesChange = async (minutes: number) => {
+    if (isUpdatingIdle) return;
+    setIsUpdatingIdle(true);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (cy?.setFleetIdleAutoOff) {
+        await cy.setFleetIdleAutoOff({ minutes });
+      } else {
+        await fetch("/api/fleet/idle-config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ minutes }),
+        });
+      }
+      await loadFleetData();
+    } catch (err: any) {
+      setListenerError(String(err?.message || err));
+    } finally {
+      setIsUpdatingIdle(false);
     }
   };
 
@@ -359,15 +399,25 @@ export const DevicesView: React.FC = () => {
     return () => clearInterval(timer);
   }, [diagDevice, diagData?.latestJobStatus, loadDeviceDiagnostics]);
 
-  const primaryLanIp = fleetStatus?.hostAddresses?.[0] || "127.0.0.1";
-  const activeModalIp = selectedHostIp || enrollmentData?.hostAddresses?.[0] || primaryLanIp;
+  const primaryLanIp = fleetStatus?.boundHost || fleetStatus?.hostAddresses?.[0] || "127.0.0.1";
+  const activeModalIp = selectedHostIp || enrollmentData?.preferredIp || enrollmentData?.hostAddresses?.[0] || primaryLanIp;
   const activeProtocol = enrollmentData?.protocol || fleetStatus?.protocol || "https";
   const activeTlsFp = enrollmentData?.tlsFingerprint || fleetStatus?.tlsFingerprint || "";
   const serverBaseUrl = `${activeProtocol}://${activeModalIp}:${enrollmentData?.listenPort || fleetStatus?.port || 18495}`;
+  const singleTokenEnrollCmd = enrollmentData?.enrollCommand
+    ? enrollmentData.enrollCommand
+    : enrollmentData?.enrollmentToken
+      ? `node agent/cybershield-agent.js enroll ${enrollmentData.enrollmentToken}`
+      : "";
   const enrollCmd = enrollmentData
     ? `node agent/cybershield-agent.js enroll --server ${serverBaseUrl} --code ${enrollmentData.code}${activeTlsFp ? ` --fingerprint ${activeTlsFp}` : ""}`
     : "";
   const runCmd = "node agent/cybershield-agent.js run";
+  const idleMinutes = fleetStatus?.idleAutoOffMinutes ?? 30;
+  const idleRemainingMinutes =
+    fleetStatus?.running && typeof fleetStatus.idleRemainingMs === "number"
+      ? Math.max(1, Math.ceil(fleetStatus.idleRemainingMs / 60000))
+      : null;
 
   return (
     <div className="space-y-5">
@@ -462,13 +512,74 @@ export const DevicesView: React.FC = () => {
                   }`}
                 >
                   {fleetStatus?.running
-                    ? `LISTENING on ${primaryLanIp}:${fleetStatus.port}`
+                    ? `LISTENING on ${fleetStatus.boundHost || primaryLanIp}:${fleetStatus.port}`
                     : "OFF (Local-Only Default)"}
                 </span>
+                {fleetStatus?.networkProfile && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
+                      fleetStatus.networkProfile.status === "PUBLIC" || fleetStatus.networkProfile.status === "UNKNOWN"
+                        ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25"
+                        : "bg-[#2F5BFF]/10 text-[#2F5BFF] border-[#2F5BFF]/20"
+                    }`}
+                  >
+                    Network: {fleetStatus.networkProfile.status}
+                  </span>
+                )}
+                {idleRemainingMinutes !== null && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-medium border border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                    Idle auto-off ~{idleRemainingMinutes}m
+                  </span>
+                )}
               </div>
               <p className="text-xs mt-1" style={{ color: "var(--cs-text-secondary)" }}>
-                Opt-in HTTP receiver for remote devices on your local network (<code>/api/fleet/enroll</code> &amp; <code>/api/fleet/heartbeat</code>, 64 KB limit).
+                Private-interface TLS receiver (never <code>0.0.0.0</code>, refused on Public Wi-Fi, 64 KB payload limit).
               </p>
+              <div className="flex flex-wrap items-center gap-3 mt-2 text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                <label className="inline-flex items-center gap-1.5">
+                  <span>Bind interface:</span>
+                  <select
+                    value={bindHostChoice}
+                    onChange={(e) => setBindHostChoice(e.target.value)}
+                    disabled={Boolean(fleetStatus?.running) || isTogglingListener}
+                    className="px-2 py-0.5 rounded-lg border text-[11px] font-mono disabled:opacity-60"
+                    style={{
+                      backgroundColor: "var(--cs-bg-input)",
+                      borderColor: "var(--cs-border)",
+                      color: "var(--cs-text-primary)",
+                    }}
+                  >
+                    <option value="">Auto Private LAN</option>
+                    {(fleetStatus?.privateInterfaces || []).map((iface) => (
+                      <option key={iface.address} value={iface.address}>
+                        {iface.address} ({iface.name})
+                      </option>
+                    ))}
+                    <option value="127.0.0.1">127.0.0.1 (Loopback only)</option>
+                  </select>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5">
+                  <span>Idle auto-off:</span>
+                  <select
+                    value={idleMinutes}
+                    onChange={(e) => handleIdleMinutesChange(Number(e.target.value))}
+                    disabled={isUpdatingIdle}
+                    className="px-2 py-0.5 rounded-lg border text-[11px] disabled:opacity-60"
+                    style={{
+                      backgroundColor: "var(--cs-bg-input)",
+                      borderColor: "var(--cs-border)",
+                      color: "var(--cs-text-primary)",
+                    }}
+                  >
+                    <option value={5}>5 min</option>
+                    <option value={15}>15 min</option>
+                    <option value={30}>30 min (Default)</option>
+                    <option value={60}>60 min</option>
+                    <option value={120}>120 min</option>
+                  </select>
+                </label>
+              </div>
             </div>
           </div>
 
@@ -833,20 +944,41 @@ export const DevicesView: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    1. Enroll Companion Agent (requires Node.js 18+, zero dependencies)
-                  </div>
-                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl border font-mono text-[11px]" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}>
-                    <span className="break-all select-all">{enrollCmd}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleCopy("enrollCmd", enrollCmd)}
-                      className="shrink-0 inline-flex items-center gap-1 text-[#2F5BFF] hover:underline cursor-pointer"
-                    >
-                      {copiedField === "enrollCmd" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedField === "enrollCmd" ? "Copied" : "Copy"}</span>
-                    </button>
-                  </div>
+                  {singleTokenEnrollCmd && (
+                    <>
+                      <div className="font-medium" style={{ color: "var(--cs-text-secondary)" }}>
+                        1. One-Command Companion Agent Enroll (includes TLS pin &amp; DHCP hostname fallback)
+                      </div>
+                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl border font-mono text-[11px]" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}>
+                        <span className="break-all select-all">{singleTokenEnrollCmd}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy("singleTokenEnrollCmd", singleTokenEnrollCmd)}
+                          className="shrink-0 inline-flex items-center gap-1 text-[#2F5BFF] hover:underline cursor-pointer"
+                        >
+                          {copiedField === "singleTokenEnrollCmd" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{copiedField === "singleTokenEnrollCmd" ? "Copied" : "Copy"}</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  <details className="rounded-xl border p-2.5" style={{ borderColor: "var(--cs-border)" }}>
+                    <summary className="cursor-pointer font-medium text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                      Manual explicit flags (--server / --code / --fingerprint)
+                    </summary>
+                    <div className="flex items-center justify-between gap-2 pt-2 font-mono text-[11px]" style={{ color: "var(--cs-text-primary)" }}>
+                      <span className="break-all select-all">{enrollCmd}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy("enrollCmd", enrollCmd)}
+                        className="shrink-0 inline-flex items-center gap-1 text-[#2F5BFF] hover:underline cursor-pointer"
+                      >
+                        {copiedField === "enrollCmd" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedField === "enrollCmd" ? "Copied" : "Copy"}</span>
+                      </button>
+                    </div>
+                  </details>
 
                   <div className="font-medium" style={{ color: "var(--cs-text-secondary)" }}>
                     2. Start Telemetry Heartbeat Daemon

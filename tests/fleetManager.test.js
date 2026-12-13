@@ -89,7 +89,7 @@ async function runTests() {
   console.log('--- Testing CyberShield Fleet Manager (CS-007) ---');
 
   const store = createInMemoryAgentStore();
-  const manager = new FleetManager({ port: 0, getPrisma: () => store.prismaMock, onlineWindowMs: 60000 });
+  const manager = new FleetManager({ port: 0, host: '127.0.0.1', getPrisma: () => store.prismaMock, onlineWindowMs: 60000 });
 
   // Test 1: One-time enrollment code works once and fails on reuse
   const codeInfo = manager.generateEnrollmentCode({ label: 'Test-Laptop', expiresInMs: 60000 });
@@ -178,7 +178,7 @@ async function runTests() {
   console.log('✓ Test 6 Passed: Revoked device immediately rejected (401)');
 
   // Test 7: Opt-in HTTP LAN receiver endpoints, 64KB body limit, and EADDRINUSE handling
-  const startRes = await manager.startListener(0);
+  const startRes = await manager.startListener({ port: 0, host: '127.0.0.1' });
   assert.strictEqual(startRes.success, true);
   assert.strictEqual(startRes.running, true);
   assert.strictEqual(startRes.protocol, 'https');
@@ -187,8 +187,8 @@ async function runTests() {
 
   try {
     // EADDRINUSE conflict test on same port with second manager
-    const conflictMgr = new FleetManager({ port: listenPort, getPrisma: () => store.prismaMock });
-    const conflictRes = await conflictMgr.startListener(listenPort);
+    const conflictMgr = new FleetManager({ port: listenPort, host: '127.0.0.1', getPrisma: () => store.prismaMock });
+    const conflictRes = await conflictMgr.startListener({ port: listenPort, host: '127.0.0.1' });
     assert.strictEqual(conflictRes.success, false);
     assert.ok(conflictRes.error.includes('already in use'));
 

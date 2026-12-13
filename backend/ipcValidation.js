@@ -226,6 +226,32 @@ const deepLinkResolutionSchema = z.object({
   decision: z.enum(['dismiss', 'review']),
 });
 
+const fleetStartListenerSchema = z
+  .object({
+    port: z.number().int().min(1024).max(65535).optional(),
+    host: z.string().trim().max(64).optional(),
+    idleAutoOffMinutes: z.number().int().min(5).max(240).optional(),
+  })
+  .optional();
+
+const fleetSetListenerSchema = z.object({
+  enabled: z.boolean(),
+  port: z.number().int().min(1024).max(65535).optional(),
+  host: z.string().trim().max(64).optional(),
+  idleAutoOffMinutes: z.number().int().min(5).max(240).optional(),
+});
+
+const fleetIdleConfigSchema = z.object({
+  minutes: z.number().int().min(5).max(240),
+});
+
+const fleetGenerateCodeSchema = z
+  .object({
+    label: z.string().trim().max(64).optional(),
+    expiresInMs: z.number().int().min(1000).max(3600000).optional(),
+  })
+  .optional();
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -267,5 +293,9 @@ module.exports = {
   retentionPruneSchema,
   deepLinkUrlSchema,
   deepLinkResolutionSchema,
+  fleetStartListenerSchema,
+  fleetSetListenerSchema,
+  fleetIdleConfigSchema,
+  fleetGenerateCodeSchema,
   validateIpcPayload,
 };

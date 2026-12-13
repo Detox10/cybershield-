@@ -1,7 +1,9 @@
 const http = require('http');
 const https = require('https');
 const os = require('os');
+const net = require('net');
 const crypto = require('crypto');
+const { execFile } = require('child_process');
 const { getPrisma } = require('./db');
 const { remoteSupportManager } = require('./remoteSupportManager');
 const { getOrCreateLanCertificate } = require('./tlsManager');
@@ -11,6 +13,9 @@ const RATE_LIMIT_MAX_REQS = 90;
 
 const MAX_BODY_BYTES = 64 * 1024; // 64 KB strict limit
 const ALLOWED_DIAGNOSTIC_ACTIONS = Object.freeze(new Set(['COLLECT_SYSTEM_DIAGNOSTICS']));
+const DEFAULT_IDLE_AUTO_OFF_MINUTES = 30;
+const MIN_IDLE_AUTO_OFF_MINUTES = 5;
+const MAX_IDLE_AUTO_OFF_MINUTES = 240;
 
 function sha256Hex(value) {
   return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex');
@@ -31,20 +36,237 @@ function clampNumber(val, min, max) {
   return Math.min(max, Math.max(min, Math.round(num * 10) / 10));
 }
 
+function clampIdleMinutes(val) {
+  const num = Math.round(Number(val));
+  if (!Number.isFinite(num)) return DEFAULT_IDLE_AUTO_OFF_MINUTES;
+  return Math.min(MAX_IDLE_AUTO_OFF_MINUTES, Math.max(MIN_IDLE_AUTO_OFF_MINUTES, num));
+}
+
+function isPrivateIpv4Address(ip) {
+  if (typeof ip !== 'string') return false;
+  const clean = ip.trim();
+  if (!net.isIPv4(clean)) return false;
+  const parts = clean.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return false;
+  }
+  const [a, b] = parts;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+function isAllowedBindAddress(host) {
+  if (typeof host !== 'string') return false;
+  const clean = host.trim();
+  if (!clean) return false;
+  if (clean === '127.0.0.1') return true;
+  return isPrivateIpv4Address(clean);
+}
+
+function listPrivateIpv4Interfaces(interfacesProvider = os.networkInterfaces) {
+  let ifaces = {};
+  try {
+    ifaces = typeof interfacesProvider === 'function' ? interfacesProvider() : {};
+  } catch (_) {
+    ifaces = {};
+  }
+  const results = [];
+  for (const [name, ifaceList] of Object.entries(ifaces || {})) {
+    if (!Array.isArray(ifaceList)) continue;
+    for (const iface of ifaceList) {
+      if (iface && iface.family === 'IPv4' && !iface.internal && isPrivateIpv4Address(iface.address)) {
+        results.push({
+          name,
+          address: iface.address,
+          netmask: iface.netmask || null
+        });
+      }
+    }
+  }
+  return results;
+}
+
+function normalizeNetworkCategory(rawCategory) {
+  if (rawCategory === 0 || rawCategory === '0') return 'Public';
+  if (rawCategory === 1 || rawCategory === '1') return 'Private';
+  if (rawCategory === 2 || rawCategory === '2') return 'DomainAuthenticated';
+  if (typeof rawCategory === 'string') {
+    const clean = rawCategory.trim().toLowerCase();
+    if (clean === 'public') return 'Public';
+    if (clean === 'private') return 'Private';
+    if (clean === 'domainauthenticated' || clean === 'domain') return 'DomainAuthenticated';
+  }
+  return 'Unknown';
+}
+
+function defaultWindowsProfileProvider() {
+  if (process.platform !== 'win32') {
+    return Promise.resolve({ ok: true, profiles: [] });
+  }
+  return new Promise((resolve) => {
+    const psCmd = 'Get-NetConnectionProfile | Select-Object Name,InterfaceAlias,NetworkCategory,IPv4Connectivity | ConvertTo-Json -Compress';
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psCmd],
+      { timeout: 5000, windowsHide: true },
+      (err, stdout) => {
+        if (err) {
+          resolve({ ok: false, error: err.message || 'Get-NetConnectionProfile failed', profiles: [] });
+          return;
+        }
+        const raw = String(stdout || '').trim();
+        if (!raw) {
+          resolve({ ok: true, profiles: [] });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(raw);
+          const list = Array.isArray(parsed) ? parsed : [parsed];
+          resolve({ ok: true, profiles: list });
+        } catch (parseErr) {
+          resolve({ ok: false, error: parseErr.message || 'Invalid network profile JSON', profiles: [] });
+        }
+      }
+    );
+  });
+}
+
+async function checkNetworkProfileSafety(profileProvider = defaultWindowsProfileProvider) {
+  let result;
+  try {
+    result = await profileProvider();
+  } catch (err) {
+    return {
+      allowed: false,
+      status: 'UNKNOWN',
+      profiles: [],
+      reason: `Unable to verify Windows network profile (${err?.message || 'query error'}). Refusing LAN bind to stay safe.`
+    };
+  }
+
+  if (!result || result.ok === false) {
+    return {
+      allowed: false,
+      status: 'UNKNOWN',
+      profiles: [],
+      reason: `Cannot verify Windows network profile (${result?.error || 'unavailable'}). Switch to a verified Private network or use 127.0.0.1 loopback.`
+    };
+  }
+
+  const rawProfiles = Array.isArray(result.profiles) ? result.profiles : [];
+  const profiles = rawProfiles.map((p) => {
+    const category = normalizeNetworkCategory(p?.NetworkCategory ?? p?.category ?? p?.rawCategory);
+    return {
+      name: String(p?.Name || p?.name || 'Network').trim(),
+      interfaceAlias: String(p?.InterfaceAlias || p?.interfaceAlias || '').trim(),
+      category
+    };
+  });
+
+  const publicProfiles = profiles.filter((p) => p.category === 'Public');
+  if (publicProfiles.length > 0) {
+    const first = publicProfiles[0];
+    const ifacePart = first.interfaceAlias ? ` (${first.interfaceAlias})` : '';
+    return {
+      allowed: false,
+      status: 'PUBLIC',
+      profiles,
+      reason: `Blocked on Public Wi-Fi/Network: "${first.name}"${ifacePart} is marked Public. Switch Windows Network Profile to Private before enabling LAN access.`
+    };
+  }
+
+  const hasDomain = profiles.some((p) => p.category === 'DomainAuthenticated');
+  const hasPrivate = profiles.some((p) => p.category === 'Private');
+  return {
+    allowed: true,
+    status: hasDomain ? 'DOMAIN' : hasPrivate ? 'PRIVATE' : 'NONE',
+    profiles,
+    reason: null
+  };
+}
+
+function encodeEnrollmentToken(payload) {
+  const json = JSON.stringify(payload);
+  return `CSENROLL1.${Buffer.from(json, 'utf8').toString('base64url')}`;
+}
+
+function decodeEnrollmentToken(token) {
+  if (typeof token !== 'string' || !token.startsWith('CSENROLL1.')) {
+    return { ok: false, error: 'Token must start with CSENROLL1.' };
+  }
+  const b64 = token.slice('CSENROLL1.'.length).trim();
+  if (!b64) {
+    return { ok: false, error: 'Empty enrollment token payload' };
+  }
+  try {
+    const decoded = Buffer.from(b64, 'base64url').toString('utf8');
+    const data = JSON.parse(decoded);
+    if (!data || typeof data !== 'object' || data.v !== 1) {
+      return { ok: false, error: 'Unsupported enrollment token version' };
+    }
+    const cleanCode = typeof data.code === 'string' ? data.code.trim().toUpperCase() : '';
+    const port = Number(data.port);
+    const certFp = typeof data.certFp === 'string' ? data.certFp.replace(/[:\s-]/g, '').toUpperCase() : '';
+    if (!cleanCode || !Number.isInteger(port) || port < 1 || port > 65535 || !/^[0-9A-F]{64}$/.test(certFp)) {
+      return { ok: false, error: 'Malformed enrollment token fields' };
+    }
+    return {
+      ok: true,
+      data: {
+        v: 1,
+        code: cleanCode,
+        host: typeof data.host === 'string' ? data.host.trim() : '',
+        ip: typeof data.ip === 'string' ? data.ip.trim() : '',
+        port,
+        certFp,
+        exp: Number(data.exp) || 0
+      }
+    };
+  } catch (err) {
+    return { ok: false, error: `Failed to decode enrollment token: ${err.message}` };
+  }
+}
+
 class FleetManager {
   constructor(options = {}) {
-    this.port = Number(options.port) || 18495;
+    this.port = options.port === 0 ? 0 : (Number(options.port) || 18495);
+    this.defaultBindHost = options.host || options.defaultBindHost || null;
     this.getPrisma = options.getPrisma || getPrisma;
     this.onlineWindowMs = Number(options.onlineWindowMs) || 60000;
     this.remoteSupportManager = options.remoteSupportManager || remoteSupportManager;
     this.useTls = options.useTls !== false;
     this.tlsDir = options.tlsDir || null;
     this.safeStorage = options.safeStorage;
+    this.profileProvider = options.profileProvider || defaultWindowsProfileProvider;
+    this.interfacesProvider = options.interfacesProvider || os.networkInterfaces;
+    this.enforceProfileOnLoopback = Boolean(options.enforceProfileOnLoopback);
+    this.isSupportSessionActive =
+      typeof options.isSupportSessionActive === 'function'
+        ? options.isSupportSessionActive
+        : () => Boolean(this.remoteSupportManager && typeof this.remoteSupportManager.hasActiveSession === 'function' && this.remoteSupportManager.hasActiveSession());
+    this.auditLogger = typeof options.auditLogger === 'function' ? options.auditLogger : null;
+    this.onStatusChanged = typeof options.onStatusChanged === 'function' ? options.onStatusChanged : null;
+    this.idleAutoOffMinutes = clampIdleMinutes(options.idleAutoOffMinutes ?? DEFAULT_IDLE_AUTO_OFF_MINUTES);
+    this.idleAutoOffMsOverride =
+      Number.isFinite(Number(options.idleAutoOffMs)) && Number(options.idleAutoOffMs) > 0
+        ? Number(options.idleAutoOffMs)
+        : null;
+    this.idleCheckIntervalMs =
+      Number.isFinite(Number(options.idleCheckIntervalMs)) && Number(options.idleCheckIntervalMs) > 0
+        ? Number(options.idleCheckIntervalMs)
+        : 15000;
     this.tlsInfo = null;
     this.rateLimitBuckets = new Map();
     this.server = null;
     this.isListening = false;
+    this.boundHost = null;
     this.lastListenerError = null;
+    this.lastNetworkProfile = null;
+    this.lastActivityAt = null;
+    this.lastAutoOffAt = null;
+    this.idleTimer = null;
     this.enrollmentCodes = new Map();
   }
 
@@ -92,21 +314,100 @@ class FleetManager {
     return bucket.count <= RATE_LIMIT_MAX_REQS;
   }
 
-  getLanAddresses() {
-    const ifaces = os.networkInterfaces();
-    const addresses = [];
-    for (const ifaceList of Object.values(ifaces)) {
-      if (!Array.isArray(ifaceList)) continue;
-      for (const iface of ifaceList) {
-        if (iface.family === 'IPv4' && !iface.internal && iface.address) {
-          addresses.push(iface.address);
-        }
+  _recordAudit(actionLabel, details = {}) {
+    if (typeof this.auditLogger !== 'function') return;
+    try {
+      Promise.resolve(
+        this.auditLogger({
+          itemId: 'fleet-listener',
+          status: 'ACKNOWLEDGED',
+          actionLabel,
+          details,
+        })
+      ).catch(() => {});
+    } catch (_) {}
+  }
+
+  _emitStatusChanged(reason = 'updated') {
+    if (typeof this.onStatusChanged !== 'function') return;
+    try {
+      Promise.resolve(this.getStatus())
+        .then((status) => {
+          this.onStatusChanged({ ...status, reason });
+        })
+        .catch(() => {});
+    } catch (_) {}
+  }
+
+  getEffectiveIdleMs() {
+    return this.idleAutoOffMsOverride || this.idleAutoOffMinutes * 60 * 1000;
+  }
+
+  setIdleAutoOffMinutes(minutes) {
+    this.idleAutoOffMinutes = clampIdleMinutes(minutes);
+    if (this.isListening) {
+      this._startIdleTimer();
+    }
+    this._emitStatusChanged('idle_config_updated');
+    return {
+      ok: true,
+      idleAutoOffMinutes: this.idleAutoOffMinutes
+    };
+  }
+
+  touchListenerActivity() {
+    if (this.isListening) {
+      this.lastActivityAt = Date.now();
+    }
+  }
+
+  _clearIdleTimer() {
+    if (this.idleTimer) {
+      clearInterval(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  _startIdleTimer() {
+    this._clearIdleTimer();
+    this.idleTimer = setInterval(() => {
+      this._checkIdleTimeout().catch(() => {});
+    }, this.idleCheckIntervalMs);
+    if (typeof this.idleTimer.unref === 'function') {
+      this.idleTimer.unref();
+    }
+  }
+
+  async _checkIdleTimeout() {
+    if (!this.isListening || !this.server || !this.lastActivityAt) return;
+    try {
+      if (this.isSupportSessionActive()) {
+        return;
       }
+    } catch (_) {}
+    const elapsed = Date.now() - this.lastActivityAt;
+    if (elapsed < this.getEffectiveIdleMs()) return;
+
+    const snapshotPort = this.port;
+    const snapshotHost = this.boundHost;
+    this.lastAutoOffAt = new Date().toISOString();
+    this.lastListenerError = `Listener automatically stopped after ${this.idleAutoOffMinutes} min of inactivity.`;
+    this._recordAudit('FLEET_LISTENER_AUTO_OFF_IDLE', {
+      port: snapshotPort,
+      boundHost: snapshotHost,
+      idleAutoOffMinutes: this.idleAutoOffMinutes,
+      elapsedMs: elapsed
+    });
+    await this.stopListener('idle_auto_off');
+    this._emitStatusChanged('idle_auto_off');
+  }
+
+  getLanAddresses() {
+    const priv = listPrivateIpv4Interfaces(this.interfacesProvider);
+    if (priv.length > 0) {
+      return priv.map((iface) => iface.address);
     }
-    if (addresses.length === 0) {
-      addresses.push('127.0.0.1');
-    }
-    return addresses;
+    return ['127.0.0.1'];
   }
 
   purgeExpiredCodes() {
@@ -119,7 +420,8 @@ class FleetManager {
   }
 
   /**
-   * Generate a cryptographically random, single-use, time-limited enrollment code.
+   * Generate a cryptographically random, single-use, time-limited enrollment code
+   * plus a single portable CSENROLL1.<base64url> enrollment token.
    */
   generateEnrollmentCode({ label = '', expiresInMs = 600000 } = {}) {
     this.purgeExpiredCodes();
@@ -138,16 +440,42 @@ class FleetManager {
       used: false
     });
 
+    const hostAddresses = this.getLanAddresses();
+    const preferredIp =
+      this.boundHost && isPrivateIpv4Address(this.boundHost)
+        ? this.boundHost
+        : hostAddresses[0] || '127.0.0.1';
+    const tlsFingerprint = this.getTlsFingerprint();
+    const hostName = os.hostname();
+    const tokenPayload = {
+      v: 1,
+      code,
+      host: hostName,
+      ip: preferredIp,
+      port: this.port,
+      certFp: tlsFingerprint,
+      exp: expiresAt
+    };
+    const enrollmentToken = tlsFingerprint ? encodeEnrollmentToken(tokenPayload) : null;
+    const enrollCommand = enrollmentToken
+      ? `node agent/cybershield-agent.js enroll ${enrollmentToken}`
+      : null;
+
     return {
       code,
       label: String(label || '').trim().slice(0, 64),
       expiresAt: new Date(expiresAt).toISOString(),
       expiresInMs: ttl,
       listenPort: this.port,
+      boundHost: this.boundHost,
+      hostName,
+      preferredIp,
       protocol: this.useTls ? 'https' : 'http',
-      tlsFingerprint: this.getTlsFingerprint(),
-      hostAddresses: this.getLanAddresses(),
-      listenerRunning: this.isListening
+      tlsFingerprint,
+      hostAddresses,
+      listenerRunning: this.isListening,
+      enrollmentToken,
+      enrollCommand
     };
   }
 
@@ -706,6 +1034,7 @@ class FleetManager {
         res.end();
         return;
       }
+      this.touchListenerActivity();
       await this.remoteSupportManager.handleHttpRequest(
         req,
         res,
@@ -718,6 +1047,7 @@ class FleetManager {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/fleet/enroll') {
+      this.touchListenerActivity();
       try {
         const payload = await this.readJsonBody(req);
         const result = await this.enrollDevice(payload);
@@ -732,6 +1062,7 @@ class FleetManager {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/fleet/heartbeat') {
+      this.touchListenerActivity();
       try {
         const payload = await this.readJsonBody(req);
         const authHeader = req.headers['authorization'];
@@ -755,6 +1086,7 @@ class FleetManager {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/fleet/diagnostics-result') {
+      this.touchListenerActivity();
       try {
         const payload = await this.readJsonBody(req);
         const authHeader = req.headers['authorization'];
@@ -784,26 +1116,145 @@ class FleetManager {
   }
 
   /**
-   * Start opt-in LAN HTTP receiver (0.0.0.0) on configured port.
+   * Start opt-in LAN HTTP(S) receiver strictly on a validated RFC 1918 private IPv4
+   * interface or explicit 127.0.0.1 loopback (never 0.0.0.0 or ::).
+   * Non-loopback LAN binding is refused on Public Windows network profiles.
    */
-  startListener(port = this.port) {
+  async startListener(portOrOptions = this.port, extraOptions = {}) {
+    let opts = {};
+    if (portOrOptions && typeof portOrOptions === 'object') {
+      opts = { ...portOrOptions };
+    } else {
+      opts = { ...(extraOptions || {}) };
+      if (portOrOptions !== undefined && portOrOptions !== null) {
+        opts.port = portOrOptions;
+      }
+    }
+
     if (this.server && this.isListening) {
-      return Promise.resolve({
+      return {
         success: true,
         running: true,
         port: this.port,
+        boundHost: this.boundHost,
         protocol: this.useTls ? 'https' : 'http',
         tlsFingerprint: this.getTlsFingerprint(),
         hostAddresses: this.getLanAddresses(),
+        networkProfile: this.lastNetworkProfile,
+        idleAutoOffMinutes: this.idleAutoOffMinutes,
         error: null
-      });
+      };
     }
 
-    this.port = Number(port) || this.port;
-    this.lastListenerError = null;
-    if (this.useTls && !this.tlsInfo) {
-      this.tlsInfo = getOrCreateLanCertificate(this.tlsDir);
+    const requestedPort = opts.port !== undefined && opts.port !== null ? Number(opts.port) : this.port;
+    if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+      this.lastListenerError = 'Invalid listener port';
+      return {
+        success: false,
+        running: false,
+        code: 'INVALID_PORT',
+        port: this.port,
+        boundHost: null,
+        protocol: this.useTls ? 'https' : 'http',
+        tlsFingerprint: this.getTlsFingerprint(),
+        hostAddresses: this.getLanAddresses(),
+        networkProfile: this.lastNetworkProfile,
+        idleAutoOffMinutes: this.idleAutoOffMinutes,
+        error: this.lastListenerError
+      };
     }
+    this.port = requestedPort;
+
+    const requestedHost =
+      typeof opts.host === 'string' && opts.host.trim()
+        ? opts.host.trim()
+        : this.defaultBindHost
+          ? String(this.defaultBindHost).trim()
+          : null;
+
+    let candidateHost = null;
+    if (requestedHost !== null) {
+      if (!isAllowedBindAddress(requestedHost)) {
+        this.lastListenerError =
+          `Refused insecure bind address "${requestedHost}". CyberShield only binds to RFC 1918 private IPv4 interfaces or 127.0.0.1 (never 0.0.0.0 or public IPs).`;
+        this._recordAudit('FLEET_LISTENER_BLOCKED_INSECURE_BIND', {
+          requestedHost,
+          port: this.port
+        });
+        return {
+          success: false,
+          running: false,
+          code: 'INSECURE_BIND_ADDRESS',
+          port: this.port,
+          boundHost: null,
+          protocol: this.useTls ? 'https' : 'http',
+          tlsFingerprint: this.getTlsFingerprint(),
+          hostAddresses: this.getLanAddresses(),
+          networkProfile: this.lastNetworkProfile,
+          idleAutoOffMinutes: this.idleAutoOffMinutes,
+          error: this.lastListenerError
+        };
+      }
+      candidateHost = requestedHost;
+    } else {
+      const privIfaces = listPrivateIpv4Interfaces(this.interfacesProvider);
+      if (privIfaces.length === 0) {
+        this.lastListenerError =
+          'No active private RFC 1918 LAN interface found. Connect to a Private Wi-Fi/Ethernet network or select 127.0.0.1 for local testing.';
+        return {
+          success: false,
+          running: false,
+          code: 'NO_PRIVATE_INTERFACE',
+          port: this.port,
+          boundHost: null,
+          protocol: this.useTls ? 'https' : 'http',
+          tlsFingerprint: this.getTlsFingerprint(),
+          hostAddresses: this.getLanAddresses(),
+          networkProfile: this.lastNetworkProfile,
+          idleAutoOffMinutes: this.idleAutoOffMinutes,
+          error: this.lastListenerError
+        };
+      }
+      candidateHost = privIfaces[0].address;
+    }
+
+    const isLoopback = candidateHost === '127.0.0.1';
+    if (!isLoopback || this.enforceProfileOnLoopback) {
+      const safety = await checkNetworkProfileSafety(this.profileProvider);
+      this.lastNetworkProfile = {
+        status: safety.status,
+        profiles: safety.profiles,
+        checkedAt: new Date().toISOString(),
+        reason: safety.reason || null
+      };
+      if (!safety.allowed) {
+        this.lastListenerError = safety.reason;
+        this._recordAudit('FLEET_LISTENER_BLOCKED_PUBLIC_NETWORK', {
+          candidateHost,
+          port: this.port,
+          networkStatus: safety.status,
+          profiles: safety.profiles,
+          reason: safety.reason
+        });
+        this._emitStatusChanged('blocked_public_network');
+        return {
+          success: false,
+          running: false,
+          code: 'PUBLIC_NETWORK_BLOCKED',
+          port: this.port,
+          boundHost: null,
+          protocol: this.useTls ? 'https' : 'http',
+          tlsFingerprint: this.getTlsFingerprint(),
+          hostAddresses: this.getLanAddresses(),
+          networkProfile: this.lastNetworkProfile,
+          idleAutoOffMinutes: this.idleAutoOffMinutes,
+          error: this.lastListenerError
+        };
+      }
+    }
+
+    this.lastListenerError = null;
+    this._ensureTlsInfo();
 
     return new Promise((resolve) => {
       const srv = this.useTls
@@ -817,6 +1268,8 @@ class FleetManager {
       const onStartupError = (err) => {
         this.isListening = false;
         this.server = null;
+        this.boundHost = null;
+        this._clearIdleTimer();
         this.lastListenerError =
           err.code === 'EADDRINUSE'
             ? `Port ${this.port} is already in use by another process`
@@ -825,46 +1278,66 @@ class FleetManager {
           success: false,
           running: false,
           port: this.port,
+          boundHost: null,
           protocol: this.useTls ? 'https' : 'http',
           tlsFingerprint: this.getTlsFingerprint(),
           hostAddresses: this.getLanAddresses(),
+          networkProfile: this.lastNetworkProfile,
+          idleAutoOffMinutes: this.idleAutoOffMinutes,
           error: this.lastListenerError
         });
       };
 
       srv.once('error', onStartupError);
-      srv.listen(this.port, '0.0.0.0', () => {
+      srv.listen(this.port, candidateHost, () => {
         srv.removeListener('error', onStartupError);
         const addr = srv.address();
         if (addr && typeof addr === 'object') {
           this.port = addr.port;
+          this.boundHost = addr.address || candidateHost;
+        } else {
+          this.boundHost = candidateHost;
         }
         this.server = srv;
         this.isListening = true;
         this.lastListenerError = null;
+        this.lastActivityAt = Date.now();
+        this._startIdleTimer();
         srv.on('error', (err) => {
           this.lastListenerError = String(err.message || err);
         });
+        this._emitStatusChanged('started');
         resolve({
           success: true,
           running: true,
           port: this.port,
+          boundHost: this.boundHost,
           protocol: this.useTls ? 'https' : 'http',
           tlsFingerprint: this.getTlsFingerprint(),
           hostAddresses: this.getLanAddresses(),
+          networkProfile: this.lastNetworkProfile,
+          idleAutoOffMinutes: this.idleAutoOffMinutes,
           error: null
         });
       });
     });
   }
 
-  stopListener() {
+  stopListener(reason = 'manual_stop') {
+    this._clearIdleTimer();
+    const previousHost = this.boundHost;
+    this.boundHost = null;
+    this.lastActivityAt = null;
+
     if (!this.server) {
       this.isListening = false;
       return Promise.resolve({
         success: true,
         running: false,
+        reason,
         port: this.port,
+        boundHost: null,
+        previousHost,
         hostAddresses: this.getLanAddresses(),
         error: null
       });
@@ -875,10 +1348,16 @@ class FleetManager {
       this.server = null;
       this.isListening = false;
       srv.close(() => {
+        if (reason !== 'idle_auto_off') {
+          this._emitStatusChanged(reason);
+        }
         resolve({
           success: true,
           running: false,
+          reason,
           port: this.port,
+          boundHost: null,
+          previousHost,
           hostAddresses: this.getLanAddresses(),
           error: null
         });
@@ -898,14 +1377,26 @@ class FleetManager {
       };
     } catch (_) { }
 
+    const idleRemainingMs =
+      this.isListening && this.lastActivityAt
+        ? Math.max(0, this.getEffectiveIdleMs() - (Date.now() - this.lastActivityAt))
+        : null;
+
     return {
       running: this.isListening,
       port: this.port,
+      boundHost: this.boundHost,
       protocol: this.useTls ? 'https' : 'http',
       tlsFingerprint: this.getTlsFingerprint(),
       tlsKeyProtection: this.getTlsKeyProtection(),
       hostAddresses: this.getLanAddresses(),
+      privateInterfaces: listPrivateIpv4Interfaces(this.interfacesProvider),
       lastError: this.lastListenerError,
+      networkProfile: this.lastNetworkProfile,
+      idleAutoOffMinutes: this.idleAutoOffMinutes,
+      lastActivityAt: this.lastActivityAt ? new Date(this.lastActivityAt).toISOString() : null,
+      idleRemainingMs,
+      lastAutoOffAt: this.lastAutoOffAt,
       deviceCounts
     };
   }
@@ -913,4 +1404,18 @@ class FleetManager {
 
 const fleetManager = new FleetManager();
 
-module.exports = { FleetManager, fleetManager, ALLOWED_DIAGNOSTIC_ACTIONS };
+module.exports = {
+  FleetManager,
+  fleetManager,
+  ALLOWED_DIAGNOSTIC_ACTIONS,
+  DEFAULT_IDLE_AUTO_OFF_MINUTES,
+  MIN_IDLE_AUTO_OFF_MINUTES,
+  MAX_IDLE_AUTO_OFF_MINUTES,
+  isPrivateIpv4Address,
+  isAllowedBindAddress,
+  listPrivateIpv4Interfaces,
+  normalizeNetworkCategory,
+  checkNetworkProfileSafety,
+  encodeEnrollmentToken,
+  decodeEnrollmentToken
+};

@@ -64,12 +64,21 @@ contextBridge.exposeInMainWorld('cybershield', {
   updateGovernorPreferences: (prefs) => ipcRenderer.invoke('governor:updatePreferences', prefs),
   getExtensionToken: () => ipcRenderer.invoke('extension:getToken'),
   getFleetStatus: () => ipcRenderer.invoke('fleet:getStatus'),
+  startFleetListener: (payload) => ipcRenderer.invoke('fleet:startListener', payload),
+  stopFleetListener: () => ipcRenderer.invoke('fleet:stopListener'),
   setFleetListener: (payload) => ipcRenderer.invoke('fleet:setListener', payload),
+  setFleetIdleAutoOff: (payload) => ipcRenderer.invoke('fleet:setIdleAutoOff', payload),
   listFleetDevices: () => ipcRenderer.invoke('fleet:listDevices'),
   generateEnrollmentCode: (payload) => ipcRenderer.invoke('fleet:generateEnrollmentCode', payload),
   revokeFleetDevice: (deviceId) => ipcRenderer.invoke('fleet:revokeDevice', deviceId),
   requestRemoteDiagnostics: (payload) => ipcRenderer.invoke('fleet:requestDiagnostics', payload),
   getDeviceDiagnostics: (payload) => ipcRenderer.invoke('fleet:getDeviceDiagnostics', payload),
+  onFleetStatusChanged: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, status) => cb(status);
+    ipcRenderer.on('fleet:listener-status-changed', listener);
+    return () => ipcRenderer.removeListener('fleet:listener-status-changed', listener);
+  },
   getSupportCaptureSources: () => ipcRenderer.invoke('support:getCaptureSources'),
   selectSupportCaptureSource: (payload) => ipcRenderer.invoke('support:selectCaptureSource', payload),
   createSupportInvite: (payload) => ipcRenderer.invoke('support:createInvite', payload),
