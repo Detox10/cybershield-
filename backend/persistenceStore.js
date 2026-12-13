@@ -6,6 +6,11 @@ const {
   applySqlitePragmas,
   getSqlitePragmaStatusFromClient,
 } = require('./db');
+const {
+  AuditAnchorStore,
+  createEmptyAnchorPayload,
+  normalizeAnchorPayload,
+} = require('./auditAnchorStore');
 
 const BACKUP_KDF_V2 = Object.freeze({
   algorithm: 'scrypt',
@@ -370,14 +375,113 @@ const MIGRATIONS = [
   },
 ];
 
+function resolveDirFromSqliteUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.startsWith('file:')) return null;
+  let rest = rawUrl.slice('file:'.length);
+  const qIdx = rest.indexOf('?');
+  if (qIdx >= 0) rest = rest.slice(0, qIdx);
+  rest = rest.trim();
+  if (!rest) return null;
+  if (/^\/[A-Za-z]:/.test(rest)) {
+    rest = rest.slice(1);
+  }
+  return path.dirname(path.resolve(rest));
+}
+
+function buildRemoteSupportPayloadFromRow(r) {
+  return {
+    id: r.id,
+    event: r.event,
+    sessionId: r.session_id,
+    operatorName: r.operator_name,
+    targetName: r.target_name ?? null,
+    state: r.state,
+    viewOnly: Boolean(r.view_only),
+    remoteControlAllowed: Boolean(r.remote_control_allowed),
+    reason: r.reason ?? null,
+    timestamp: r.timestamp,
+  };
+}
+
+function buildPolicyPayloadFromRow(r) {
+  let details = {};
+  try {
+    details = JSON.parse(r.details_json || '{}');
+  } catch (_) {
+    details = { __corrupted_details__: r.details_json };
+  }
+  return {
+    id: r.id,
+    itemId: r.item_id,
+    status: r.status,
+    actionLabel: r.action_label,
+    actor: r.actor,
+    details,
+    timestamp: r.timestamp,
+  };
+}
+
+function verifyArrayChainInMemory(rows, buildPayloadFromColumns) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return {
+      ok: true,
+      head: { seq: 0, rowHash: 'GENESIS', count: 0 },
+      reason: null,
+    };
+  }
+  const sorted = [...rows].sort((a, b) => Number(a.seq) - Number(b.seq));
+  let expectedPrev = 'GENESIS';
+  for (const r of sorted) {
+    if (r.prev_hash !== expectedPrev) {
+      return {
+        ok: false,
+        head: null,
+        reason: `Backup chain break at seq ${r.seq}: prev_hash mismatch`,
+      };
+    }
+    const payload = buildPayloadFromColumns(r);
+    const expectedHash = computeChainHash(expectedPrev, payload);
+    if (r.row_hash !== expectedHash || r.payload_json !== canonicalJson(payload)) {
+      return {
+        ok: false,
+        head: null,
+        reason: `Backup row tamper at seq ${r.seq}: SHA-256 mismatch`,
+      };
+    }
+    expectedPrev = r.row_hash;
+  }
+  const last = sorted[sorted.length - 1];
+  return {
+    ok: true,
+    head: { seq: Number(last.seq), rowHash: last.row_hash, count: sorted.length },
+    reason: null,
+  };
+}
+
 class PersistenceStore {
-  constructor() {
+  constructor(options = {}) {
     this.prisma = null;
     this.ownsPrisma = false;
     this.dbPath = null;
     this.datasourceUrl = null;
     this.ready = false;
     this._auditWriteQueue = Promise.resolve();
+    this.explicitAnchorDir = options.anchorDir ? path.resolve(options.anchorDir) : null;
+    this.anchorStore = new AuditAnchorStore({
+      anchorDir: this.explicitAnchorDir || undefined,
+      safeStorage: options.safeStorage,
+    });
+  }
+
+  setSafeStorage(ss) {
+    this.anchorStore.setSafeStorage(ss);
+  }
+
+  setAnchorDir(dir) {
+    if (typeof dir === 'string' && dir.trim()) {
+      this.explicitAnchorDir = path.resolve(dir.trim());
+      this.anchorStore.setAnchorDir(this.explicitAnchorDir);
+    }
   }
 
   isReady() {
@@ -390,6 +494,10 @@ class PersistenceStore {
       this.ownsPrisma = false;
       this.dbPath = null;
       this.datasourceUrl = process.env.DATABASE_URL || null;
+      if (!this.explicitAnchorDir) {
+        const derivedDir = resolveDirFromSqliteUrl(this.datasourceUrl);
+        if (derivedDir) this.anchorStore.setAnchorDir(derivedDir);
+      }
     } else if (typeof targetOrPrisma === 'string' && targetOrPrisma.trim()) {
       const resolved = path.resolve(targetOrPrisma.trim());
       const parent = path.dirname(resolved);
@@ -404,6 +512,9 @@ class PersistenceStore {
       this.ownsPrisma = true;
       this.dbPath = resolved;
       this.datasourceUrl = dbUrl;
+      if (!this.explicitAnchorDir) {
+        this.anchorStore.setAnchorDir(parent);
+      }
     } else {
       throw new Error('PersistenceStore.init requires a PrismaClient instance or SQLite file path');
     }
@@ -411,7 +522,90 @@ class PersistenceStore {
     await applySqlitePragmas(this.prisma);
     await this._runMigrations();
     this.ready = true;
+    await this._bootstrapAuditAnchor();
     return this;
+  }
+
+  async _isAnchorInitializedInDb() {
+    const val = await this.getSetting('audit_anchor_initialized', null);
+    return val === '1' || val === 1 || val === true;
+  }
+
+  async _bootstrapAuditAnchor() {
+    const isInitialized = await this._isAnchorInitializedInDb();
+    const anchorRead = this.anchorStore.readAnchor();
+
+    if (anchorRead.exists && anchorRead.readable && anchorRead.migratedFromFallback && !isInitialized) {
+      await this.setSetting('audit_anchor_initialized', '1').catch(() => {});
+      return;
+    }
+
+    // Upgrade bootstrap (Case A): first run on fresh DB or existing valid v1.0.0 DB without anchor sidecar
+    if (!isInitialized && !anchorRead.exists) {
+      const [remoteRes, policyRes] = await Promise.all([
+        this._verifySingleChainTable('remote_support_audit', buildRemoteSupportPayloadFromRow),
+        this._verifySingleChainTable('policy_audit', buildPolicyPayloadFromRow),
+      ]);
+
+      // Refuse to bless an already-tampered database with a trusted anchor
+      if (!remoteRes.valid || !policyRes.valid) {
+        return;
+      }
+
+      const initialAnchor = normalizeAnchorPayload({
+        chains: {
+          policy_audit: policyRes.head,
+          remote_support_audit: remoteRes.head,
+        },
+      });
+      const writeRes = this.anchorStore.writeAnchor(initialAnchor);
+      if (writeRes.ok) {
+        await this.setSetting('audit_anchor_initialized', '1').catch(() => {});
+      }
+    }
+    // Case B (isInitialized && !anchorRead.exists): sidecar deleted -> intentionally do NOT recreate
+  }
+
+  async _updateAnchorAfterInsert(tableName) {
+    const p = this._requireClient();
+    const [headRows, countRows, initRows] = await Promise.all([
+      p.$queryRawUnsafe(`SELECT seq, row_hash FROM ${tableName} ORDER BY seq DESC LIMIT 1`),
+      p.$queryRawUnsafe(`SELECT COUNT(*) AS cnt FROM ${tableName}`),
+      p.$queryRawUnsafe(`SELECT value_json FROM settings WHERE key = 'audit_anchor_initialized'`),
+    ]);
+
+    const headRow = headRows && headRows[0];
+    const head = {
+      seq: headRow ? Number(headRow.seq) : 0,
+      rowHash: headRow ? headRow.row_hash : 'GENESIS',
+      count: Number(countRows?.[0]?.cnt || 0),
+    };
+
+    let isInit = false;
+    if (initRows && initRows[0] && initRows[0].value_json !== undefined) {
+      try {
+        const parsed = JSON.parse(initRows[0].value_json);
+        isInit = parsed === '1' || parsed === 1 || parsed === true;
+      } catch (_) {}
+    }
+
+    const curAnchor = this.anchorStore.readAnchor();
+    if (curAnchor.exists && !curAnchor.readable) {
+      return; // Never overwrite unreadable encrypted sidecar
+    }
+    if (!curAnchor.exists && isInit) {
+      return; // Never silently recreate a deleted anchor sidecar
+    }
+
+    const res = this.anchorStore.updateChainHead(tableName, head);
+    if (res.ok && !isInit) {
+      await p.$executeRawUnsafe(
+        `INSERT INTO settings (key, value_json, updated_at)
+         VALUES ('audit_anchor_initialized', '"1"', ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        new Date().toISOString()
+      );
+    }
   }
 
   async getSqlitePragmaStatus() {
@@ -807,6 +1001,7 @@ class PersistenceStore {
         rowHash
       );
 
+      await this._updateAnchorAfterInsert('remote_support_audit');
       return { ...payload, prevHash, rowHash };
     });
   }
@@ -879,6 +1074,7 @@ class PersistenceStore {
         rowHash
       );
 
+      await this._updateAnchorAfterInsert('policy_audit');
       return { ...payload, prevHash, rowHash };
     });
   }
@@ -926,9 +1122,18 @@ class PersistenceStore {
     const p = this._requireClient();
     const rows = await p.$queryRawUnsafe(`SELECT * FROM ${tableName} ORDER BY seq ASC`);
     if (!rows || rows.length === 0) {
-      return { count: 0, valid: true, brokenSeq: null, brokenRowId: null, reason: null };
+      return {
+        count: 0,
+        valid: true,
+        brokenSeq: null,
+        brokenRowId: null,
+        reason: null,
+        head: { seq: 0, rowHash: 'GENESIS', count: 0 },
+        seqToHash: new Map(),
+      };
     }
 
+    const seqToHash = new Map();
     let expectedPrev = 'GENESIS';
     for (const r of rows) {
       if (r.prev_hash !== expectedPrev) {
@@ -938,6 +1143,12 @@ class PersistenceStore {
           brokenSeq: Number(r.seq),
           brokenRowId: r.id,
           reason: `Chain break at seq ${r.seq}: prev_hash mismatch`,
+          head: {
+            seq: Number(rows[rows.length - 1].seq),
+            rowHash: rows[rows.length - 1].row_hash,
+            count: rows.length,
+          },
+          seqToHash,
         };
       }
       const reconstructedPayload = buildPayloadFromColumns(r);
@@ -949,64 +1160,260 @@ class PersistenceStore {
           brokenSeq: Number(r.seq),
           brokenRowId: r.id,
           reason: `Row tamper detected at seq ${r.seq} (id ${r.id}): SHA-256 mismatch`,
+          head: {
+            seq: Number(rows[rows.length - 1].seq),
+            rowHash: rows[rows.length - 1].row_hash,
+            count: rows.length,
+          },
+          seqToHash,
         };
       }
+      seqToHash.set(Number(r.seq), r.row_hash);
       expectedPrev = r.row_hash;
     }
 
+    const last = rows[rows.length - 1];
     return {
       count: rows.length,
       valid: true,
       brokenSeq: null,
       brokenRowId: null,
       reason: null,
+      head: {
+        seq: Number(last.seq),
+        rowHash: last.row_hash,
+        count: rows.length,
+      },
+      seqToHash,
+    };
+  }
+
+  _evaluateChainAnchor({ chainKey, chainRes, anchorRead }) {
+    const dbHeadSeq = chainRes.head.seq;
+    const dbHeadHash = chainRes.head.rowHash;
+    const dbCount = chainRes.head.count;
+
+    if (!anchorRead.exists) {
+      return {
+        anchorOk: false,
+        anchorStatus: 'ANCHOR_FILE_MISSING',
+        anchorMessage: 'Anchor file missing: trusted audit head sidecar was deleted or never initialized.',
+        anchoredSeq: null,
+        anchoredHash: null,
+        anchoredCount: null,
+        dbHeadSeq,
+        dbHeadHash,
+      };
+    }
+
+    if (!anchorRead.readable || !anchorRead.anchor) {
+      return {
+        anchorOk: false,
+        anchorStatus: 'ANCHOR_UNREADABLE',
+        anchorMessage:
+          anchorRead.reason === 'ANCHOR_UNREADABLE_SAFESTORAGE_UNAVAILABLE'
+            ? 'Encrypted anchor unreadable: OS safeStorage keychain cannot decrypt audit_anchor.enc.'
+            : `Anchor unreadable (${anchorRead.reason || 'decrypt failed'})`,
+        anchoredSeq: null,
+        anchoredHash: null,
+        anchoredCount: null,
+        dbHeadSeq,
+        dbHeadHash,
+      };
+    }
+
+    const anchored = anchorRead.anchor.chains[chainKey] || { seq: 0, rowHash: 'GENESIS', count: 0 };
+
+    if (dbHeadSeq === anchored.seq && dbHeadHash === anchored.rowHash && dbCount === anchored.count) {
+      return {
+        anchorOk: true,
+        anchorStatus: 'MATCHES_ANCHOR',
+        anchorMessage:
+          anchored.seq === 0
+            ? 'Matches anchor (GENESIS / 0 rows)'
+            : `Matches anchor (seq ${anchored.seq}, ${anchored.count} row${anchored.count === 1 ? '' : 's'})`,
+        anchoredSeq: anchored.seq,
+        anchoredHash: anchored.rowHash,
+        anchoredCount: anchored.count,
+        dbHeadSeq,
+        dbHeadHash,
+      };
+    }
+
+    if (dbHeadSeq < anchored.seq || dbCount < anchored.count) {
+      return {
+        anchorOk: false,
+        anchorStatus: 'TAIL_TRUNCATED_SINCE_ANCHOR',
+        anchorMessage: `Tail missing since anchor: anchored at seq ${anchored.seq} (${anchored.count} rows), database ends at seq ${dbHeadSeq} (${dbCount} rows).`,
+        anchoredSeq: anchored.seq,
+        anchoredHash: anchored.rowHash,
+        anchoredCount: anchored.count,
+        dbHeadSeq,
+        dbHeadHash,
+      };
+    }
+
+    if (dbHeadSeq === anchored.seq) {
+      return {
+        anchorOk: false,
+        anchorStatus: 'ANCHOR_MISMATCH_REWRITTEN',
+        anchorMessage: `Chain diverged from anchor at seq ${anchored.seq}: head digest does not match anchored value.`,
+        anchoredSeq: anchored.seq,
+        anchoredHash: anchored.rowHash,
+        anchoredCount: anchored.count,
+        dbHeadSeq,
+        dbHeadHash,
+      };
+    }
+
+    // dbHeadSeq > anchored.seq
+    if (anchored.seq > 0) {
+      const ancestorHash = chainRes.seqToHash.get(anchored.seq);
+      if (!ancestorHash || ancestorHash !== anchored.rowHash) {
+        return {
+          anchorOk: false,
+          anchorStatus: 'ANCHOR_MISMATCH_REWRITTEN',
+          anchorMessage: `Chain diverged from anchor: database history at anchored seq ${anchored.seq} was rewritten or forged.`,
+          anchoredSeq: anchored.seq,
+          anchoredHash: anchored.rowHash,
+          anchoredCount: anchored.count,
+          dbHeadSeq,
+          dbHeadHash,
+        };
+      }
+    }
+
+    return {
+      anchorOk: false,
+      anchorStatus: 'ANCHOR_BEHIND_VALID_ANCESTOR',
+      anchorMessage: `Anchor behind database: anchor matches valid ancestor at seq ${anchored.seq}, but database continued to seq ${dbHeadSeq}.`,
+      anchoredSeq: anchored.seq,
+      anchoredHash: anchored.rowHash,
+      anchoredCount: anchored.count,
+      dbHeadSeq,
+      dbHeadHash,
     };
   }
 
   async verifyAuditIntegrity() {
     if (!this.isReady()) {
       return {
+        ok: false,
         valid: false,
         checkedAt: new Date().toISOString(),
-        remoteSupportAudit: { count: 0, valid: false, brokenSeq: null, brokenRowId: null, reason: 'DB not initialized' },
-        policyAudit: { count: 0, valid: false, brokenSeq: null, brokenRowId: null, reason: 'DB not initialized' },
+        anchorProtection: this.anchorStore.getProtectionInfo(),
+        anchorStatus: 'ANCHOR_FILE_MISSING',
+        anchorSummary: 'Database not initialized.',
+        remoteSupportAudit: {
+          count: 0,
+          valid: false,
+          chainOk: false,
+          anchorOk: false,
+          anchorStatus: 'ANCHOR_FILE_MISSING',
+          anchorMessage: 'DB not initialized',
+          brokenSeq: null,
+          brokenRowId: null,
+          reason: 'DB not initialized',
+        },
+        policyAudit: {
+          count: 0,
+          valid: false,
+          chainOk: false,
+          anchorOk: false,
+          anchorStatus: 'ANCHOR_FILE_MISSING',
+          anchorMessage: 'DB not initialized',
+          brokenSeq: null,
+          brokenRowId: null,
+          reason: 'DB not initialized',
+        },
       };
     }
 
-    const remoteSupportAudit = await this._verifySingleChainTable('remote_support_audit', (r) => ({
-      id: r.id,
-      event: r.event,
-      sessionId: r.session_id,
-      operatorName: r.operator_name,
-      targetName: r.target_name ?? null,
-      state: r.state,
-      viewOnly: Boolean(r.view_only),
-      remoteControlAllowed: Boolean(r.remote_control_allowed),
-      reason: r.reason ?? null,
-      timestamp: r.timestamp,
-    }));
+    const [remoteChain, policyChain] = await Promise.all([
+      this._verifySingleChainTable('remote_support_audit', buildRemoteSupportPayloadFromRow),
+      this._verifySingleChainTable('policy_audit', buildPolicyPayloadFromRow),
+    ]);
 
-    const policyAudit = await this._verifySingleChainTable('policy_audit', (r) => {
-      let details = {};
-      try {
-        details = JSON.parse(r.details_json || '{}');
-      } catch (_) {
-        details = { __corrupted_details__: r.details_json };
-      }
-      return {
-        id: r.id,
-        itemId: r.item_id,
-        status: r.status,
-        actionLabel: r.action_label,
-        actor: r.actor,
-        details,
-        timestamp: r.timestamp,
-      };
+    const anchorRead = this.anchorStore.readAnchor();
+    const remoteEval = this._evaluateChainAnchor({
+      chainKey: 'remote_support_audit',
+      chainRes: remoteChain,
+      anchorRead,
+    });
+    const policyEval = this._evaluateChainAnchor({
+      chainKey: 'policy_audit',
+      chainRes: policyChain,
+      anchorRead,
     });
 
+    const remoteSupportAudit = {
+      count: remoteChain.count,
+      chainOk: remoteChain.valid,
+      anchorOk: remoteEval.anchorOk,
+      valid: Boolean(remoteChain.valid && remoteEval.anchorOk),
+      ok: Boolean(remoteChain.valid && remoteEval.anchorOk),
+      brokenSeq: remoteChain.brokenSeq,
+      brokenRowId: remoteChain.brokenRowId,
+      reason: remoteChain.valid ? (remoteEval.anchorOk ? null : remoteEval.anchorMessage) : remoteChain.reason,
+      anchorStatus: remoteEval.anchorStatus,
+      anchorMessage: remoteEval.anchorMessage,
+      anchoredSeq: remoteEval.anchoredSeq,
+      anchoredHash: remoteEval.anchoredHash,
+      anchoredCount: remoteEval.anchoredCount,
+      dbHeadSeq: remoteEval.dbHeadSeq,
+      dbHeadHash: remoteEval.dbHeadHash,
+    };
+
+    const policyAudit = {
+      count: policyChain.count,
+      chainOk: policyChain.valid,
+      anchorOk: policyEval.anchorOk,
+      valid: Boolean(policyChain.valid && policyEval.anchorOk),
+      ok: Boolean(policyChain.valid && policyEval.anchorOk),
+      brokenSeq: policyChain.brokenSeq,
+      brokenRowId: policyChain.brokenRowId,
+      reason: policyChain.valid ? (policyEval.anchorOk ? null : policyEval.anchorMessage) : policyChain.reason,
+      anchorStatus: policyEval.anchorStatus,
+      anchorMessage: policyEval.anchorMessage,
+      anchoredSeq: policyEval.anchoredSeq,
+      anchoredHash: policyEval.anchoredHash,
+      anchoredCount: policyEval.anchoredCount,
+      dbHeadSeq: policyEval.dbHeadSeq,
+      dbHeadHash: policyEval.dbHeadHash,
+    };
+
+    const statusPriority = [
+      'ANCHOR_UNREADABLE',
+      'ANCHOR_FILE_MISSING',
+      'ANCHOR_MISMATCH_REWRITTEN',
+      'TAIL_TRUNCATED_SINCE_ANCHOR',
+      'ANCHOR_BEHIND_VALID_ANCESTOR',
+      'MATCHES_ANCHOR',
+    ];
+    let aggregateAnchorStatus = 'MATCHES_ANCHOR';
+    for (const candidate of statusPriority) {
+      if (policyAudit.anchorStatus === candidate || remoteSupportAudit.anchorStatus === candidate) {
+        aggregateAnchorStatus = candidate;
+        break;
+      }
+    }
+
+    const overallValid = Boolean(remoteSupportAudit.valid && policyAudit.valid);
+    let anchorSummary = 'Both audit chains match their encrypted head anchors.';
+    if (!overallValid) {
+      const issues = [];
+      if (!policyAudit.valid) issues.push(`Policy Audit: ${policyAudit.reason}`);
+      if (!remoteSupportAudit.valid) issues.push(`Remote Support Audit: ${remoteSupportAudit.reason}`);
+      anchorSummary = issues.join(' | ');
+    }
+
     return {
-      valid: Boolean(remoteSupportAudit.valid && policyAudit.valid),
+      ok: overallValid,
+      valid: overallValid,
       checkedAt: new Date().toISOString(),
+      anchorProtection: anchorRead.protection || this.anchorStore.getProtectionInfo(),
+      anchorStatus: aggregateAnchorStatus,
+      anchorSummary,
       remoteSupportAudit,
       policyAudit,
     };
@@ -1362,9 +1769,15 @@ class PersistenceStore {
 
     const p = this._requireClient();
     const exportedAt = new Date().toISOString();
+    const anchorRead = this.anchorStore.readAnchor();
+    const policyAuditRows = await p.$queryRawUnsafe(`SELECT * FROM policy_audit ORDER BY seq ASC`);
+    const remoteSupportAuditRows = await p.$queryRawUnsafe(`SELECT * FROM remote_support_audit ORDER BY seq ASC`);
+    const currentAnchor = anchorRead.readable && anchorRead.anchor ? anchorRead.anchor : null;
+
     const snapshot = {
       schemaVersion: 2,
       exportedAt,
+      auditAnchor: currentAnchor,
       tables: {
         compute_jobs: await p.$queryRawUnsafe(`SELECT * FROM compute_jobs`),
         credit_ledger: await p.$queryRawUnsafe(`SELECT * FROM credit_ledger`),
@@ -1375,7 +1788,9 @@ class PersistenceStore {
         device_tags: await p.$queryRawUnsafe(`SELECT * FROM device_tags`),
         graph_views: await p.$queryRawUnsafe(`SELECT * FROM graph_views`),
         settings: await p.$queryRawUnsafe(`SELECT * FROM settings`),
-        policy_audit_count: (await p.$queryRawUnsafe(`SELECT COUNT(*) AS c FROM policy_audit`))[0]?.c || 0,
+        policy_audit: policyAuditRows,
+        remote_support_audit: remoteSupportAuditRows,
+        policy_audit_count: policyAuditRows.length,
       },
     };
 
@@ -1400,6 +1815,14 @@ class PersistenceStore {
       iv: iv.toString('base64'),
       exportedAt,
       appVersion: APP_VERSION,
+      auditAnchorSummary: currentAnchor
+        ? {
+            policyAuditSeq: currentAnchor.chains.policy_audit.seq,
+            policyAuditCount: currentAnchor.chains.policy_audit.count,
+            remoteSupportAuditSeq: currentAnchor.chains.remote_support_audit.seq,
+            remoteSupportAuditCount: currentAnchor.chains.remote_support_audit.count,
+          }
+        : null,
     };
 
     const key = crypto.scryptSync(passphrase, salt, BACKUP_KDF_V2.keyLen, {
@@ -1493,6 +1916,7 @@ class PersistenceStore {
         iv: hdrSource.iv,
         exportedAt: hdrSource.exportedAt,
         ...(hdrSource.appVersion !== undefined ? { appVersion: hdrSource.appVersion } : {}),
+        ...(hdrSource.auditAnchorSummary !== undefined ? { auditAnchorSummary: hdrSource.auditAnchorSummary } : {}),
       };
 
       try {
@@ -1545,6 +1969,56 @@ class PersistenceStore {
     const t = snapshot?.tables;
     if (!t || typeof t !== 'object') {
       return { ok: false, error: 'Decrypted backup is missing table payload' };
+    }
+
+    // Verify embedded audit chains and auditAnchor before mutating local SQLite state
+    const hasPolicyRows = Array.isArray(t.policy_audit);
+    const hasSupportRows = Array.isArray(t.remote_support_audit);
+    let verifiedBackupAnchor = null;
+
+    if (hasPolicyRows || hasSupportRows) {
+      const polCheck = hasPolicyRows
+        ? verifyArrayChainInMemory(t.policy_audit, buildPolicyPayloadFromRow)
+        : { ok: true, head: { seq: 0, rowHash: 'GENESIS', count: 0 } };
+      if (!polCheck.ok) {
+        return { ok: false, error: `Backup policy_audit integrity error: ${polCheck.reason}` };
+      }
+      const supCheck = hasSupportRows
+        ? verifyArrayChainInMemory(t.remote_support_audit, buildRemoteSupportPayloadFromRow)
+        : { ok: true, head: { seq: 0, rowHash: 'GENESIS', count: 0 } };
+      if (!supCheck.ok) {
+        return { ok: false, error: `Backup remote_support_audit integrity error: ${supCheck.reason}` };
+      }
+
+      if (snapshot.auditAnchor && snapshot.auditAnchor.chains) {
+        const embeddedPol = snapshot.auditAnchor.chains.policy_audit;
+        const embeddedSup = snapshot.auditAnchor.chains.remote_support_audit;
+        if (
+          hasPolicyRows &&
+          embeddedPol &&
+          (polCheck.head.seq !== Number(embeddedPol.seq) ||
+            polCheck.head.rowHash !== embeddedPol.rowHash ||
+            polCheck.head.count !== Number(embeddedPol.count))
+        ) {
+          return { ok: false, error: 'Backup policy_audit rows do not match embedded auditAnchor' };
+        }
+        if (
+          hasSupportRows &&
+          embeddedSup &&
+          (supCheck.head.seq !== Number(embeddedSup.seq) ||
+            supCheck.head.rowHash !== embeddedSup.rowHash ||
+            supCheck.head.count !== Number(embeddedSup.count))
+        ) {
+          return { ok: false, error: 'Backup remote_support_audit rows do not match embedded auditAnchor' };
+        }
+      }
+
+      verifiedBackupAnchor = normalizeAnchorPayload({
+        chains: {
+          policy_audit: polCheck.head,
+          remote_support_audit: supCheck.head,
+        },
+      });
     }
 
     const p = this._requireClient();
@@ -1657,7 +2131,59 @@ class PersistenceStore {
       restoredCounts.settings = t.settings.length;
     }
 
+    if (hasPolicyRows) {
+      await p.$executeRawUnsafe(`DELETE FROM policy_audit`);
+      for (const r of t.policy_audit) {
+        await p.$executeRawUnsafe(
+          `INSERT INTO policy_audit (
+            seq, id, item_id, status, action_label, actor, details_json, timestamp, payload_json, prev_hash, row_hash
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          Number(r.seq), r.id, r.item_id, r.status, r.action_label, r.actor,
+          r.details_json, r.timestamp, r.payload_json, r.prev_hash, r.row_hash
+        );
+      }
+      restoredCounts.policy_audit = t.policy_audit.length;
+    }
+
+    if (hasSupportRows) {
+      await p.$executeRawUnsafe(`DELETE FROM remote_support_audit`);
+      for (const r of t.remote_support_audit) {
+        await p.$executeRawUnsafe(
+          `INSERT INTO remote_support_audit (
+            seq, id, event, session_id, operator_name, target_name, state,
+            view_only, remote_control_allowed, reason, timestamp, payload_json, prev_hash, row_hash
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          Number(r.seq), r.id, r.event, r.session_id, r.operator_name, r.target_name ?? null,
+          r.state, r.view_only, r.remote_control_allowed, r.reason ?? null,
+          r.timestamp, r.payload_json, r.prev_hash, r.row_hash
+        );
+      }
+      restoredCounts.remote_support_audit = t.remote_support_audit.length;
+    }
+
     await applySqlitePragmas(p).catch(() => {});
+
+    // Reconcile encrypted anchor sidecar cleanly with restored chains before appending restore log
+    if (verifiedBackupAnchor) {
+      this.anchorStore.writeAnchor(verifiedBackupAnchor);
+      await this.setSetting('audit_anchor_initialized', '1');
+    } else {
+      const [polLive, supLive] = await Promise.all([
+        this._verifySingleChainTable('policy_audit', buildPolicyPayloadFromRow),
+        this._verifySingleChainTable('remote_support_audit', buildRemoteSupportPayloadFromRow),
+      ]);
+      if (polLive.valid && supLive.valid) {
+        this.anchorStore.writeAnchor(
+          normalizeAnchorPayload({
+            chains: {
+              policy_audit: polLive.head,
+              remote_support_audit: supLive.head,
+            },
+          })
+        );
+        await this.setSetting('audit_anchor_initialized', '1');
+      }
+    }
 
     await this.appendPolicyAudit({
       itemId: 'system-backup',
@@ -1723,6 +2249,11 @@ class PersistenceStore {
     }
 
     await applySqlitePragmas(p).catch(() => {});
+
+    // Re-anchor cleanly to GENESIS after explicit user-confirmed wipe
+    this.anchorStore.deleteAnchorFiles();
+    this.anchorStore.writeAnchor(createEmptyAnchorPayload());
+    await this.setSetting('audit_anchor_initialized', '1');
 
     // Write a fresh genesis audit event proving intentional user data deletion
     await this.appendPolicyAudit({

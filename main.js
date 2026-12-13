@@ -2099,6 +2099,8 @@ app.whenReady().then(async () => {
     handleIncomingDeepLink(coldDeepLink, 'cold-start');
   }
   fleetManager.safeStorage = safeStorage;
+  persistenceStore.setSafeStorage(safeStorage);
+  persistenceStore.setAnchorDir(app.getPath('userData'));
   fleetManager.auditLogger = (entry) => persistenceStore.appendPolicyAudit(entry);
   fleetManager.onStatusChanged = (status) => {
     if (mainWindow && !mainWindow.isDestroyed()) {

@@ -119,10 +119,13 @@ export const SettingsFlow: React.FC = () => {
       if (res?.valid) {
         glassToast.success(
           "Audit Log Integrity Verified",
-          `Policy (${res.policyAudit?.count ?? 0}) & Support (${res.remoteSupportAudit?.count ?? 0}) hash chains intact.`
+          `Matches anchor — Policy (${res.policyAudit?.count ?? 0}) & Support (${res.remoteSupportAudit?.count ?? 0}) chains intact.`
         );
       } else {
-        glassToast.error("Audit Tamper / Integrity Break Detected", res?.policyAudit?.reason || res?.remoteSupportAudit?.reason || "Chain verification failed");
+        glassToast.error(
+          "Audit Tamper / Tail Missing Detected",
+          res?.anchorSummary || res?.policyAudit?.reason || res?.remoteSupportAudit?.reason || "Chain verification failed"
+        );
       }
     } catch (err: any) {
       glassToast.error("Integrity Check Failed", String(err));
@@ -1417,39 +1420,94 @@ export const SettingsFlow: React.FC = () => {
           </div>
         }
       >
-        {integrityReport && (
-          <div
-            className="mb-3 p-3.5 rounded-2xl border text-xs space-y-2"
-            style={{
-              backgroundColor: integrityReport.valid ? "var(--cs-healthy-bg)" : "var(--cs-critical-bg)",
-              borderColor: integrityReport.valid ? "var(--cs-healthy)" : "var(--cs-critical)",
-              color: integrityReport.valid ? "var(--cs-healthy-text)" : "var(--cs-critical-text)",
-            }}
-          >
-            <div className="font-bold flex items-center gap-2">
-              {integrityReport.valid ? (
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-              ) : (
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-              )}
-              <span>
-                {integrityReport.valid
-                  ? "SHA-256 Audit Chain Verified — No Tampering Detected"
-                  : "Audit Chain Tampering / Break Detected"}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
-              <div>
-                policy_audit: {integrityReport.policyAudit?.count ?? 0} row(s) ·{" "}
-                {integrityReport.policyAudit?.valid ? "VALID" : integrityReport.policyAudit?.reason}
+        {integrityReport && (() => {
+          const anchorLabel = (status?: string) => {
+            switch (status) {
+              case "MATCHES_ANCHOR":
+                return "Matches anchor";
+              case "TAIL_TRUNCATED_SINCE_ANCHOR":
+                return "Tail missing since anchor";
+              case "ANCHOR_MISMATCH_REWRITTEN":
+                return "Chain diverged from anchor";
+              case "ANCHOR_BEHIND_VALID_ANCESTOR":
+                return "Anchor behind database";
+              case "ANCHOR_FILE_MISSING":
+                return "Anchor file missing";
+              case "ANCHOR_UNREADABLE":
+                return "Encrypted anchor unreadable";
+              default:
+                return status || "Unknown";
+            }
+          };
+          const protectionMode = integrityReport.anchorProtection?.storageMode;
+          const isEncryptedProtection = protectionMode === "safeStorage";
+
+          return (
+            <div
+              className="mb-3 p-3.5 rounded-2xl border text-xs space-y-2.5"
+              style={{
+                backgroundColor: integrityReport.valid ? "var(--cs-healthy-bg)" : "var(--cs-critical-bg)",
+                borderColor: integrityReport.valid ? "var(--cs-healthy)" : "var(--cs-critical)",
+                color: integrityReport.valid ? "var(--cs-healthy-text)" : "var(--cs-critical-text)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold flex items-center gap-2">
+                  {integrityReport.valid ? (
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {integrityReport.valid
+                      ? "Intact — Matches Encrypted Head Anchor"
+                      : `Audit Integrity Alert — ${anchorLabel(integrityReport.anchorStatus)}`}
+                  </span>
+                </div>
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10px] font-medium border"
+                  style={{
+                    borderColor: isEncryptedProtection ? "var(--cs-healthy)" : "var(--cs-warning)",
+                    color: isEncryptedProtection ? "var(--cs-healthy-text)" : "var(--cs-warning-text)",
+                    backgroundColor: isEncryptedProtection ? "rgba(16, 185, 129, 0.1)" : "rgba(245, 158, 11, 0.1)",
+                  }}
+                >
+                  {isEncryptedProtection
+                    ? "OS safeStorage Encrypted (audit_anchor.enc)"
+                    : protectionMode === "safeStorage-unavailable"
+                      ? "OS safeStorage Unavailable"
+                      : "Fallback Sidecar (OS safeStorage unavailable)"}
+                </span>
               </div>
-              <div>
-                remote_support_audit: {integrityReport.remoteSupportAudit?.count ?? 0} row(s) ·{" "}
-                {integrityReport.remoteSupportAudit?.valid ? "VALID" : integrityReport.remoteSupportAudit?.reason}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                <div className="p-2.5 rounded-xl border border-current/15 space-y-1">
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>Policy Audit ({integrityReport.policyAudit?.count ?? 0} rows)</span>
+                    <span className="font-mono">{anchorLabel(integrityReport.policyAudit?.anchorStatus)}</span>
+                  </div>
+                  <div className="opacity-90">
+                    {integrityReport.policyAudit?.valid
+                      ? integrityReport.policyAudit?.anchorMessage || "Matches anchor"
+                      : integrityReport.policyAudit?.reason || integrityReport.policyAudit?.anchorMessage}
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl border border-current/15 space-y-1">
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>Remote Support Audit ({integrityReport.remoteSupportAudit?.count ?? 0} rows)</span>
+                    <span className="font-mono">{anchorLabel(integrityReport.remoteSupportAudit?.anchorStatus)}</span>
+                  </div>
+                  <div className="opacity-90">
+                    {integrityReport.remoteSupportAudit?.valid
+                      ? integrityReport.remoteSupportAudit?.anchorMessage || "Matches anchor"
+                      : integrityReport.remoteSupportAudit?.reason || integrityReport.remoteSupportAudit?.anchorMessage}
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
         {auditLogs.length === 0 ? (
           <div className="py-6 text-center text-xs" style={{ color: "var(--cs-text-muted)" }}>
             <History className="w-5 h-5 mx-auto mb-1 opacity-50" />
