@@ -24,6 +24,8 @@ import {
   Trash2,
   Lock,
   FlaskConical,
+  Globe,
+  Wifi,
 } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
 import { downloadCsvFile, downloadJsonFile } from "@/lib/exportUtils";
@@ -111,6 +113,15 @@ export const SettingsFlow: React.FC = () => {
   const [labsComputeEnabled, setLabsComputeEnabled] = useState<boolean>(false);
   const [labsLoaded, setLabsLoaded] = useState<boolean>(false);
   const [isUpdatingLabs, setIsUpdatingLabs] = useState<boolean>(false);
+
+  // Phase 2.4: Remote Support Network & Privacy Settings
+  const [supportRelayEnabled, setSupportRelayEnabled] = useState<boolean>(true);
+  const [supportRelayUrl, setSupportRelayUrl] = useState<string>("");
+  const [supportPrivacyRelayOnly, setSupportPrivacyRelayOnly] = useState<boolean>(false);
+  const [supportEffectiveIpPolicy, setSupportEffectiveIpPolicy] = useState<string>("default_public_interface_only");
+  const [isSavingSupportNet, setIsSavingSupportNet] = useState<boolean>(false);
+  const [isTestingRelay, setIsTestingRelay] = useState<boolean>(false);
+  const [relayTestResult, setRelayTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   const handleVerifyIntegrity = async () => {
     setIsVerifyingIntegrity(true);
@@ -267,6 +278,15 @@ export const SettingsFlow: React.FC = () => {
         const labs = await cy.getLabsFlags();
         setLabsComputeEnabled(Boolean(labs?.computePoolEnabled));
       }
+      if (cy?.getSupportNetworkSettings) {
+        const sn = await cy.getSupportNetworkSettings();
+        if (sn?.ok) {
+          setSupportRelayEnabled(Boolean(sn.relayEnabled));
+          setSupportRelayUrl(typeof sn.relayUrl === "string" ? sn.relayUrl : "");
+          setSupportPrivacyRelayOnly(Boolean(sn.privacyRelayOnly));
+          if (sn.effectiveIpPolicy) setSupportEffectiveIpPolicy(String(sn.effectiveIpPolicy));
+        }
+      }
     } catch (_) {}
   };
 
@@ -318,6 +338,59 @@ export const SettingsFlow: React.FC = () => {
       }
     } finally {
       setIsUpdatingLabs(false);
+    }
+  };
+
+  const handleUpdateSupportNetworkSettings = async (patch: {
+    relayEnabled?: boolean;
+    relayUrl?: string;
+    privacyRelayOnly?: boolean;
+  }) => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.setSupportNetworkSettings) return;
+    setIsSavingSupportNet(true);
+    try {
+      const res = await cy.setSupportNetworkSettings(patch);
+      if (res?.ok) {
+        setSupportRelayEnabled(Boolean(res.relayEnabled));
+        setSupportRelayUrl(typeof res.relayUrl === "string" ? res.relayUrl : "");
+        setSupportPrivacyRelayOnly(Boolean(res.privacyRelayOnly));
+        if (res.effectiveIpPolicy) setSupportEffectiveIpPolicy(String(res.effectiveIpPolicy));
+        glassToast.success(
+          "Support Network Settings Saved",
+          !res.relayEnabled
+            ? "Internet relay disabled (local network only)."
+            : res.privacyRelayOnly
+              ? "Privacy Mode active: peer IP addresses hidden via relay."
+              : "Protected network defaults active."
+        );
+        await loadKeychainAndAudit();
+      } else {
+        glassToast.error("Invalid Support Network Setting", res?.error || "Could not update network settings");
+      }
+    } finally {
+      setIsSavingSupportNet(false);
+    }
+  };
+
+  const handleTestRelayConnection = async () => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.testSupportRelayHealth) return;
+    setIsTestingRelay(true);
+    setRelayTestResult(null);
+    try {
+      const res = await cy.testSupportRelayHealth({ relayUrl: supportRelayUrl.trim() });
+      if (res?.ok) {
+        const msg = `Connected cleanly (${res.latencyMs ?? 0}ms, relay ${res.version || "v1"})`;
+        setRelayTestResult({ ok: true, message: msg });
+        glassToast.success("Relay Reachable", msg);
+      } else {
+        const msg = res?.error || "Relay health check failed";
+        setRelayTestResult({ ok: false, message: msg });
+        glassToast.error("Relay Check Failed", msg);
+      }
+    } finally {
+      setIsTestingRelay(false);
     }
   };
 
@@ -1422,6 +1495,141 @@ export const SettingsFlow: React.FC = () => {
                     </GlassButton>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </GlassCard>
+
+      {/* Remote Support Network & Privacy (Phase 2.4) */}
+      <GlassCard
+        title="Remote Support Network &amp; Privacy"
+        subtitle="Control internet relay access, custom relay server URL, and WebRTC IP privacy protection"
+        headerActions={
+          <StatusPill
+            tone={!supportRelayEnabled ? "warn" : supportPrivacyRelayOnly ? "healthy" : "accent"}
+            label={
+              supportPrivacyRelayOnly
+                ? `IP Policy: ${supportEffectiveIpPolicy} (Relay-Only)`
+                : !supportRelayEnabled
+                  ? `IP Policy: ${supportEffectiveIpPolicy} (Relay OFF)`
+                  : `IP Policy: ${supportEffectiveIpPolicy}`
+            }
+          />
+        }
+      >
+        <div className="space-y-3 text-xs">
+          {/* Relay Master Kill Switch */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl cs-glass-subtle">
+            <div className="space-y-1 max-w-2xl">
+              <div className="flex items-center gap-2 font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                <Globe className="w-4 h-4 text-[#2F5BFF] shrink-0" />
+                <span>Internet Relay Connection (Kill Switch)</span>
+              </div>
+              <p className="text-[11px] leading-relaxed" style={{ color: "var(--cs-text-secondary)" }}>
+                When turned OFF, CyberShield blocks all internet relay invitations, joins, and probes—limiting Remote Support strictly to direct local network (Wi-Fi/LAN) sessions.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={supportRelayEnabled}
+              data-testid="support-relay-killswitch"
+              disabled={isSavingSupportNet}
+              onClick={() => handleUpdateSupportNetworkSettings({ relayEnabled: !supportRelayEnabled })}
+              className={`shrink-0 px-4 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                supportRelayEnabled
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                  : "bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+              }`}
+            >
+              {supportRelayEnabled ? "Relay Enabled (ON)" : "Relay Blocked (OFF)"}
+            </button>
+          </div>
+
+          {/* Privacy Mode (Relay-Only / Hide IP) */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl cs-glass-subtle">
+            <div className="space-y-1 max-w-2xl">
+              <div className="flex items-center gap-2 font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                <Lock className="w-4 h-4 text-[#2F5BFF] shrink-0" />
+                <span>Hide My IP (Relay-Only Privacy Mode)</span>
+              </div>
+              <p className="text-[11px] leading-relaxed" style={{ color: "var(--cs-text-secondary)" }}>
+                Routes connections strictly through your relay server (<code className="font-mono">disable_non_proxied_udp</code>) and omits your local network addresses from invites so neither side sees the other&apos;s IP address.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={supportPrivacyRelayOnly}
+              data-testid="support-privacy-relay-only"
+              disabled={isSavingSupportNet}
+              onClick={() => handleUpdateSupportNetworkSettings({ privacyRelayOnly: !supportPrivacyRelayOnly })}
+              className={`shrink-0 px-4 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer disabled:opacity-50 ${
+                supportPrivacyRelayOnly
+                  ? "bg-[#2F5BFF]/15 border-[#2F5BFF]/40 text-[#2F5BFF] hover:bg-[#2F5BFF]/20"
+                  : "bg-slate-500/10 border-slate-500/25 hover:bg-slate-500/15"
+              }`}
+              style={!supportPrivacyRelayOnly ? { color: "var(--cs-text-primary)" } : undefined}
+            >
+              {supportPrivacyRelayOnly ? "Privacy Mode: ON" : "Privacy Mode: OFF"}
+            </button>
+          </div>
+
+          {/* Custom Relay Server URL + Test Connection */}
+          <div className="p-3.5 rounded-2xl cs-glass-subtle space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                <Wifi className="w-4 h-4 text-[#2F5BFF] shrink-0" />
+                <span>Relay Server Address (Bring Your Own Relay)</span>
+              </div>
+              <span className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                Requires encrypted <code className="font-mono">wss://</code>
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={supportRelayUrl}
+                onChange={(e) => {
+                  setSupportRelayUrl(e.target.value);
+                  setRelayTestResult(null);
+                }}
+                placeholder="wss://your-relay.workers.dev"
+                aria-label="Relay Server URL"
+                className="flex-1 h-9 px-3 rounded-xl border text-xs font-mono cs-glass"
+                style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+              />
+              <GlassButton
+                variant="secondary"
+                size="sm"
+                loading={isSavingSupportNet}
+                onClick={() => handleUpdateSupportNetworkSettings({ relayUrl: supportRelayUrl.trim() })}
+                icon={<Save className="w-3.5 h-3.5" />}
+              >
+                Save URL
+              </GlassButton>
+              <GlassButton
+                variant="primary"
+                size="sm"
+                loading={isTestingRelay}
+                disabled={!supportRelayEnabled || !supportRelayUrl.trim()}
+                onClick={handleTestRelayConnection}
+                icon={<Activity className="w-3.5 h-3.5" />}
+              >
+                Test Connection
+              </GlassButton>
+            </div>
+            {relayTestResult && (
+              <div
+                className="text-[11px] font-medium px-2.5 py-1.5 rounded-xl border"
+                style={{
+                  backgroundColor: relayTestResult.ok ? "var(--cs-healthy-bg)" : "var(--cs-critical-bg)",
+                  borderColor: relayTestResult.ok ? "var(--cs-healthy)" : "var(--cs-critical)",
+                  color: relayTestResult.ok ? "var(--cs-healthy-text)" : "var(--cs-critical-text)",
+                }}
+              >
+                {relayTestResult.message}
               </div>
             )}
           </div>

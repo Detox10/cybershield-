@@ -106,6 +106,10 @@ contextBridge.exposeInMainWorld('cybershield', {
   pollSupportV2Messages: (payload) => ipcRenderer.invoke('support:pollV2Messages', payload),
   fetchSupportV2Turn: (payload) => ipcRenderer.invoke('support:fetchV2Turn', payload),
   updateSupportIcePath: (payload) => ipcRenderer.invoke('support:updateIcePath', payload),
+  getSupportNetworkSettings: () => ipcRenderer.invoke('support:getNetworkSettings'),
+  setSupportNetworkSettings: (payload) => ipcRenderer.invoke('support:setNetworkSettings', payload),
+  setSupportWebRtcPolicy: (payload) => ipcRenderer.invoke('support:setWebRtcPolicy', payload),
+  testSupportRelayHealth: (payload) => ipcRenderer.invoke('support:testRelayHealth', payload),
   onSupportV2Event: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const listener = (_event, evt) => cb(evt);

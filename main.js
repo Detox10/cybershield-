@@ -54,6 +54,13 @@ const {
 const { generateWeeklyReport } = require('./backend/reportGenerator');
 const { applyWindowContentProtection, getWindowSecurityStatus, isInputTargetingCyberShield } = require('./backend/windowSecurity');
 const {
+  applyWebRtcIpPolicy,
+  resolveWebRtcIpPolicy,
+  getSupportNetworkSettings,
+  saveSupportNetworkSettings,
+  testRelayHealth,
+} = require('./backend/supportNetworkPolicy');
+const {
   filePathSchema,
   dirScanSchema,
   blockIpSchema,
@@ -92,6 +99,9 @@ const {
   supportChannelAuthSchema,
   supportUpdateIcePathSchema,
   supportSessionIdOnlySchema,
+  supportNetworkSettingsSchema,
+  supportWebRtcPolicySchema,
+  supportTestRelaySchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const {
@@ -267,6 +277,9 @@ function createWindow() {
     autoHideMenuBar: true,
   });
   applyWindowContentProtection(mainWindow, 'mainWindow');
+  mainWindow.webContents.setWebRTCIPHandlingPolicy(
+    resolveWebRtcIpPolicy({ mode: 'idle', privacyRelayOnly: false })
+  );
 
   const updateVisibility = (hidden) => {
     isWindowHidden = Boolean(hidden);
@@ -1527,10 +1540,18 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
     const v = validateIpcPayload(supportStopSessionSchema, payload);
     if (!v.ok) return v;
     pendingCaptureSelection = null;
-    return remoteSupportManager.stopSession({
+    const stopRes = remoteSupportManager.stopSession({
       ...v.data,
       allowLocalOwner: true
     });
+    if (!remoteSupportManager.hasActiveSession()) {
+      const netSettings = await getSupportNetworkSettings(persistenceStore).catch(() => ({ privacyRelayOnly: false }));
+      applyWebRtcIpPolicy(mainWindow?.webContents, {
+        mode: 'idle',
+        privacyRelayOnly: Boolean(netSettings.privacyRelayOnly),
+      });
+    }
+    return stopRes;
   });
 
   ipcMain.handle('support:getHistory', async (event) => {
@@ -1555,14 +1576,30 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
     if (!data.privacyMode && !data.certFp && typeof fleetManager.getTlsFingerprint === 'function') {
       data.certFp = fleetManager.getTlsFingerprint() || null;
     }
-    return remoteSupportManager.createCrossNetworkInvite(data);
+    const res = await remoteSupportManager.createCrossNetworkInvite(data);
+    if (res && res.ok) {
+      const applied = applyWebRtcIpPolicy(mainWindow?.webContents, {
+        mode: res.privacyRelayOnly ? 'privacy_relay' : (res.transport === 'lan' ? 'lan' : 'internet'),
+        privacyRelayOnly: Boolean(res.privacyRelayOnly),
+      });
+      res.webrtcIpPolicy = applied.policy;
+    }
+    return res;
   });
 
   ipcMain.handle('support:joinV2Invite', async (event, payload) => {
     validateSender(event);
     const v = validateIpcPayload(supportJoinV2Schema, payload);
     if (!v.ok) return { ...v, status: 400 };
-    return remoteSupportManager.joinCrossNetworkInvite(v.data);
+    const res = await remoteSupportManager.joinCrossNetworkInvite(v.data);
+    if (res && res.ok) {
+      const applied = applyWebRtcIpPolicy(mainWindow?.webContents, {
+        mode: res.privacyRelayOnly ? 'privacy_relay' : (res.transport === 'lan' ? 'lan' : 'internet'),
+        privacyRelayOnly: Boolean(res.privacyRelayOnly),
+      });
+      res.webrtcIpPolicy = applied.policy;
+    }
+    return res;
   });
 
   ipcMain.handle('support:beginChannelBinding', async (event, payload) => {
@@ -1612,6 +1649,54 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
     const v = validateIpcPayload(supportUpdateIcePathSchema, payload);
     if (!v.ok) return { ...v, status: 400 };
     return remoteSupportManager.updateIcePath(v.data);
+  });
+
+  ipcMain.handle('support:getNetworkSettings', async (event) => {
+    validateSender(event);
+    const settings = await getSupportNetworkSettings(persistenceStore);
+    return { ok: true, ...settings };
+  });
+
+  ipcMain.handle('support:setNetworkSettings', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportNetworkSettingsSchema, payload || {});
+    if (!v.ok) return { ...v, status: 400 };
+    const saved = await saveSupportNetworkSettings(persistenceStore, v.data);
+    if (!saved.ok) return { ...saved, status: 400 };
+    const mode = !remoteSupportManager.hasActiveSession() ? 'idle' : (saved.privacyRelayOnly ? 'privacy_relay' : 'internet');
+    const applied = applyWebRtcIpPolicy(mainWindow?.webContents, {
+      mode,
+      privacyRelayOnly: saved.privacyRelayOnly,
+    });
+    return {
+      ok: true,
+      ...saved,
+      effectiveIpPolicy: applied.policy,
+    };
+  });
+
+  ipcMain.handle('support:setWebRtcPolicy', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportWebRtcPolicySchema, payload || {});
+    if (!v.ok) return { ...v, status: 400 };
+    const netSettings = await getSupportNetworkSettings(persistenceStore);
+    const privacyRelayOnly =
+      v.data.privacyRelayOnly !== undefined ? Boolean(v.data.privacyRelayOnly) : Boolean(netSettings.privacyRelayOnly);
+    return applyWebRtcIpPolicy(mainWindow?.webContents, {
+      mode: v.data.mode,
+      privacyRelayOnly,
+    });
+  });
+
+  ipcMain.handle('support:testRelayHealth', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportTestRelaySchema, payload || {});
+    if (!v.ok) return { ...v, status: 400 };
+    const netSettings = await getSupportNetworkSettings(persistenceStore);
+    const targetUrl = v.data.relayUrl !== undefined ? v.data.relayUrl : netSettings.relayUrl;
+    return testRelayHealth(targetUrl, {
+      relayEnabled: netSettings.relayEnabled,
+    });
   });
 
   ipcMain.handle('support:remoteRequest', async (event, payload) => {
@@ -2255,6 +2340,20 @@ app.whenReady().then(async () => {
         mainWindow.webContents.send('support:v2-event', evt);
       } catch (_) {}
     }
+    if (
+      evt &&
+      (evt.event === 'bye' || evt.event === 'room_burned' || evt.event === 'auth_fail' || evt.event === 'tls_pin_mismatch') &&
+      !remoteSupportManager.hasActiveSession()
+    ) {
+      getSupportNetworkSettings(persistenceStore)
+        .then((s) =>
+          applyWebRtcIpPolicy(mainWindow?.webContents, {
+            mode: 'idle',
+            privacyRelayOnly: Boolean(s.privacyRelayOnly),
+          })
+        )
+        .catch(() => {});
+    }
   });
   const prismaInstance = initDb();
   try {
@@ -2274,6 +2373,11 @@ app.whenReady().then(async () => {
       computePoolManager.setPolicy({ enabled: false });
     }
     await remoteSupportManager.loadFromPersistence();
+    const supportNet = await getSupportNetworkSettings(persistenceStore);
+    applyWebRtcIpPolicy(mainWindow?.webContents, {
+      mode: 'idle',
+      privacyRelayOnly: Boolean(supportNet.privacyRelayOnly),
+    });
   } catch (err) {
     console.error('PersistenceStore initialization error:', err);
   }

@@ -356,6 +356,21 @@ const supportSessionIdOnlySchema = z.object({
   sinceIndex: z.number().int().min(0).max(100000).optional(),
 });
 
+const supportNetworkSettingsSchema = z.object({
+  relayEnabled: z.boolean().optional(),
+  relayUrl: z.string().trim().max(256).optional(),
+  privacyRelayOnly: z.boolean().optional(),
+});
+
+const supportWebRtcPolicySchema = z.object({
+  mode: z.enum(['idle', 'lan', 'internet', 'privacy_relay']),
+  privacyRelayOnly: z.boolean().optional(),
+});
+
+const supportTestRelaySchema = z.object({
+  relayUrl: z.string().trim().max(256).optional(),
+});
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -411,5 +426,8 @@ module.exports = {
   supportSignalV2Schema,
   supportUpdateIcePathSchema,
   supportSessionIdOnlySchema,
+  supportNetworkSettingsSchema,
+  supportWebRtcPolicySchema,
+  supportTestRelaySchema,
   validateIpcPayload,
 };

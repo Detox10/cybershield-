@@ -20,6 +20,10 @@ const {
   normalizeRelayUrls,
   MAX_SIGNAL_FRAME_BYTES,
 } = require('./supportSignaling');
+const {
+  getSupportNetworkSettings,
+  resolveWebRtcIpPolicy,
+} = require('./supportNetworkPolicy');
 
 const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_INVITE_EXPIRY_MS = 10 * 60 * 1000;
@@ -1457,7 +1461,7 @@ class RemoteSupportManager {
     const {
       targetName = 'Recipient Workstation',
       operatorName = 'Remote Helper',
-      relayUrl = null,
+      relayUrl,
       lanCandidates = [],
       certFp = null,
       forceRelay = false,
@@ -1478,6 +1482,24 @@ class RemoteSupportManager {
       };
     }
 
+    const netSettings = await getSupportNetworkSettings(this.persistence);
+    const effectivePrivacy = Boolean(privacyMode || netSettings.privacyRelayOnly);
+    const effectiveForceRelay = Boolean(forceRelay || effectivePrivacy);
+    const effectiveRelayUrl =
+      relayUrl !== undefined ? relayUrl : (netSettings.relayUrl || null);
+    const normalizedLan = Array.isArray(lanCandidates) ? lanCandidates.slice(0, 8) : [];
+
+    if (!netSettings.relayEnabled) {
+      if (effectiveRelayUrl || effectiveForceRelay || normalizedLan.length === 0) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'RELAY_DISABLED_BY_SETTINGS',
+          error: 'Relay connections are disabled by the Relay Kill Switch in Settings.',
+        };
+      }
+    }
+
     this.pruneExpiredInvites();
 
     const ttl = Number.isFinite(Number(expiresInMs)) && Number(expiresInMs) > 0
@@ -1489,9 +1511,9 @@ class RemoteSupportManager {
     let expiresAtIso;
     let expiresAtMs;
 
-    if (relayUrl) {
+    if (effectiveRelayUrl) {
       const roomRes = await SupportSignalingClient.createRelayRoom({
-        relayUrl,
+        relayUrl: effectiveRelayUrl,
         roomFormat: '9digit',
         allowInsecureLocalRelay,
       });
@@ -1513,10 +1535,9 @@ class RemoteSupportManager {
     const code = generateSupportCode();
     const numericId = `${roomId.slice(0, 3)}-${roomId.slice(3, 6)}-${roomId.slice(6, 9)}`;
     const dictationCode = `${roomId.slice(0, 3)} ${roomId.slice(3, 6)} ${roomId.slice(6, 9)}`;
-    const normalizedLan = Array.isArray(lanCandidates) ? lanCandidates.slice(0, 8) : [];
 
-    const tokenRelay = relayUrl
-      ? normalizeRelayUrls(relayUrl, { allowInsecureLocalRelay }).wsBase
+    const tokenRelay = effectiveRelayUrl
+      ? normalizeRelayUrls(effectiveRelayUrl, { allowInsecureLocalRelay }).wsBase
       : null;
 
     const tokenPayload = {
@@ -1524,13 +1545,13 @@ class RemoteSupportManager {
       room: roomId,
       k: secretK,
       ...(tokenRelay ? { relay: tokenRelay } : {}),
-      ...(!privacyMode && normalizedLan.length ? { lan: normalizedLan } : {}),
-      ...(!privacyMode && certFp ? { certFp } : {}),
+      ...(!effectivePrivacy && normalizedLan.length ? { lan: normalizedLan } : {}),
+      ...(!effectivePrivacy && certFp ? { certFp } : {}),
       exp: Math.floor(expiresAtMs / 1000),
     };
     const token = encodeInviteToken(tokenPayload, { allowInsecureLocalRelay });
     const inviteLink = `cybershield://join#${token}`;
-    const initialTransport = !forceRelay && !privacyMode && normalizedLan.length && certFp ? 'lan' : 'relay';
+    const initialTransport = !effectiveForceRelay && !effectivePrivacy && normalizedLan.length && certFp ? 'lan' : 'relay';
 
     const scopes = {
       viewOnly: true,
@@ -1582,7 +1603,8 @@ class RemoteSupportManager {
       localIdentity: hostIdentity,
       inviteSecretK: secretK,
       hostCap,
-      relayUrl: relayUrl || null,
+      relayUrl: effectiveRelayUrl || null,
+      privacyRelayOnly: effectivePrivacy,
       allowInsecureLocalRelay: Boolean(allowInsecureLocalRelay),
       localBindingSdp: null,
       remoteBindingSdp: null,
@@ -1621,17 +1643,17 @@ class RemoteSupportManager {
       helperInbox: [],
     });
 
-    if (connectSignaling && relayUrl) {
+    if (connectSignaling && effectiveRelayUrl) {
       const client = new SupportSignalingClient({
         role: 'host',
         roomId,
-        relayUrl,
+        relayUrl: effectiveRelayUrl,
         hostCap,
         allowInsecureLocalRelay,
         pollIntervalMs,
       });
       await client.connectRelay({
-        relayUrl,
+        relayUrl: effectiveRelayUrl,
         roomId,
         role: 'host',
         hostCap,
@@ -1658,10 +1680,15 @@ class RemoteSupportManager {
       dictationCode,
       token,
       inviteLink,
-      relayUrl: tokenRelay || relayUrl || null,
-      lanCandidates: privacyMode ? [] : normalizedLan,
-      certFp: privacyMode ? null : certFp || null,
+      relayUrl: tokenRelay || effectiveRelayUrl || null,
+      lanCandidates: effectivePrivacy ? [] : normalizedLan,
+      certFp: effectivePrivacy ? null : certFp || null,
       transport: initialTransport,
+      privacyRelayOnly: effectivePrivacy,
+      effectiveWebRtcPolicy: resolveWebRtcIpPolicy({
+        mode: effectivePrivacy ? 'privacy_relay' : (initialTransport === 'lan' ? 'lan' : 'internet'),
+        privacyRelayOnly: effectivePrivacy,
+      }),
       hostPublicKeyFp: hostIdentity.publicKeyFp,
       hostToken,
       scamWarningAcknowledged: true,
@@ -1675,7 +1702,7 @@ class RemoteSupportManager {
   async joinCrossNetworkInvite(options = {}) {
     const {
       inviteInput,
-      relayUrl = null,
+      relayUrl,
       displayName = 'Remote Helper',
       forceRelay = false,
       privacyMode = false,
@@ -1694,9 +1721,29 @@ class RemoteSupportManager {
       };
     }
 
-    const effectiveRelayUrl = parsed.payload?.relay || relayUrl || null;
+    const netSettings = await getSupportNetworkSettings(this.persistence);
+    const effectivePrivacy = Boolean(privacyMode || netSettings.privacyRelayOnly);
+    const effectiveForceRelay = Boolean(forceRelay || effectivePrivacy);
+
     const lanCandidates = Array.isArray(parsed.payload?.lan) ? parsed.payload.lan : [];
     const certFp = parsed.payload?.certFp || null;
+    const rawRelayUrl = parsed.payload?.relay || (relayUrl !== undefined ? relayUrl : (netSettings.relayUrl || null));
+    let effectiveRelayUrl = rawRelayUrl;
+
+    if (!netSettings.relayEnabled) {
+      const hasValidLan = lanCandidates.length > 0 && Boolean(certFp);
+      if (effectiveForceRelay || effectivePrivacy || !hasValidLan) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'RELAY_DISABLED_BY_SETTINGS',
+          error: 'Relay connections are disabled by the Relay Kill Switch in Settings.',
+        };
+      }
+      // Kill switch ON: permit LAN-only connection but completely strip relay fallback
+      effectiveRelayUrl = null;
+    }
+
     const helperIdentity = createEphemeralIdentity();
     const sessionId = crypto.randomUUID();
     const roomId = parsed.room || parsed.payload?.room;
@@ -1772,8 +1819,8 @@ class RemoteSupportManager {
     let conn;
     try {
       conn = await client.connectDualTransport({
-        forceRelay,
-        privacyMode,
+        forceRelay: effectiveForceRelay,
+        privacyMode: effectivePrivacy,
         lanCandidates,
         certFp,
         relayUrl: effectiveRelayUrl,
@@ -1829,6 +1876,11 @@ class RemoteSupportManager {
       hasSecretK: Boolean(parsed.hasSecretK),
       requiresSasConfirmation: !parsed.hasSecretK,
       transport: conn.transportUsed,
+      privacyRelayOnly: effectivePrivacy,
+      effectiveWebRtcPolicy: resolveWebRtcIpPolicy({
+        mode: effectivePrivacy ? 'privacy_relay' : (conn.transportUsed === 'lan' ? 'lan' : 'internet'),
+        privacyRelayOnly: effectivePrivacy,
+      }),
       fallbackOccurred: Boolean(conn.fallbackOccurred),
       fallbackReason: conn.fallbackReason || null,
       helperPublicKeyFp: helperIdentity.publicKeyFp,

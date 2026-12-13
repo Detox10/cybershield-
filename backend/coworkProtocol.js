@@ -1,5 +1,11 @@
 const crypto = require('crypto');
 const path = require('path');
+const {
+  SUPPORT_DATA_CHANNELS,
+  createTransferChannelSpec,
+  buildRtcConfiguration,
+  classifyIceConnectionPath,
+} = require('./supportNetworkPolicy');
 
 const CHUNK_SIZE = 16 * 1024; // 16 KB chunks
 const BUFFERED_LOW_THRESHOLD = 64 * 1024; // 64 KB backpressure watermark
@@ -159,4 +165,8 @@ module.exports = {
   encodeChunkFrame,
   decodeChunkFrame,
   ChunkedFileAssembler,
+  SUPPORT_DATA_CHANNELS,
+  createTransferChannelSpec,
+  buildRtcConfiguration,
+  classifyIceConnectionPath,
 };

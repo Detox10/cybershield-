@@ -118,6 +118,10 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/support/v2/poll" && method === "POST") data = await cy.pollSupportV2Messages(body);
             else if (url === "/api/support/v2/turn" && method === "POST") data = await cy.fetchSupportV2Turn(body);
             else if (url === "/api/support/v2/ice-path" && method === "POST") data = await cy.updateSupportIcePath(body);
+            else if (url === "/api/support/network-settings" && method === "GET") data = await cy.getSupportNetworkSettings();
+            else if (url === "/api/support/network-settings" && method === "POST") data = await cy.setSupportNetworkSettings(body);
+            else if (url === "/api/support/webrtc-policy" && method === "POST") data = await cy.setSupportWebRtcPolicy(body);
+            else if (url === "/api/support/test-relay" && method === "POST") data = await cy.testSupportRelayHealth(body);
             else if (url === "/api/support/remote-request" && method === "POST") data = await cy.remoteSupportRequest(body);
             else if (url === "/api/support/control" && method === "POST") data = await cy.setSupportControlConsent(body);
             else if (url === "/api/support/input-lock" && method === "POST") data = await cy.setInputLock?.(body);
