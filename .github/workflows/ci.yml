@@ -1,0 +1,180 @@
+name: CyberShield CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+      - 'feat/**'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cybershield-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-windows:
+    name: Verify Desktop Build, Security Gates & Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies (clean lockfile)
+        run: npm ci
+
+      - name: Static security & zero-native-addon gates
+        shell: pwsh
+        run: |
+          @'
+          const fs = require('fs');
+          const path = require('path');
+
+          function walk(entry) {
+            if (!fs.existsSync(entry)) return [];
+            const st = fs.statSync(entry);
+            if (st.isFile()) return [entry];
+            let out = [];
+            for (const name of fs.readdirSync(entry)) {
+              if (name === 'node_modules' || name === '.next' || name === 'out' || name === 'dist') continue;
+              out = out.concat(walk(path.join(entry, name)));
+            }
+            return out;
+          }
+
+          const prodFiles = ['main.js', 'preload.js', 'backend', 'src', 'agent', 'extension']
+            .flatMap(walk)
+            .filter((f) => /\.(js|jsx|ts|tsx|mjs|cjs)$/i.test(f));
+
+          const violations = [];
+          for (const f of prodFiles) {
+            const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
+            lines.forEach((line, idx) => {
+              if (/\bMath\.random\b/.test(line)) violations.push(`${f}:${idx + 1}: Math.random disallowed`);
+              if (/\b(TODO|FIXME)\b/.test(line)) violations.push(`${f}:${idx + 1}: TODO/FIXME disallowed`);
+              if ((f.startsWith('src') || f.startsWith('extension')) && /\.innerHTML\b/.test(line)) {
+                violations.push(`${f}:${idx + 1}: .innerHTML disallowed`);
+              }
+            });
+          }
+
+          const mainSrc = fs.readFileSync('main.js', 'utf8');
+          if (/script-src[^\n]*unsafe-inline/.test(mainSrc)) {
+            violations.push('main.js: unsafe-inline disallowed inside script-src');
+          }
+
+          for (const pkgFile of ['package.json', 'agent/package.json']) {
+            const raw = fs.readFileSync(pkgFile, 'utf8');
+            if (/binding\.gyp|node-gyp|better-sqlite3|keytar|@nut-tree-fork\/nut-js|\bargon2\b/.test(raw)) {
+              violations.push(`${pkgFile}: native C++/node-gyp addon disallowed`);
+            }
+          }
+
+          if (violations.length > 0) {
+            console.error('Security / hygiene gate violations:\n' + violations.join('\n'));
+            process.exit(1);
+          }
+          console.log(`Static gates passed across ${prodFiles.length} files (0 violations).`);
+          '@ | node -
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: ESLint check
+        run: npm run lint
+
+      - name: Production Next.js static export & CSP hashes
+        shell: pwsh
+        run: |
+          npm run build
+          if (-not (Test-Path 'out/csp-hashes.json')) {
+            throw 'out/csp-hashes.json missing after build'
+          }
+          $hashes = Get-Content 'out/csp-hashes.json' -Raw | ConvertFrom-Json
+          if (-not $hashes.hashes -or $hashes.hashes.Count -eq 0) {
+            throw 'out/csp-hashes.json contains zero script hashes'
+          }
+          Write-Host "Verified $($hashes.hashes.Count) SHA-256 CSP script hashes."
+
+      - name: Run deterministic unit test suite
+        run: npm run test:unit
+
+      - name: Run Electron desktop runtime smoke test
+        env:
+          CYBERSHIELD_DISABLE_PROTOCOL_REG: '1'
+        run: node tests/electron_runtime_smoke.js
+
+      - name: Run Electron UI + IPC E2E test suite
+        env:
+          CYBERSHIELD_DISABLE_PROTOCOL_REG: '1'
+        run: node tests/electron_e2e_prompt7.js
+
+      - name: Regenerate & upload CycloneDX SBOM
+        run: npm run sbom
+
+      - name: Upload CycloneDX SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cybershield-sbom-cdx
+          path: docs/sbom.cdx.json
+          if-no-files-found: error
+
+      - name: Run non-blocking npm audit report
+        id: npm-audit
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $auditOut = npm audit --json 2>$null
+          $auditOut | Set-Content -Encoding UTF8 npm-audit-report.json
+          @'
+          const fs = require('fs');
+          let summary = '### npm audit Summary\n\nUnable to parse audit report.';
+          try {
+            const raw = fs.readFileSync('npm-audit-report.json', 'utf8');
+            const parsed = JSON.parse(raw);
+            const v = parsed?.metadata?.vulnerabilities || {};
+            summary = [
+              '### npm audit Summary (Non-Blocking)',
+              '',
+              '| Severity | Count |',
+              '| --- | ---: |',
+              `| Critical | ${Number(v.critical || 0)} |`,
+              `| High | ${Number(v.high || 0)} |`,
+              `| Moderate | ${Number(v.moderate || 0)} |`,
+              `| Low | ${Number(v.low || 0)} |`,
+              `| Info | ${Number(v.info || 0)} |`,
+              `| **Total** | **${Number(v.total || 0)}** |`,
+              '',
+            ].join('\n');
+          } catch (err) {
+            summary = `### npm audit Summary\n\nReport parse note: ${err.message}\n`;
+          }
+          const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+          if (summaryPath) {
+            fs.appendFileSync(summaryPath, summary + '\n', 'utf8');
+          }
+          console.log(summary);
+          '@ | node -
+
+      - name: Upload npm audit artifact
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-report
+          path: npm-audit-report.json
+          if-no-files-found: warn

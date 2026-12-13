@@ -7,53 +7,35 @@
   "main": "main.js",
   "scripts": {
     "dev": "next dev",
-    "gateway": "tsx src/gateway/server.ts",
     "build": "prisma generate && next build && node scripts/generate_csp_hashes.js",
     "pack": "node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js --dir",
     "dist": "node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js",
     "dist:checksums": "node scripts/release_verify.js",
     "dist:release": "npm run build && node --max-old-space-size=4096 ./node_modules/electron-builder/cli.js --win && node scripts/package_extension.js && node scripts/release_verify.js --require-signed",
     "sbom": "node scripts/generate_sbom.js",
-    "build:agent": "cd agent && npm install && npm run build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test:unit": "node scripts/run_unit_tests.js"
   },
   "dependencies": {
-    "@google/genai": "^2.17.1",
-    "@hookform/resolvers": "^3.10.0",
     "@prisma/client": "^5.14.0",
-    "@radix-ui/react-dialog": "^1.1.6",
-    "@radix-ui/react-dropdown-menu": "^2.1.6",
-    "@radix-ui/react-tabs": "^1.1.3",
-    "@radix-ui/react-toast": "^1.2.6",
-    "@tanstack/react-query": "^5.66.0",
-    "axios": "^1.7.9",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
     "framer-motion": "^11.18.2",
-    "ioredis": "^6.0.0",
-    "lottie-react": "^2.4.1",
     "lucide-react": "^0.475.0",
     "mailparser": "^3.9.17",
     "next": "14.2.24",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-hook-form": "^7.54.2",
-    "react-markdown": "^10.1.0",
     "recharts": "^2.15.1",
     "sonner": "^1.7.4",
-    "tailwind-merge": "^3.0.1",
     "ws": "^8.21.3",
     "zod": "^3.24.1",
     "zustand": "^5.0.3"
   },
   "devDependencies": {
     "@electron/fuses": "2.1.3",
-    "@types/mailparser": "^3.4.6",
     "@types/node": "^20",
     "@types/react": "^18",
     "@types/react-dom": "^18",
-    "@types/ws": "^8.18.1",
     "autoprefixer": "^10.4.20",
     "electron": "^44.4.5",
     "electron-builder": "^26.15.3",
@@ -62,9 +44,7 @@
     "postcss": "^8.4.49",
     "prisma": "^5.14.0",
     "tailwindcss": "^3.4.17",
-    "tsx": "^4.23.13",
-    "typescript": "^5",
-    "wait-on": "^9.1.0"
+    "typescript": "^5"
   },
   "build": {
     "appId": "com.cybershield.dashboard",
@@ -72,7 +52,9 @@
     "protocols": [
       {
         "name": "CyberShield Link",
-        "schemes": ["cybershield"]
+        "schemes": [
+          "cybershield"
+        ]
       }
     ],
     "asar": true,
