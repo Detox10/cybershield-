@@ -109,6 +109,15 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/support/poll" && method === "POST") data = await cy.pollSupportSignals(body);
             else if (url === "/api/support/stop" && method === "POST") data = await cy.stopSupportSession(body);
             else if (url === "/api/support/history" && method === "GET") data = await cy.getSupportHistory();
+            else if (url === "/api/support/v2/invite" && method === "POST") data = await cy.createSupportV2Invite(body);
+            else if (url === "/api/support/v2/join" && method === "POST") data = await cy.joinSupportV2Invite(body);
+            else if (url === "/api/support/v2/binding/begin" && method === "POST") data = await cy.beginSupportChannelBinding(body);
+            else if (url === "/api/support/v2/binding/hello" && method === "POST") data = await cy.processSupportPeerHello(body);
+            else if (url === "/api/support/v2/binding/auth" && method === "POST") data = await cy.processSupportPeerHelloAuth(body);
+            else if (url === "/api/support/v2/signal" && method === "POST") data = await cy.sendSupportV2Signal(body);
+            else if (url === "/api/support/v2/poll" && method === "POST") data = await cy.pollSupportV2Messages(body);
+            else if (url === "/api/support/v2/turn" && method === "POST") data = await cy.fetchSupportV2Turn(body);
+            else if (url === "/api/support/v2/ice-path" && method === "POST") data = await cy.updateSupportIcePath(body);
             else if (url === "/api/support/remote-request" && method === "POST") data = await cy.remoteSupportRequest(body);
             else if (url === "/api/support/control" && method === "POST") data = await cy.setSupportControlConsent(body);
             else if (url === "/api/support/input-lock" && method === "POST") data = await cy.setInputLock?.(body);

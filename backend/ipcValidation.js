@@ -196,8 +196,10 @@ const supportCreateInviteSchema = z.object({
 });
 
 const supportApproveSessionSchema = z.object({
-  code: nonEmptySafeStr(64),
+  code: z.string().trim().max(64).optional(),
+  sessionId: z.string().trim().max(128).optional(),
   targetName: z.string().trim().max(80).optional(),
+  sasConfirmed: z.boolean().optional(),
   scamWarningAcknowledged: z.literal(true, {
     errorMap: () => ({
       message: 'You must confirm you know the caller and accept the scam warning before approving.',
@@ -212,6 +214,8 @@ const supportApproveSessionSchema = z.object({
     })
     .nullable()
     .optional(),
+}).refine((val) => Boolean((val.code && val.code.length > 0) || (val.sessionId && val.sessionId.length > 0)), {
+  message: 'Support invite code or sessionId is required',
 });
 
 const retentionPruneSchema = z.object({
@@ -266,6 +270,92 @@ const sasConfirmationSchema = z.object({
   confirmed: z.literal(true),
 });
 
+const lanCandidateV2Schema = z.object({
+  ip: z.string().trim().min(1).max(64),
+  port: z.number().int().min(1).max(65535),
+});
+
+const supportCreateV2InviteSchema = z.object({
+  targetName: z.string().trim().max(80).optional(),
+  operatorName: z.string().trim().max(80).optional(),
+  relayUrl: z.string().trim().max(256).nullable().optional(),
+  lanCandidates: z.array(lanCandidateV2Schema).max(8).optional(),
+  certFp: z.string().trim().max(128).nullable().optional(),
+  forceRelay: z.boolean().optional(),
+  privacyMode: z.boolean().optional(),
+  allowInsecureLocalRelay: z.boolean().optional(),
+  expiresInMs: z.number().finite().positive().max(60 * 60 * 1000).optional(),
+  connectSignaling: z.boolean().optional(),
+  scamWarningAcknowledged: z.literal(true, {
+    errorMap: () => ({
+      message: 'You must confirm the scam safety check before creating a help invite.',
+    }),
+  }),
+  requestedScopes: z
+    .object({
+      viewOnly: z.boolean().optional(),
+      remoteControl: z.boolean().optional(),
+      fileTransfer: z.boolean().optional(),
+      diagnostics: z.boolean().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+
+const supportJoinV2Schema = z.object({
+  inviteInput: z.string().trim().min(1).max(2048),
+  relayUrl: z.string().trim().max(256).nullable().optional(),
+  displayName: z.string().trim().max(80).optional(),
+  forceRelay: z.boolean().optional(),
+  privacyMode: z.boolean().optional(),
+  allowInsecureLocalRelay: z.boolean().optional(),
+  lanTimeoutMs: z.number().int().min(100).max(15000).optional(),
+});
+
+const supportChannelHelloSchema = z.object({
+  sessionId: nonEmptySafeStr(128),
+  localSdp: z.string().min(1).max(65536),
+});
+
+const supportChannelAuthSchema = z.object({
+  sessionId: nonEmptySafeStr(128),
+  remoteSdp: z.string().min(1).max(65536).optional(),
+  hello: z.object({
+    type: z.literal('HELLO'),
+    v: z.number().int().optional(),
+    role: z.enum(['host', 'helper']).optional(),
+    name: z.string().max(128).optional(),
+    pub: z.string().min(1).max(256),
+    nonce: z.string().min(1).max(256),
+  }).optional(),
+  auth: z.object({
+    type: z.literal('HELLO_AUTH'),
+    v: z.number().int().optional(),
+    sig: z.string().min(1).max(256),
+    mac: z.string().max(256).nullable().optional(),
+  }).optional(),
+});
+
+const supportSignalV2Schema = z.object({
+  sessionId: nonEmptySafeStr(128),
+  type: z.enum(['offer', 'answer', 'ice', 'bye', 'auth_fail']),
+  kind: z.string().trim().max(64).optional(),
+  sdp: z.string().max(65536).optional(),
+  candidate: z.unknown().optional(),
+  payload: z.unknown().optional(),
+  stage: z.enum(['binding', 'media']).optional(),
+});
+
+const supportUpdateIcePathSchema = z.object({
+  sessionId: nonEmptySafeStr(128),
+  icePath: z.enum(['host', 'srflx', 'prflx', 'relay']),
+});
+
+const supportSessionIdOnlySchema = z.object({
+  sessionId: nonEmptySafeStr(128),
+  sinceIndex: z.number().int().min(0).max(100000).optional(),
+});
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -314,5 +404,12 @@ module.exports = {
   labsFlagsUpdateSchema,
   inviteInputSchema,
   sasConfirmationSchema,
+  supportCreateV2InviteSchema,
+  supportJoinV2Schema,
+  supportChannelHelloSchema,
+  supportChannelAuthSchema,
+  supportSignalV2Schema,
+  supportUpdateIcePathSchema,
+  supportSessionIdOnlySchema,
   validateIpcPayload,
 };

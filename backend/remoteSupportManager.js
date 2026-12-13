@@ -1,12 +1,35 @@
 const crypto = require('crypto');
 const { persistenceStore } = require('./persistenceStore');
+const {
+  encodeInviteToken,
+  parseHelperInviteInput,
+  redactInviteForAudit,
+  generateInviteSecret,
+} = require('./inviteToken');
+const {
+  createEphemeralIdentity,
+  buildChannelBindingTranscript,
+  deriveSixDigitSas,
+  createHelloMessage,
+  createHelloAuthMessage,
+  verifyPeerHelloAuth,
+} = require('./supportChannelBinding');
+const {
+  SupportSignalingClient,
+  sdpContainsMedia,
+  normalizeRelayUrls,
+  MAX_SIGNAL_FRAME_BYTES,
+} = require('./supportSignaling');
 
 const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_INVITE_EXPIRY_MS = 10 * 60 * 1000;
 const MAX_SIGNAL_PAYLOAD_BYTES = 32 * 1024;
 const MAX_SIGNALS_PER_SESSION = 100;
 const MAX_AUDIT_ENTRIES = 100;
+const MAX_V2_FAILED_JOINS = 3;
 const ALLOWED_SIGNAL_TYPES = new Set(['offer', 'answer', 'ice-candidate']);
+const ALLOWED_V2_SIGNAL_TYPES = new Set(['offer', 'answer', 'ice', 'bye', 'auth_fail']);
+const ALLOWED_ICE_PATHS = new Set(['host', 'srflx', 'prflx', 'relay']);
 const MAX_FAILED_PIN_ATTEMPTS = 5;
 const PIN_LOCKOUT_MS = 5 * 60 * 1000;
 const HELPER_IDENTITY_NOTE = 'Self-reported display name — not independently verified';
@@ -29,8 +52,9 @@ function generateNumericSessionId() {
 function normalizeLookupCode(code) {
   if (typeof code !== 'string') return '';
   const trimmed = code.trim().toUpperCase();
-  if (/^\d{9}$/.test(trimmed)) {
-    return `${trimmed.slice(0, 3)}-${trimmed.slice(3, 6)}-${trimmed.slice(6, 9)}`;
+  const digits = trimmed.replace(/[\s-]+/g, '');
+  if (/^\d{9}$/.test(digits)) {
+    return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6, 9)}`;
   }
   return trimmed;
 }
@@ -155,11 +179,28 @@ class RemoteSupportManager {
     this.persistence = options.persistence !== undefined ? options.persistence : persistenceStore;
     this.sessions = new Map();
     this.sessionsByCode = new Map();
+    this.v2Rooms = new Map();
+    this.activeClients = new Map();
+    this._v2Listeners = new Set();
     this.auditLog = [];
     this.failedAttemptsByIp = new Map();
     this.inputLocks = new Map();
     this.lastSecurityDropAudit = new Map();
     this.inputDispatchQueue = createInputDispatchQueue();
+  }
+
+  onV2Event(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this._v2Listeners.add(listener);
+    return () => this._v2Listeners.delete(listener);
+  }
+
+  _emitV2Event(evt) {
+    for (const cb of this._v2Listeners) {
+      try {
+        cb(evt);
+      } catch (_) {}
+    }
   }
 
   _checkIpLockout(clientIp) {
@@ -230,6 +271,13 @@ class RemoteSupportManager {
 
   clearInMemoryState() {
     this.inputDispatchQueue.flushSession(null, 'STATE_CLEARED');
+    for (const client of this.activeClients.values()) {
+      try {
+        client.close({ sendBye: false });
+      } catch (_) {}
+    }
+    this.activeClients.clear();
+    this.v2Rooms.clear();
     this.sessions.clear();
     this.sessionsByCode.clear();
     this.auditLog = [];
@@ -491,10 +539,12 @@ class RemoteSupportManager {
   approveSession(options = {}) {
     const {
       code,
+      sessionId: directSessionId = null,
       targetName,
       grantedScopes = null,
       clientIp = 'local',
       scamWarningAcknowledged,
+      sasConfirmed = false,
     } = options || {};
 
     if (scamWarningAcknowledged !== true) {
@@ -514,13 +564,16 @@ class RemoteSupportManager {
       };
     }
 
-    const cleanCode = normalizeLookupCode(code);
-    if (!cleanCode) {
+    const cleanCode = typeof code === 'string' && code.trim() ? normalizeLookupCode(code) : '';
+    const lookupSessionId = cleanCode
+      ? (this.sessionsByCode.get(cleanCode) || this.sessionsByCode.get(code.trim().toUpperCase()))
+      : (typeof directSessionId === 'string' ? directSessionId.trim() : '');
+
+    if (!cleanCode && !lookupSessionId) {
       return { ok: false, status: 400, error: 'Support invite code or 9-digit Session ID is required' };
     }
 
-    const sessionId = this.sessionsByCode.get(cleanCode);
-    const session = sessionId ? this.sessions.get(sessionId) : null;
+    const session = lookupSessionId ? this.sessions.get(lookupSessionId) : null;
     if (!session) {
       this._recordFailedAttempt(clientIp);
       return { ok: false, status: 401, error: 'Invalid or already used support invite code' };
@@ -536,11 +589,30 @@ class RemoteSupportManager {
       return { ok: false, status: 401, error: 'Support invite code cannot be reused' };
     }
 
+    if (session.isCrossNetworkV2 && session.channelBindingFailed) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'CHANNEL_BINDING_FAILED',
+        error: 'Session aborted because cryptographic channel binding failed verification.',
+      };
+    }
+
+    if (session.isCrossNetworkV2 && session.requiresSasConfirmation === true && sasConfirmed !== true) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'SAS_CONFIRMATION_REQUIRED',
+        error: 'Confirm that the 6-digit security code matches the caller before approving.',
+      };
+    }
+
     this._clearFailedAttempts(clientIp);
 
-    // Consume BOTH single-use codes immediately
+    // Consume single-use lookup codes immediately
     if (session.code) this.sessionsByCode.delete(session.code);
     if (session.numericId) this.sessionsByCode.delete(session.numericId);
+    if (session.roomId) this.sessionsByCode.delete(session.roomId);
 
     const allowControl = Boolean(grantedScopes && grantedScopes.remoteControl === true);
     session.grantedScopes = {
@@ -555,11 +627,18 @@ class RemoteSupportManager {
 
     const targetToken = crypto.randomBytes(32).toString('hex');
     session.targetToken = targetToken;
-    session.targetName = sanitizeLabel(targetName, 'Recipient Workstation');
+    session.targetName = sanitizeLabel(targetName, session.targetName || 'Recipient Workstation');
     session.state = 'ACTIVE_VIEW_ONLY';
     session.helperIdentityVerified = false;
     session.scamWarningAcknowledged = true;
     session.approvedAt = new Date().toISOString();
+    if (session.isCrossNetworkV2 && session.requiresSasConfirmation === true && sasConfirmed === true) {
+      session.sasVerified = true;
+      this.recordAudit('SAS_CONFIRMED', session, {
+        scamWarningAcknowledged: true,
+        reason: 'Recipient verified matching 6-digit SAS security code',
+      });
+    }
 
     this._persistSession(session);
     this.recordAudit('SESSION_APPROVED', session, {
@@ -567,14 +646,31 @@ class RemoteSupportManager {
       reason: 'Recipient confirmed caller & approved sharing (scamWarningAcknowledged=true)',
     });
 
+    if (session.isCrossNetworkV2) {
+      this.sendSignalingMessage({
+        sessionId: session.sessionId,
+        type: 'offer',
+        kind: 'session_approved',
+        payload: {
+          approvedAt: session.approvedAt,
+          sasVerified: Boolean(session.sasVerified),
+          viewOnly: session.viewOnly,
+          remoteControlAllowed: session.remoteControlAllowed,
+        },
+      }).catch(() => {});
+    }
+
     return {
       ok: true,
       status: 200,
       sessionId: session.sessionId,
+      roomId: session.roomId || null,
       operatorName: session.operatorName,
       helperIdentityVerified: false,
       helperIdentityNote: HELPER_IDENTITY_NOTE,
       scamWarningAcknowledged: true,
+      sasVerified: Boolean(session.sasVerified),
+      transport: session.transport || 'lan',
       targetName: session.targetName,
       state: session.state,
       viewOnly: session.viewOnly,
@@ -868,6 +964,17 @@ class RemoteSupportManager {
     if (session.numericId) {
       this.sessionsByCode.delete(session.numericId);
     }
+    if (session.roomId) {
+      this.sessionsByCode.delete(session.roomId);
+      const room = this.v2Rooms.get(session.roomId);
+      if (room) room.burned = true;
+    }
+
+    const activeClient = this.activeClients.get(session.sessionId);
+    if (activeClient) {
+      this.activeClients.delete(session.sessionId);
+      activeClient.close({ sendBye: true, reason }).catch(() => {});
+    }
 
     const cleanReason = sanitizeLabel(reason, 'Ended by participant', 120);
     session.controlEpoch = Number(session.controlEpoch || 0) + 1;
@@ -906,6 +1013,16 @@ class RemoteSupportManager {
     if (!session || session.state === 'ENDED') return;
     if (session.code) this.sessionsByCode.delete(session.code);
     if (session.numericId) this.sessionsByCode.delete(session.numericId);
+    if (session.roomId) {
+      this.sessionsByCode.delete(session.roomId);
+      const room = this.v2Rooms.get(session.roomId);
+      if (room) room.burned = true;
+    }
+    const activeClient = this.activeClients.get(session.sessionId);
+    if (activeClient) {
+      this.activeClients.delete(session.sessionId);
+      activeClient.close({ sendBye: false, reason }).catch(() => {});
+    }
     session.controlEpoch = Number(session.controlEpoch || 0) + 1;
     session.remoteControlAllowed = false;
     session.viewOnly = true;
@@ -964,6 +1081,19 @@ class RemoteSupportManager {
         : '';
       const token = payload.token || bearer;
 
+      const v2Match = url.pathname.match(/^\/api\/support\/v2\/rooms\/([A-Za-z0-9_-]+)\/(join|message|poll)$/);
+      if (v2Match) {
+        const v2Result = this._handleV2LanHttpRequest({
+          roomId: v2Match[1],
+          action: v2Match[2],
+          payload,
+          token,
+          clientIp,
+        });
+        respond(v2Result.status, v2Result);
+        return;
+      }
+
       let result;
       switch (url.pathname) {
         case '/api/support/inspect':
@@ -1021,6 +1151,991 @@ class RemoteSupportManager {
       const status = err.statusCode || 500;
       respond(status, { ok: false, error: err.message || 'Remote support server error' });
     }
+  }
+
+  // =========================================================================
+  // Phase 2.3 — Cross-Network Dual-Transport Signaling & Channel Binding
+  // =========================================================================
+
+  _wireSignalingClientEvents(session, client) {
+    client.on('peer_joined', (msg) => {
+      if (session.state === 'ENDED') return;
+      session.peerJoined = true;
+      session.transport = client.transport || session.transport || 'relay';
+      if (session.v2Role === 'host' && msg?.displayName) {
+        session.operatorName = sanitizeLabel(msg.displayName, session.operatorName || 'Remote Helper');
+      }
+      this.recordAudit('PEER_JOINED', session, {
+        reason: `Peer joined via ${session.transport}`,
+      });
+      this._emitV2Event({
+        event: 'peer_joined',
+        sessionId: session.sessionId,
+        roomId: session.roomId,
+        transport: session.transport,
+        displayName: msg?.displayName || 'Remote Helper',
+      });
+    });
+
+    client.on('signal', (msg) => {
+      this._handleIncomingV2Signal(session, msg, client.transport || session.transport);
+    });
+
+    client.on('room_burned', (msg) => {
+      this.recordAudit('ROOM_BURNED', session, {
+        reason: msg?.reason || 'MAX_FAILED_JOINS',
+      });
+      this._emitV2Event({
+        event: 'room_burned',
+        sessionId: session.sessionId,
+        roomId: session.roomId,
+        reason: msg?.reason || 'MAX_FAILED_JOINS',
+      });
+      this.stopSession({
+        sessionId: session.sessionId,
+        allowLocalOwner: true,
+        reason: 'Room burned after failed join attempts',
+      });
+    });
+
+    client.on('auth_fail', (msg) => {
+      this.recordAudit('CHANNEL_BINDING_FAILED', session, {
+        reason: msg?.code || 'Peer rejected channel binding verification',
+      });
+      this._emitV2Event({
+        event: 'auth_fail',
+        sessionId: session.sessionId,
+        roomId: session.roomId,
+      });
+      this.stopSession({
+        sessionId: session.sessionId,
+        allowLocalOwner: true,
+        reason: 'Channel binding rejected by peer',
+      });
+    });
+
+    client.on('error', (err) => {
+      if (err && err.code === 'TLS_PIN_MISMATCH') {
+        this.recordAudit('TLS_PIN_MISMATCH', session, { reason: err.message });
+        this._emitV2Event({
+          event: 'tls_pin_mismatch',
+          sessionId: session.sessionId,
+          roomId: session.roomId,
+          error: err.message,
+        });
+        this.stopSession({
+          sessionId: session.sessionId,
+          allowLocalOwner: true,
+          reason: 'TLS certificate fingerprint mismatch',
+        });
+      }
+    });
+  }
+
+  _handleIncomingV2Signal(session, msg, sourceTransport = 'relay') {
+    if (!session || session.state === 'ENDED' || !msg || typeof msg !== 'object') {
+      return { ok: false, blocked: true, code: 'SESSION_ENDED' };
+    }
+
+    const sdpText = msg.sdp || msg.payload?.sdp || '';
+    if ((sdpContainsMedia(sdpText) || msg.stage === 'media') && session.state !== 'ACTIVE_VIEW_ONLY') {
+      this.recordAudit('PRE_APPROVAL_MEDIA_BLOCKED', session, {
+        reason: `Dropped inbound pre-approval media SDP over ${sourceTransport}`,
+      });
+      this._emitV2Event({
+        event: 'pre_approval_media_blocked',
+        sessionId: session.sessionId,
+        roomId: session.roomId,
+        transport: sourceTransport,
+      });
+      return { ok: false, blocked: true, code: 'PRE_APPROVAL_MEDIA_BLOCKED' };
+    }
+
+    if (msg.type === 'bye') {
+      this._emitV2Event({
+        event: 'bye',
+        sessionId: session.sessionId,
+        roomId: session.roomId,
+      });
+      this.stopSession({
+        sessionId: session.sessionId,
+        allowLocalOwner: true,
+        reason: 'Ended by peer',
+      });
+      return { ok: true };
+    }
+
+    if (msg.kind === 'session_approved' && session.v2Role === 'helper' && session.channelBindingVerified === true) {
+      session.state = 'ACTIVE_VIEW_ONLY';
+      session.approvedAt = msg.payload?.approvedAt || new Date().toISOString();
+      if (msg.payload?.sasVerified) {
+        session.sasVerified = true;
+      }
+      this._persistSession(session);
+    }
+
+    const item = {
+      index: session.v2Inbox.length,
+      transport: sourceTransport,
+      frame: msg,
+      receivedAt: new Date().toISOString(),
+    };
+    session.v2Inbox.push(item);
+
+    this._emitV2Event({
+      event: 'signal',
+      sessionId: session.sessionId,
+      roomId: session.roomId,
+      transport: sourceTransport,
+      index: item.index,
+      frame: msg,
+    });
+    return { ok: true, item };
+  }
+
+  _handleV2LanHttpRequest({ roomId, action, payload = {}, token = '', clientIp = 'local' }) {
+    const cleanRoomId = String(roomId || '').trim().toUpperCase();
+    const room = this.v2Rooms.get(cleanRoomId);
+    if (!room) {
+      return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: 'Support room not found' };
+    }
+    const session = this.sessions.get(room.sessionId);
+    if (room.burned) {
+      return { ok: false, status: 403, code: 'ROOM_BURNED', error: 'Room burned after failed join attempts' };
+    }
+    if (Date.now() > room.expiresAtMs || !session || session.state === 'ENDED') {
+      if (session && session.state !== 'ENDED') {
+        this.expireSession(session, 'Invite code expired');
+      }
+      return { ok: false, status: 410, code: 'ROOM_EXPIRED', error: 'Support room has expired' };
+    }
+
+    if (action === 'join') {
+      const role = payload.role === 'host' ? 'host' : payload.role === 'helper' ? 'helper' : null;
+      if (!role) {
+        return { ok: false, status: 400, code: 'INVALID_ROLE', error: 'Invalid join role' };
+      }
+
+      if (role === 'host') {
+        if (!timingSafeHexEqual(payload.hostCap, room.hostCap)) {
+          room.failedJoinAttempts += 1;
+          if (room.failedJoinAttempts >= MAX_V2_FAILED_JOINS) {
+            room.burned = true;
+            return { ok: false, status: 403, code: 'ROOM_BURNED', error: 'Room burned after failed attempts' };
+          }
+          return { ok: false, status: 401, code: 'INVALID_HOST_CAP', error: 'Invalid host capability' };
+        }
+        room.hostJoined = true;
+        return {
+          ok: true,
+          status: 200,
+          role: 'host',
+          roomId: cleanRoomId,
+          memberToken: room.hostMemberToken,
+          resumeToken: room.hostResumeToken,
+          expiresAt: new Date(room.expiresAtMs).toISOString(),
+        };
+      }
+
+      // Helper LAN join
+      if (!room.hostJoined) {
+        room.failedJoinAttempts += 1;
+        if (room.failedJoinAttempts >= MAX_V2_FAILED_JOINS) {
+          room.burned = true;
+          return { ok: false, status: 403, code: 'ROOM_BURNED', error: 'Room burned' };
+        }
+        return { ok: false, status: 404, code: 'HOST_NOT_CONNECTED', error: 'Host is not connected' };
+      }
+
+      if (room.helperJoined) {
+        room.failedJoinAttempts += 1;
+        if (room.failedJoinAttempts >= MAX_V2_FAILED_JOINS) {
+          room.burned = true;
+          return { ok: false, status: 403, code: 'ROOM_BURNED', error: 'Room burned' };
+        }
+        return { ok: false, status: 409, code: 'ROOM_FULL', error: 'Room already has an active helper' };
+      }
+
+      room.helperJoined = true;
+      room.helperDisplayName = sanitizeLabel(payload.displayName, 'Remote Helper');
+      session.transport = 'lan';
+      session.peerJoined = true;
+      session.operatorName = room.helperDisplayName;
+      this.recordAudit('PEER_JOINED', session, {
+        reason: `Peer joined via TLS-pinned LAN (${clientIp})`,
+      });
+      this._emitV2Event({
+        event: 'peer_joined',
+        sessionId: session.sessionId,
+        roomId: cleanRoomId,
+        transport: 'lan',
+        displayName: room.helperDisplayName,
+      });
+
+      return {
+        ok: true,
+        status: 200,
+        role: 'helper',
+        roomId: cleanRoomId,
+        memberToken: room.helperMemberToken,
+        resumeToken: room.helperResumeToken,
+        expiresAt: new Date(room.expiresAtMs).toISOString(),
+      };
+    }
+
+    // Authenticate message/poll against room member tokens
+    const effectiveToken = token || payload.memberToken || '';
+    const senderRole = timingSafeHexEqual(effectiveToken, room.hostMemberToken)
+      ? 'host'
+      : timingSafeHexEqual(effectiveToken, room.helperMemberToken)
+        ? 'helper'
+        : null;
+    if (!senderRole) {
+      return { ok: false, status: 401, code: 'UNAUTHORIZED', error: 'Invalid room member token' };
+    }
+
+    if (action === 'poll') {
+      const inbox = senderRole === 'host' ? room.hostInbox : room.helperInbox;
+      const since = Math.max(0, Number.isFinite(Number(payload.sinceIndex)) ? Math.floor(Number(payload.sinceIndex)) : 0);
+      return {
+        ok: true,
+        status: 200,
+        messages: inbox.slice(since),
+        nextIndex: inbox.length,
+        burned: room.burned,
+      };
+    }
+
+    if (action === 'message') {
+      const msgType = typeof payload.type === 'string' ? payload.type : '';
+      if (!ALLOWED_V2_SIGNAL_TYPES.has(msgType)) {
+        return { ok: false, status: 400, code: 'INVALID_SIGNAL_TYPE', error: 'Unsupported signal message type' };
+      }
+      const rawBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+      if (rawBytes > MAX_SIGNAL_FRAME_BYTES) {
+        return { ok: false, status: 413, code: 'SIGNAL_FRAME_TOO_LARGE', error: 'Signal payload exceeds 16 KB' };
+      }
+
+      const sdpText = payload.sdp || payload.payload?.sdp || '';
+      if ((sdpContainsMedia(sdpText) || payload.stage === 'media') && session.state !== 'ACTIVE_VIEW_ONLY') {
+        this.recordAudit('PRE_APPROVAL_MEDIA_BLOCKED', session, {
+          reason: `Rejected pre-approval media SDP on LAN v2 room (${senderRole})`,
+        });
+        return {
+          ok: false,
+          status: 403,
+          code: 'PRE_APPROVAL_MEDIA_BLOCKED',
+          error: 'Video/audio media SDP is strictly blocked before Recipient approval',
+        };
+      }
+
+      if (senderRole === 'helper') {
+        if (msgType === 'bye') {
+          this.stopSession({
+            sessionId: session.sessionId,
+            allowLocalOwner: true,
+            reason: 'Helper ended LAN session',
+          });
+          return { ok: true, status: 200 };
+        }
+        this._handleIncomingV2Signal(session, payload, 'lan');
+      } else {
+        if (msgType === 'auth_fail' || msgType === 'bye') {
+          room.helperInbox.push({ type: 'error', code: msgType === 'auth_fail' ? 'AUTH_FAILED' : 'HOST_ENDED' });
+          if (msgType === 'auth_fail') room.burned = true;
+        } else {
+          room.helperInbox.push(payload);
+        }
+      }
+      return { ok: true, status: 200 };
+    }
+
+    return { ok: false, status: 404, code: 'NOT_FOUND', error: 'Unsupported v2 room action' };
+  }
+
+  async createCrossNetworkInvite(options = {}) {
+    const {
+      targetName = 'Recipient Workstation',
+      operatorName = 'Remote Helper',
+      relayUrl = null,
+      lanCandidates = [],
+      certFp = null,
+      forceRelay = false,
+      privacyMode = false,
+      allowInsecureLocalRelay = false,
+      expiresInMs = DEFAULT_INVITE_EXPIRY_MS,
+      requestedScopes = null,
+      scamWarningAcknowledged,
+      connectSignaling = true,
+      pollIntervalMs,
+    } = options || {};
+
+    if (scamWarningAcknowledged !== true) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'You must confirm the scam safety check before creating a help invite.',
+      };
+    }
+
+    this.pruneExpiredInvites();
+
+    const ttl = Number.isFinite(Number(expiresInMs)) && Number(expiresInMs) > 0
+      ? Math.min(Number(expiresInMs), 60 * 60 * 1000)
+      : DEFAULT_INVITE_EXPIRY_MS;
+
+    let roomId;
+    let hostCap;
+    let expiresAtIso;
+    let expiresAtMs;
+
+    if (relayUrl) {
+      const roomRes = await SupportSignalingClient.createRelayRoom({
+        relayUrl,
+        roomFormat: '9digit',
+        allowInsecureLocalRelay,
+      });
+      roomId = roomRes.roomId;
+      hostCap = roomRes.hostCap;
+      const relayExpMs = roomRes.expiresAt ? Date.parse(roomRes.expiresAt) : Date.now() + ttl;
+      expiresAtMs = Math.min(Date.now() + ttl, Number.isFinite(relayExpMs) ? relayExpMs : Date.now() + ttl);
+      expiresAtIso = new Date(expiresAtMs).toISOString();
+    } else {
+      roomId = String(crypto.randomInt(100000000, 1000000000));
+      hostCap = crypto.randomBytes(32).toString('base64url');
+      expiresAtMs = Date.now() + ttl;
+      expiresAtIso = new Date(expiresAtMs).toISOString();
+    }
+
+    const secretK = generateInviteSecret();
+    const hostIdentity = createEphemeralIdentity();
+    const sessionId = crypto.randomUUID();
+    const code = generateSupportCode();
+    const numericId = `${roomId.slice(0, 3)}-${roomId.slice(3, 6)}-${roomId.slice(6, 9)}`;
+    const dictationCode = `${roomId.slice(0, 3)} ${roomId.slice(3, 6)} ${roomId.slice(6, 9)}`;
+    const normalizedLan = Array.isArray(lanCandidates) ? lanCandidates.slice(0, 8) : [];
+
+    const tokenRelay = relayUrl
+      ? normalizeRelayUrls(relayUrl, { allowInsecureLocalRelay }).wsBase
+      : null;
+
+    const tokenPayload = {
+      v: 1,
+      room: roomId,
+      k: secretK,
+      ...(tokenRelay ? { relay: tokenRelay } : {}),
+      ...(!privacyMode && normalizedLan.length ? { lan: normalizedLan } : {}),
+      ...(!privacyMode && certFp ? { certFp } : {}),
+      exp: Math.floor(expiresAtMs / 1000),
+    };
+    const token = encodeInviteToken(tokenPayload, { allowInsecureLocalRelay });
+    const inviteLink = `cybershield://join#${token}`;
+    const initialTransport = !forceRelay && !privacyMode && normalizedLan.length && certFp ? 'lan' : 'relay';
+
+    const scopes = {
+      viewOnly: true,
+      remoteControl: Boolean(requestedScopes && requestedScopes.remoteControl),
+      fileTransfer: Boolean(requestedScopes && requestedScopes.fileTransfer !== false),
+      diagnostics: Boolean(requestedScopes && requestedScopes.diagnostics !== false),
+      durationMinutes: Math.max(5, Math.min(120, Math.round(ttl / 60000))),
+    };
+
+    const hostToken = crypto.randomBytes(32).toString('hex');
+    const createdAt = new Date().toISOString();
+
+    const session = {
+      sessionId,
+      code,
+      numericId,
+      dictationCode,
+      roomId,
+      operatorName: sanitizeLabel(operatorName, 'Remote Helper'),
+      targetName: sanitizeLabel(targetName, 'Recipient Workstation'),
+      state: 'AWAITING_APPROVAL',
+      viewOnly: true,
+      remoteControlAllowed: false,
+      controlEpoch: 0,
+      requestedScopes: scopes,
+      grantedScopes: { viewOnly: true, remoteControl: false, fileTransfer: false, diagnostics: false },
+      privacyMasking: false,
+      helperIdentityVerified: false,
+      scamWarningAcknowledged: true,
+      hostToken,
+      targetToken: null,
+      hostSignals: [],
+      targetSignals: [],
+      totalSignals: 0,
+      createdAt,
+      expiresAt: expiresAtIso,
+      expiresAtMs,
+      approvedAt: null,
+      endedAt: null,
+      endReason: null,
+      // Phase 2.3 cross-network fields (secrets NEVER persisted or audited)
+      isCrossNetworkV2: true,
+      v2Role: 'host',
+      transport: initialTransport,
+      sasVerified: false,
+      requiresSasConfirmation: false,
+      icePath: null,
+      peerPub: null,
+      localIdentity: hostIdentity,
+      inviteSecretK: secretK,
+      hostCap,
+      relayUrl: relayUrl || null,
+      allowInsecureLocalRelay: Boolean(allowInsecureLocalRelay),
+      localBindingSdp: null,
+      remoteBindingSdp: null,
+      peerHello: null,
+      transcriptBytes: null,
+      transcriptHashHex: null,
+      sasCode: null,
+      sasFormatted: null,
+      bindingMode: null,
+      channelBindingVerified: false,
+      channelBindingFailed: false,
+      v2Inbox: [],
+    };
+
+    this.sessions.set(sessionId, session);
+    this.sessionsByCode.set(code, sessionId);
+    this.sessionsByCode.set(numericId, sessionId);
+    this.sessionsByCode.set(roomId, sessionId);
+
+    this.v2Rooms.set(roomId, {
+      roomId,
+      sessionId,
+      hostCap,
+      createdAtMs: Date.now(),
+      expiresAtMs,
+      burned: false,
+      failedJoinAttempts: 0,
+      hostJoined: true,
+      helperJoined: false,
+      helperDisplayName: null,
+      hostMemberToken: crypto.randomBytes(32).toString('base64url'),
+      hostResumeToken: crypto.randomBytes(32).toString('base64url'),
+      helperMemberToken: crypto.randomBytes(32).toString('base64url'),
+      helperResumeToken: crypto.randomBytes(32).toString('base64url'),
+      hostInbox: [],
+      helperInbox: [],
+    });
+
+    if (connectSignaling && relayUrl) {
+      const client = new SupportSignalingClient({
+        role: 'host',
+        roomId,
+        relayUrl,
+        hostCap,
+        allowInsecureLocalRelay,
+        pollIntervalMs,
+      });
+      await client.connectRelay({
+        relayUrl,
+        roomId,
+        role: 'host',
+        hostCap,
+        allowInsecureLocalRelay,
+      });
+      this.activeClients.set(sessionId, client);
+      this._wireSignalingClientEvents(session, client);
+    }
+
+    this._persistSession(session);
+    const auditMeta = redactInviteForAudit(tokenPayload);
+    this.recordAudit('INVITE_CREATED', session, {
+      scamWarningAcknowledged: true,
+      reason: `v2 invite created (${JSON.stringify(auditMeta)})`,
+    });
+
+    return {
+      ok: true,
+      status: 200,
+      sessionId,
+      roomId,
+      code,
+      numericId,
+      dictationCode,
+      token,
+      inviteLink,
+      relayUrl: tokenRelay || relayUrl || null,
+      lanCandidates: privacyMode ? [] : normalizedLan,
+      certFp: privacyMode ? null : certFp || null,
+      transport: initialTransport,
+      hostPublicKeyFp: hostIdentity.publicKeyFp,
+      hostToken,
+      scamWarningAcknowledged: true,
+      state: session.state,
+      createdAt,
+      expiresAt: expiresAtIso,
+      expiresInMs: ttl,
+    };
+  }
+
+  async joinCrossNetworkInvite(options = {}) {
+    const {
+      inviteInput,
+      relayUrl = null,
+      displayName = 'Remote Helper',
+      forceRelay = false,
+      privacyMode = false,
+      allowInsecureLocalRelay = false,
+      lanTimeoutMs = 2000,
+      pollIntervalMs,
+    } = options || {};
+
+    const parsed = parseHelperInviteInput(inviteInput, { allowInsecureLocalRelay });
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        status: parsed.code === 'TOKEN_EXPIRED' ? 401 : 400,
+        code: parsed.code,
+        error: parsed.error,
+      };
+    }
+
+    const effectiveRelayUrl = parsed.payload?.relay || relayUrl || null;
+    const lanCandidates = Array.isArray(parsed.payload?.lan) ? parsed.payload.lan : [];
+    const certFp = parsed.payload?.certFp || null;
+    const helperIdentity = createEphemeralIdentity();
+    const sessionId = crypto.randomUUID();
+    const roomId = parsed.room || parsed.payload?.room;
+    const targetToken = crypto.randomBytes(32).toString('hex');
+
+    const session = {
+      sessionId,
+      code: generateSupportCode(),
+      numericId: `${roomId.slice(0, 3)}-${roomId.slice(3, 6)}-${roomId.slice(6, 9)}`,
+      roomId,
+      operatorName: sanitizeLabel(displayName, 'Remote Helper'),
+      targetName: 'Recipient Workstation',
+      state: 'AWAITING_APPROVAL',
+      viewOnly: true,
+      remoteControlAllowed: false,
+      controlEpoch: 0,
+      requestedScopes: { viewOnly: true, remoteControl: false, fileTransfer: true, diagnostics: true },
+      grantedScopes: { viewOnly: true, remoteControl: false, fileTransfer: false, diagnostics: false },
+      privacyMasking: false,
+      helperIdentityVerified: false,
+      scamWarningAcknowledged: false,
+      hostToken: null,
+      targetToken,
+      hostSignals: [],
+      targetSignals: [],
+      totalSignals: 0,
+      createdAt: new Date().toISOString(),
+      expiresAt: parsed.payload?.exp
+        ? new Date(parsed.payload.exp * 1000).toISOString()
+        : new Date(Date.now() + DEFAULT_INVITE_EXPIRY_MS).toISOString(),
+      expiresAtMs: parsed.payload?.exp
+        ? parsed.payload.exp * 1000
+        : Date.now() + DEFAULT_INVITE_EXPIRY_MS,
+      approvedAt: null,
+      endedAt: null,
+      endReason: null,
+      isCrossNetworkV2: true,
+      v2Role: 'helper',
+      transport: 'relay',
+      sasVerified: false,
+      requiresSasConfirmation: !parsed.hasSecretK,
+      icePath: null,
+      peerPub: null,
+      localIdentity: helperIdentity,
+      inviteSecretK: parsed.payload?.k || null,
+      hasSecretK: Boolean(parsed.hasSecretK),
+      relayUrl: effectiveRelayUrl,
+      allowInsecureLocalRelay: Boolean(allowInsecureLocalRelay),
+      localBindingSdp: null,
+      remoteBindingSdp: null,
+      peerHello: null,
+      transcriptBytes: null,
+      transcriptHashHex: null,
+      sasCode: null,
+      sasFormatted: null,
+      bindingMode: parsed.hasSecretK ? 'hmac_bound' : 'sas_required',
+      channelBindingVerified: false,
+      channelBindingFailed: false,
+      v2Inbox: [],
+    };
+
+    const client = new SupportSignalingClient({
+      role: 'helper',
+      roomId,
+      relayUrl: effectiveRelayUrl,
+      lanCandidates,
+      certFp,
+      displayName: session.operatorName,
+      allowInsecureLocalRelay,
+      pollIntervalMs,
+    });
+
+    let conn;
+    try {
+      conn = await client.connectDualTransport({
+        forceRelay,
+        privacyMode,
+        lanCandidates,
+        certFp,
+        relayUrl: effectiveRelayUrl,
+        allowInsecureLocalRelay,
+        roomId,
+        role: 'helper',
+        displayName: session.operatorName,
+        lanTimeoutMs,
+      });
+    } catch (err) {
+      await client.close({ sendBye: false }).catch(() => {});
+      if (err && err.code === 'TLS_PIN_MISMATCH') {
+        this.recordAudit('TLS_PIN_MISMATCH', session, { reason: err.message });
+        return {
+          ok: false,
+          status: 403,
+          code: 'TLS_PIN_MISMATCH',
+          aborted: true,
+          error: err.message,
+        };
+      }
+      return {
+        ok: false,
+        status: err?.status || 400,
+        code: err?.code || 'JOIN_FAILED',
+        error: err?.message || 'Failed to join support room',
+      };
+    }
+
+    session.transport = conn.transportUsed;
+    this.sessions.set(sessionId, session);
+    this.activeClients.set(sessionId, client);
+    this._wireSignalingClientEvents(session, client);
+    this._persistSession(session);
+
+    if (conn.fallbackOccurred) {
+      this.recordAudit('TRANSPORT_FALLBACK', session, {
+        reason: conn.fallbackReason || 'LAN unreachable; fell back to relay',
+      });
+    }
+
+    const auditMeta = parsed.payload ? redactInviteForAudit(parsed.payload) : { mode: parsed.mode, roomHint: roomId.slice(0, 3) };
+    this.recordAudit('HELPER_JOINED', session, {
+      reason: `Joined via ${conn.transportUsed} (${JSON.stringify(auditMeta)})`,
+    });
+
+    return {
+      ok: true,
+      status: 200,
+      sessionId,
+      roomId,
+      mode: parsed.mode,
+      hasSecretK: Boolean(parsed.hasSecretK),
+      requiresSasConfirmation: !parsed.hasSecretK,
+      transport: conn.transportUsed,
+      fallbackOccurred: Boolean(conn.fallbackOccurred),
+      fallbackReason: conn.fallbackReason || null,
+      helperPublicKeyFp: helperIdentity.publicKeyFp,
+      targetToken,
+      expiresAt: conn.expiresAt || session.expiresAt,
+    };
+  }
+
+  async beginChannelBinding({ sessionId, localSdp } = {}) {
+    const session = sessionId ? this.sessions.get(sessionId) : null;
+    if (!session || session.state === 'ENDED') {
+      return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', error: 'Active support session not found' };
+    }
+    if (typeof localSdp !== 'string' || !localSdp.trim()) {
+      return { ok: false, status: 400, code: 'SDP_REQUIRED', error: 'Local SDP is required for channel binding' };
+    }
+    if (sdpContainsMedia(localSdp) && session.state !== 'ACTIVE_VIEW_ONLY') {
+      this.recordAudit('PRE_APPROVAL_MEDIA_BLOCKED', session, {
+        reason: 'Blocked local media SDP during pre-approval channel binding',
+      });
+      return {
+        ok: false,
+        status: 403,
+        code: 'PRE_APPROVAL_MEDIA_BLOCKED',
+        error: 'Video/audio media SDP is strictly blocked before Recipient approval',
+      };
+    }
+
+    session.localBindingSdp = localSdp;
+    const role = session.v2Role || 'host';
+    const name = role === 'host' ? session.targetName : session.operatorName;
+    const hello = createHelloMessage({
+      role,
+      name,
+      identity: session.localIdentity,
+    });
+
+    const msgType = role === 'host' ? 'offer' : 'answer';
+    await this.sendSignalingMessage({
+      sessionId,
+      type: msgType,
+      kind: 'channel_hello',
+      sdp: localSdp,
+      payload: { hello },
+    });
+
+    return {
+      ok: true,
+      status: 200,
+      sessionId,
+      hello,
+      localSdp,
+    };
+  }
+
+  async processPeerHello({ sessionId, remoteSdp, hello } = {}) {
+    const session = sessionId ? this.sessions.get(sessionId) : null;
+    if (!session || session.state === 'ENDED') {
+      return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', error: 'Active support session not found' };
+    }
+    if (!session.localBindingSdp || !session.localIdentity) {
+      return { ok: false, status: 400, code: 'LOCAL_BINDING_NOT_STARTED', error: 'Call beginChannelBinding first' };
+    }
+    if (sdpContainsMedia(remoteSdp) && session.state !== 'ACTIVE_VIEW_ONLY') {
+      this.recordAudit('PRE_APPROVAL_MEDIA_BLOCKED', session, {
+        reason: 'Blocked remote media SDP during pre-approval channel binding',
+      });
+      return {
+        ok: false,
+        status: 403,
+        code: 'PRE_APPROVAL_MEDIA_BLOCKED',
+        error: 'Video/audio media SDP is strictly blocked before Recipient approval',
+      };
+    }
+    if (!hello || typeof hello.pub !== 'string' || typeof hello.nonce !== 'string') {
+      return { ok: false, status: 400, code: 'INVALID_HELLO', error: 'Peer HELLO message is missing public key or nonce' };
+    }
+
+    session.remoteBindingSdp = remoteSdp;
+    session.peerHello = hello;
+    session.peerPub = hello.pub;
+
+    const isHost = session.v2Role === 'host';
+    const hostPub = isHost ? session.localIdentity.publicKeyDerB64Url : hello.pub;
+    const hostNonce = isHost ? session.localIdentity.nonce : hello.nonce;
+    const helperPub = isHost ? hello.pub : session.localIdentity.publicKeyDerB64Url;
+    const helperNonce = isHost ? hello.nonce : session.localIdentity.nonce;
+
+    const { transcriptBytes, transcriptHashHex, dtlsFingerprints } = buildChannelBindingTranscript({
+      localSdp: session.localBindingSdp,
+      remoteSdp,
+      hostPub,
+      helperPub,
+      hostNonce,
+      helperNonce,
+    });
+
+    const sas = deriveSixDigitSas(transcriptBytes);
+    session.transcriptBytes = transcriptBytes;
+    session.transcriptHashHex = transcriptHashHex;
+    session.dtlsFingerprints = dtlsFingerprints;
+    session.sasCode = sas.raw;
+    session.sasFormatted = sas.formatted;
+
+    const auth = createHelloAuthMessage({
+      transcriptBytes,
+      identity: session.localIdentity,
+      secretK: session.inviteSecretK,
+    });
+
+    this._persistSession(session);
+
+    const msgType = isHost ? 'offer' : 'answer';
+    await this.sendSignalingMessage({
+      sessionId,
+      type: msgType,
+      kind: 'channel_auth',
+      payload: { auth },
+    });
+
+    return {
+      ok: true,
+      status: 200,
+      sessionId,
+      transcriptHashHex,
+      sasCode: sas.raw,
+      sasFormatted: sas.formatted,
+      auth,
+    };
+  }
+
+  async processPeerHelloAuth({ sessionId, auth } = {}) {
+    const session = sessionId ? this.sessions.get(sessionId) : null;
+    if (!session || session.state === 'ENDED') {
+      return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', error: 'Active support session not found' };
+    }
+    if (!session.transcriptBytes || !session.peerHello?.pub) {
+      return { ok: false, status: 400, code: 'TRANSCRIPT_NOT_READY', error: 'Call processPeerHello before verifying HELLO_AUTH' };
+    }
+
+    const verifySecretK =
+      session.v2Role === 'host' && (!auth || !auth.mac) ? null : session.inviteSecretK;
+
+    const res = verifyPeerHelloAuth({
+      transcriptBytes: session.transcriptBytes,
+      remotePub: session.peerHello.pub,
+      authMsg: auth,
+      secretK: verifySecretK,
+    });
+
+    if (!res.ok) {
+      session.channelBindingFailed = true;
+      session.channelBindingVerified = false;
+      this.recordAudit('CHANNEL_BINDING_FAILED', session, {
+        reason: res.error || res.code || 'Channel binding verification failed',
+      });
+
+      const isHost = session.v2Role === 'host';
+      const activeClient = this.activeClients.get(sessionId);
+      if (activeClient) {
+        this.activeClients.delete(sessionId);
+        await activeClient.close({
+          sendAuthFail: isHost,
+          sendBye: !isHost,
+          reason: 'CHANNEL_BINDING_FAILED',
+        }).catch(() => {});
+      }
+      if (session.roomId) {
+        const room = this.v2Rooms.get(session.roomId);
+        if (room) {
+          room.helperInbox.push({ type: 'error', code: 'AUTH_FAILED' });
+          room.burned = true;
+        }
+      }
+      this.stopSession({
+        sessionId,
+        allowLocalOwner: true,
+        reason: res.error || 'Channel binding verification failed (MITM suspected)',
+      });
+      return {
+        ok: false,
+        status: 403,
+        code: 'CHANNEL_BINDING_FAILED',
+        reasonCode: res.code || 'CHANNEL_BINDING_FAILED',
+        aborted: true,
+        authFailSent: isHost,
+        error: res.error || 'Channel binding verification failed',
+      };
+    }
+
+    session.channelBindingVerified = true;
+    session.channelBindingFailed = false;
+    session.bindingMode = res.mode;
+    session.requiresSasConfirmation = Boolean(res.requiresSasConfirmation);
+    if (res.autoVerified) {
+      session.sasVerified = true;
+    }
+    if (res.sas) {
+      session.sasCode = res.sas.raw;
+      session.sasFormatted = res.sas.formatted;
+    }
+
+    this._persistSession(session);
+    this.recordAudit('CHANNEL_BINDING_VERIFIED', session, {
+      reason: `mode=${res.mode}, peerPubFp=${res.peerPub?.fingerprint || 'unknown'}`,
+    });
+
+    return {
+      ok: true,
+      status: 200,
+      sessionId,
+      mode: res.mode,
+      autoVerified: res.autoVerified,
+      requiresSasConfirmation: res.requiresSasConfirmation,
+      sas: res.sas,
+      peerPub: res.peerPub,
+    };
+  }
+
+  async sendSignalingMessage({ sessionId, type, sdp, candidate, kind, payload, stage } = {}) {
+    const session = sessionId ? this.sessions.get(sessionId) : null;
+    if (!session || session.state === 'ENDED') {
+      return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', error: 'Support session not found or ended' };
+    }
+
+    const sdpText = sdp || payload?.sdp || '';
+    if ((sdpContainsMedia(sdpText) || stage === 'media') && session.state !== 'ACTIVE_VIEW_ONLY') {
+      this.recordAudit('PRE_APPROVAL_MEDIA_BLOCKED', session, {
+        reason: 'Blocked outbound pre-approval media SDP',
+      });
+      return {
+        ok: false,
+        status: 403,
+        code: 'PRE_APPROVAL_MEDIA_BLOCKED',
+        error: 'Video/audio media SDP is strictly blocked before Recipient approval',
+      };
+    }
+
+    const frame = {
+      type,
+      ...(kind ? { kind } : {}),
+      ...(sdp ? { sdp } : {}),
+      ...(candidate ? { candidate } : {}),
+      ...(payload !== undefined ? { payload } : {}),
+      ...(stage ? { stage } : {}),
+    };
+
+    if (session.v2Role === 'host' && session.transport === 'lan' && session.roomId) {
+      const room = this.v2Rooms.get(session.roomId);
+      if (room && !room.burned) {
+        room.helperInbox.push(frame);
+        return { ok: true, status: 200, transport: 'lan' };
+      }
+    }
+
+    const client = this.activeClients.get(sessionId);
+    if (!client) {
+      return { ok: false, status: 409, code: 'SIGNALING_NOT_CONNECTED', error: 'No active signaling connection for session' };
+    }
+
+    await client.sendSignal(frame);
+    return { ok: true, status: 200, transport: client.transport || session.transport };
+  }
+
+  pollV2Messages({ sessionId, sinceIndex = 0 } = {}) {
+    const session = sessionId ? this.sessions.get(sessionId) : null;
+    if (!session) {
+      return { ok: false, status: 404, error: 'Support session not found' };
+    }
+    const inbox = Array.isArray(session.v2Inbox) ? session.v2Inbox : [];
+    const start = Math.max(0, Number.isFinite(Number(sinceIndex)) ? Math.floor(Number(sinceIndex)) : 0);
+    return {
+      ok: true,
+      status: 200,
+      sessionId,
+      state: session.state,
+      transport: session.transport || 'lan',
+      messages: inbox.slice(start),
+      nextIndex: inbox.length,
+    };
+  }
+
+  async fetchSessionTurnCredentials({ sessionId } = {}) {
+    const session = sessionId ? this.sessions.get(sessionId) : null;
+    if (!session || session.state === 'ENDED') {
+      return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', error: 'Support session not found' };
+    }
+    const client = this.activeClients.get(sessionId);
+    if (!client) {
+      return { ok: false, status: 409, code: 'RELAY_NOT_CONNECTED', error: 'Relay client is not connected' };
+    }
+    return client.fetchTurnCredentials();
+  }
+
+  updateIcePath({ sessionId, icePath } = {}) {
+    const session = sessionId ? this.sessions.get(sessionId) : null;
+    if (!session) {
+      return { ok: false, status: 404, error: 'Support session not found' };
+    }
+    const clean = typeof icePath === 'string' ? icePath.trim().toLowerCase() : '';
+    if (!ALLOWED_ICE_PATHS.has(clean)) {
+      return { ok: false, status: 400, error: 'Invalid ICE candidate path' };
+    }
+    session.icePath = clean;
+    this._persistSession(session);
+    this.recordAudit('ICE_PATH_ESTABLISHED', session, { reason: `icePath=${clean}` });
+    return { ok: true, status: 200, sessionId, icePath: clean };
   }
 }
 

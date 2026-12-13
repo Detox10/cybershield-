@@ -85,6 +85,13 @@ const {
   fleetIdleConfigSchema,
   fleetGenerateCodeSchema,
   labsFlagsUpdateSchema,
+  supportCreateV2InviteSchema,
+  supportJoinV2Schema,
+  supportSignalV2Schema,
+  supportChannelHelloSchema,
+  supportChannelAuthSchema,
+  supportUpdateIcePathSchema,
+  supportSessionIdOnlySchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const {
@@ -1531,6 +1538,82 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
     return remoteSupportManager.getAuditHistory();
   });
 
+  ipcMain.handle('support:createV2Invite', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportCreateV2InviteSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    const data = { ...v.data };
+    if (!data.privacyMode && (!data.lanCandidates || data.lanCandidates.length === 0)) {
+      const fleetStatus = typeof fleetManager.getStatus === 'function' ? fleetManager.getStatus() : null;
+      if (fleetStatus && fleetStatus.listenerActive && Array.isArray(fleetStatus.bindableAddresses) && fleetStatus.bindableAddresses.length > 0) {
+        data.lanCandidates = fleetStatus.bindableAddresses.slice(0, 4).map((ip) => ({
+          ip,
+          port: fleetStatus.port || 18495,
+        }));
+      }
+    }
+    if (!data.privacyMode && !data.certFp && typeof fleetManager.getTlsFingerprint === 'function') {
+      data.certFp = fleetManager.getTlsFingerprint() || null;
+    }
+    return remoteSupportManager.createCrossNetworkInvite(data);
+  });
+
+  ipcMain.handle('support:joinV2Invite', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportJoinV2Schema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.joinCrossNetworkInvite(v.data);
+  });
+
+  ipcMain.handle('support:beginChannelBinding', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportChannelHelloSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.beginChannelBinding(v.data);
+  });
+
+  ipcMain.handle('support:processPeerHello', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportChannelAuthSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.processPeerHello(v.data);
+  });
+
+  ipcMain.handle('support:processPeerHelloAuth', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportChannelAuthSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.processPeerHelloAuth(v.data);
+  });
+
+  ipcMain.handle('support:sendV2Signal', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportSignalV2Schema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.sendSignalingMessage(v.data);
+  });
+
+  ipcMain.handle('support:pollV2Messages', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportSessionIdOnlySchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.pollV2Messages(v.data);
+  });
+
+  ipcMain.handle('support:fetchV2Turn', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportSessionIdOnlySchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.fetchSessionTurnCredentials(v.data);
+  });
+
+  ipcMain.handle('support:updateIcePath', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportUpdateIcePathSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.updateIcePath(v.data);
+  });
+
   ipcMain.handle('support:remoteRequest', async (event, payload) => {
     validateSender(event);
     const vReq = validateIpcPayload(remoteSupportRequestSchema, payload || {});
@@ -2166,6 +2249,13 @@ app.whenReady().then(async () => {
       } catch (_) {}
     }
   };
+  remoteSupportManager.onV2Event((evt) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.webContents.send('support:v2-event', evt);
+      } catch (_) {}
+    }
+  });
   const prismaInstance = initDb();
   try {
     await persistenceStore.init(prismaInstance);

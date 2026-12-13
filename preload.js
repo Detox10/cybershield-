@@ -97,6 +97,21 @@ contextBridge.exposeInMainWorld('cybershield', {
   pollSupportSignals: (payload) => ipcRenderer.invoke('support:pollSignals', payload),
   stopSupportSession: (payload) => ipcRenderer.invoke('support:stopSession', payload),
   getSupportHistory: () => ipcRenderer.invoke('support:getHistory'),
+  createSupportV2Invite: (payload) => ipcRenderer.invoke('support:createV2Invite', payload),
+  joinSupportV2Invite: (payload) => ipcRenderer.invoke('support:joinV2Invite', payload),
+  beginSupportChannelBinding: (payload) => ipcRenderer.invoke('support:beginChannelBinding', payload),
+  processSupportPeerHello: (payload) => ipcRenderer.invoke('support:processPeerHello', payload),
+  processSupportPeerHelloAuth: (payload) => ipcRenderer.invoke('support:processPeerHelloAuth', payload),
+  sendSupportV2Signal: (payload) => ipcRenderer.invoke('support:sendV2Signal', payload),
+  pollSupportV2Messages: (payload) => ipcRenderer.invoke('support:pollV2Messages', payload),
+  fetchSupportV2Turn: (payload) => ipcRenderer.invoke('support:fetchV2Turn', payload),
+  updateSupportIcePath: (payload) => ipcRenderer.invoke('support:updateIcePath', payload),
+  onSupportV2Event: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, evt) => cb(evt);
+    ipcRenderer.on('support:v2-event', listener);
+    return () => ipcRenderer.removeListener('support:v2-event', listener);
+  },
   remoteSupportRequest: (payload) => ipcRenderer.invoke('support:remoteRequest', payload),
   setSupportControlConsent: (payload) => ipcRenderer.invoke('support:setControlConsent', payload),
   setInputLock: (payload) => ipcRenderer.invoke('support:setInputLock', payload),
