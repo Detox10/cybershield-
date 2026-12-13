@@ -9,6 +9,7 @@ const MAX_AUDIT_ENTRIES = 100;
 const ALLOWED_SIGNAL_TYPES = new Set(['offer', 'answer', 'ice-candidate']);
 const MAX_FAILED_PIN_ATTEMPTS = 5;
 const PIN_LOCKOUT_MS = 5 * 60 * 1000;
+const HELPER_IDENTITY_NOTE = 'Self-reported display name — not independently verified';
 
 function generateSupportCode() {
   const bytes = crypto.randomBytes(8);
@@ -289,6 +290,11 @@ class RemoteSupportManager {
   }
 
   recordAudit(event, session, extra = {}) {
+    const ackSuffix = extra.scamWarningAcknowledged === true ? 'scamWarningAcknowledged=true' : '';
+    let cleanReason = extra.reason ? String(extra.reason) : '';
+    if (ackSuffix && !cleanReason.includes(ackSuffix)) {
+      cleanReason = cleanReason ? `${cleanReason} (${ackSuffix})` : ackSuffix;
+    }
     const entry = {
       id: crypto.randomUUID(),
       event,
@@ -298,7 +304,8 @@ class RemoteSupportManager {
       state: session.state,
       viewOnly: session.viewOnly !== false,
       remoteControlAllowed: Boolean(session.remoteControlAllowed),
-      reason: extra.reason || null,
+      scamWarningAcknowledged: Boolean(extra.scamWarningAcknowledged),
+      reason: cleanReason || null,
       timestamp: new Date().toISOString()
     };
     this.auditLog.unshift(entry);
@@ -315,8 +322,24 @@ class RemoteSupportManager {
 
   /**
    * Create a one-time attended support invite (`SUP-XXXX-XXXX`) in AWAITING_APPROVAL state.
+   * Strictly requires `scamWarningAcknowledged === true`.
    */
-  createInvite({ operatorName, expiresInMs = DEFAULT_INVITE_EXPIRY_MS, requestedScopes = null } = {}) {
+  createInvite(options = {}) {
+    const {
+      operatorName,
+      expiresInMs = DEFAULT_INVITE_EXPIRY_MS,
+      requestedScopes = null,
+      scamWarningAcknowledged,
+    } = options || {};
+
+    if (scamWarningAcknowledged !== true) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'You must confirm the scam safety check before creating a help invite.',
+      };
+    }
+
     this.pruneExpiredInvites();
 
     const sessionId = crypto.randomUUID();
@@ -351,6 +374,8 @@ class RemoteSupportManager {
       requestedScopes: scopes,
       grantedScopes: { viewOnly: true, remoteControl: false, fileTransfer: false, diagnostics: false },
       privacyMasking: false,
+      helperIdentityVerified: false,
+      scamWarningAcknowledged: true,
       hostToken,
       targetToken: null,
       hostSignals: [],
@@ -368,7 +393,10 @@ class RemoteSupportManager {
     this.sessionsByCode.set(code, sessionId);
     this.sessionsByCode.set(numericId, sessionId);
     this._persistSession(session);
-    this.recordAudit('INVITE_CREATED', session);
+    this.recordAudit('INVITE_CREATED', session, {
+      scamWarningAcknowledged: true,
+      reason: 'Confirmed scam safety check (scamWarningAcknowledged=true)',
+    });
 
     return {
       ok: true,
@@ -377,6 +405,9 @@ class RemoteSupportManager {
       code,
       numericId,
       operatorName: session.operatorName,
+      helperIdentityVerified: false,
+      helperIdentityNote: HELPER_IDENTITY_NOTE,
+      scamWarningAcknowledged: true,
       state: session.state,
       viewOnly: true,
       remoteControlAllowed: false,
@@ -430,6 +461,8 @@ class RemoteSupportManager {
       sessionId: session.sessionId,
       numericId: session.numericId,
       operatorName: session.operatorName,
+      helperIdentityVerified: false,
+      helperIdentityNote: HELPER_IDENTITY_NOTE,
       state: session.state,
       viewOnly: true,
       remoteControlAllowed: false,
@@ -440,8 +473,25 @@ class RemoteSupportManager {
 
   /**
    * Explicitly approve an attended support session with user-granted scopes and consume the invite code.
+   * Strictly requires `scamWarningAcknowledged === true` so unconfirmed approvals are blocked.
    */
-  approveSession({ code, targetName, grantedScopes = null, clientIp = 'local' } = {}) {
+  approveSession(options = {}) {
+    const {
+      code,
+      targetName,
+      grantedScopes = null,
+      clientIp = 'local',
+      scamWarningAcknowledged,
+    } = options || {};
+
+    if (scamWarningAcknowledged !== true) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'You must confirm the caller warning before approving screen sharing.',
+      };
+    }
+
     const lock = this._checkIpLockout(clientIp);
     if (lock.locked) {
       return {
@@ -494,16 +544,24 @@ class RemoteSupportManager {
     session.targetToken = targetToken;
     session.targetName = sanitizeLabel(targetName, 'Recipient Workstation');
     session.state = 'ACTIVE_VIEW_ONLY';
+    session.helperIdentityVerified = false;
+    session.scamWarningAcknowledged = true;
     session.approvedAt = new Date().toISOString();
 
     this._persistSession(session);
-    this.recordAudit('SESSION_APPROVED', session);
+    this.recordAudit('SESSION_APPROVED', session, {
+      scamWarningAcknowledged: true,
+      reason: 'Recipient confirmed caller & approved sharing (scamWarningAcknowledged=true)',
+    });
 
     return {
       ok: true,
       status: 200,
       sessionId: session.sessionId,
       operatorName: session.operatorName,
+      helperIdentityVerified: false,
+      helperIdentityNote: HELPER_IDENTITY_NOTE,
+      scamWarningAcknowledged: true,
       targetName: session.targetName,
       state: session.state,
       viewOnly: session.viewOnly,
@@ -546,6 +604,8 @@ class RemoteSupportManager {
         status: 200,
         sessionId: session.sessionId,
         operatorName: session.operatorName,
+        helperIdentityVerified: false,
+        helperIdentityNote: HELPER_IDENTITY_NOTE,
         targetName: session.targetName,
         state: 'ENDED',
         viewOnly: true,
@@ -562,6 +622,8 @@ class RemoteSupportManager {
       sessionId: session.sessionId,
       role,
       operatorName: session.operatorName,
+      helperIdentityVerified: false,
+      helperIdentityNote: HELPER_IDENTITY_NOTE,
       targetName: session.targetName,
       state: session.state,
       viewOnly: session.viewOnly,
@@ -899,6 +961,7 @@ class RemoteSupportManager {
             code: payload.code,
             targetName: payload.targetName,
             grantedScopes: payload.grantedScopes,
+            scamWarningAcknowledged: payload.scamWarningAcknowledged,
             clientIp,
           });
           break;
@@ -954,6 +1017,7 @@ module.exports = {
   RemoteSupportManager,
   remoteSupportManager,
   createInputDispatchQueue,
+  HELPER_IDENTITY_NOTE,
   ALLOWED_SIGNAL_TYPES,
   MAX_SIGNAL_PAYLOAD_BYTES,
   MAX_SIGNALS_PER_SESSION

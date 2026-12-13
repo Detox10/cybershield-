@@ -175,6 +175,44 @@ const supportStopSessionSchema = z.object({
   reason: z.string().trim().max(200).optional(),
 });
 
+const supportCreateInviteSchema = z.object({
+  operatorName: z.string().trim().max(80).optional(),
+  expiresInMs: z.number().finite().positive().max(60 * 60 * 1000).optional(),
+  scamWarningAcknowledged: z.literal(true, {
+    errorMap: () => ({
+      message: 'You must confirm the scam safety check before creating a help invite.',
+    }),
+  }),
+  requestedScopes: z
+    .object({
+      viewOnly: z.boolean().optional(),
+      remoteControl: z.boolean().optional(),
+      fileTransfer: z.boolean().optional(),
+      diagnostics: z.boolean().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+
+const supportApproveSessionSchema = z.object({
+  code: nonEmptySafeStr(64),
+  targetName: z.string().trim().max(80).optional(),
+  scamWarningAcknowledged: z.literal(true, {
+    errorMap: () => ({
+      message: 'You must confirm you know the caller and accept the scam warning before approving.',
+    }),
+  }),
+  grantedScopes: z
+    .object({
+      viewOnly: z.boolean().optional(),
+      remoteControl: z.boolean().optional(),
+      fileTransfer: z.boolean().optional(),
+      diagnostics: z.boolean().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -211,5 +249,7 @@ module.exports = {
   supportInjectInputSchema,
   supportControlConsentSchema,
   supportStopSessionSchema,
+  supportCreateInviteSchema,
+  supportApproveSessionSchema,
   validateIpcPayload,
 };

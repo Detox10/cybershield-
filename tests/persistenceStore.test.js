@@ -34,9 +34,9 @@ async function runTests() {
     await new Promise((r) => setTimeout(r, 80));
 
     const rs = new RemoteSupportManager({ persistence: store });
-    const inv = rs.createInvite({ operatorName: 'AliceHelper' });
+    const inv = rs.createInvite({ operatorName: 'AliceHelper', scamWarningAcknowledged: true });
     assert.equal(inv.ok, true);
-    const appRes = rs.approveSession({ code: inv.code, targetName: 'BobPC' });
+    const appRes = rs.approveSession({ code: inv.code, targetName: 'BobPC', scamWarningAcknowledged: true });
     assert.equal(appRes.ok, true);
     await new Promise((r) => setTimeout(r, 80));
 

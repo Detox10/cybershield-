@@ -103,6 +103,7 @@ async function runTests() {
     // Verify matching TLS pin succeeds
     const invite = support.createInvite({
       operatorName: 'Helper PC',
+      scamWarningAcknowledged: true,
       requestedScopes: { viewOnly: true, remoteControl: false, fileTransfer: true, diagnostics: true },
     });
     assert.strictEqual(invite.ok, true);
@@ -165,6 +166,7 @@ async function runTests() {
       body: {
         code: invite.code,
         targetName: 'Recipient Laptop',
+        scamWarningAcknowledged: true,
         grantedScopes: { viewOnly: true, remoteControl: false, fileTransfer: true, diagnostics: true },
       },
       expectedFingerprint: listener.tlsFingerprint,

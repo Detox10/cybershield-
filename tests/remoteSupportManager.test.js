@@ -51,8 +51,13 @@ async function runTests() {
 
   try {
     // 1. Create invite and verify AWAITING_APPROVAL consent gate blocks all signaling
-    const invite = supportMgr.createInvite({ operatorName: 'Alice (SecOps)', expiresInMs: 60000 });
+    const invite = supportMgr.createInvite({
+      operatorName: 'Alice (SecOps)',
+      expiresInMs: 60000,
+      scamWarningAcknowledged: true,
+    });
     assert.strictEqual(invite.ok, true);
+    assert.strictEqual(invite.helperIdentityVerified, false);
     assert.ok(invite.code.startsWith('SUP-'));
     assert.strictEqual(invite.state, 'AWAITING_APPROVAL');
     assert.strictEqual(invite.viewOnly, true);
@@ -86,17 +91,18 @@ async function runTests() {
 
     // Approve session consumes single-use invite code and issues targetToken
     const approved = await httpRequest(`${baseUrl}/api/support/approve`, {
-      body: { code: invite.code, targetName: 'Bob-Workstation' }
+      body: { code: invite.code, targetName: 'Bob-Workstation', scamWarningAcknowledged: true }
     });
     assert.strictEqual(approved.status, 200);
     assert.strictEqual(approved.body.state, 'ACTIVE_VIEW_ONLY');
+    assert.strictEqual(approved.body.helperIdentityVerified, false);
     assert.strictEqual(approved.body.viewOnly, true);
     assert.strictEqual(approved.body.remoteControlAllowed, false);
     assert.ok(approved.body.targetToken && approved.body.targetToken.length === 64);
 
     // Reusing consumed invite code fails with 401
     const reuse = await httpRequest(`${baseUrl}/api/support/approve`, {
-      body: { code: invite.code, targetName: 'Intruder' }
+      body: { code: invite.code, targetName: 'Intruder', scamWarningAcknowledged: true }
     });
     assert.strictEqual(reuse.status, 401);
     console.log('✓ Test 2 Passed: Inspect does not consume invite; approval consumes SUP code once and blocks reuse (401)');

@@ -92,7 +92,7 @@ async function runTests() {
 
     // 5. RemoteSupportManager 9-digit Session ID + ComputePoolManager Abuse Blocker & Credits
     const rs = new RemoteSupportManager();
-    const invite = rs.createInvite({ operatorName: 'Alice' });
+    const invite = rs.createInvite({ operatorName: 'Alice', scamWarningAcknowledged: true });
     assert.ok(/^\d{3}-\d{3}-\d{3}$/.test(invite.numericId));
     const inspectByPin = rs.inspectInvite({ code: invite.numericId.replace(/-/g, '') });
     assert.equal(inspectByPin.ok, true);

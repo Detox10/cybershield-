@@ -67,10 +67,10 @@ async function main() {
 
     // 2. Monotonic Epoch, Grant, Revoke, Re-Grant & Stale Rejection + Persistence across reopen
     const mgr = new RemoteSupportManager({ persistence: store });
-    const invite = mgr.createInvite({ operatorName: 'Helper-1' });
+    const invite = mgr.createInvite({ operatorName: 'Helper-1', scamWarningAcknowledged: true });
     assert.strictEqual(invite.controlEpoch, 0);
 
-    const approve = mgr.approveSession({ code: invite.code, targetName: 'Target-PC' });
+    const approve = mgr.approveSession({ code: invite.code, targetName: 'Target-PC', scamWarningAcknowledged: true });
     assert.strictEqual(approve.ok, true);
     assert.strictEqual(approve.controlEpoch, 0);
     assert.strictEqual(mgr.canInjectInput({ sessionId: approve.sessionId, targetToken: approve.targetToken, controlEpoch: 0 }).allowed, false);
@@ -161,8 +161,8 @@ async function main() {
 
     // 4. Reference-Counted Overlapping inputLock Test
     const mgr2 = new RemoteSupportManager({ persistence: reopened });
-    const inv2 = mgr2.createInvite({ operatorName: 'Helper-2' });
-    const app2 = mgr2.approveSession({ code: inv2.code, targetName: 'Target-2' });
+    const inv2 = mgr2.createInvite({ operatorName: 'Helper-2', scamWarningAcknowledged: true });
+    const app2 = mgr2.approveSession({ code: inv2.code, targetName: 'Target-2', scamWarningAcknowledged: true });
     const g2 = mgr2.setControlConsent({ sessionId: app2.sessionId, token: app2.targetToken, remoteControlAllowed: true });
     assert.strictEqual(g2.controlEpoch, 1);
 

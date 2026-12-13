@@ -727,6 +727,7 @@ class PersistenceStore {
       state: r.state,
       viewOnly: Boolean(r.view_only),
       remoteControlAllowed: Boolean(r.remote_control_allowed),
+      scamWarningAcknowledged: typeof r.reason === 'string' && r.reason.includes('scamWarningAcknowledged=true'),
       reason: r.reason,
       timestamp: r.timestamp,
       prevHash: r.prev_hash,

@@ -252,6 +252,7 @@ export interface SupportAuditEntry {
   state: SupportSessionState;
   viewOnly: boolean;
   remoteControlAllowed: boolean;
+  scamWarningAcknowledged?: boolean;
   reason: string | null;
   timestamp: string;
 }

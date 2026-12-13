@@ -64,6 +64,8 @@ interface VerifiedInviteInfo {
   sessionId: string;
   numericId?: string;
   operatorName: string;
+  helperIdentityVerified: boolean;
+  helperIdentityNote: string;
   state: SupportSessionState;
   expiresAt: string;
   requestedScopes?: {
@@ -232,6 +234,10 @@ export const RemoteSupportView: React.FC = () => {
   const [maskTopBar, setMaskTopBar] = useState<boolean>(true);
   const [maskBottomBar, setMaskBottomBar] = useState<boolean>(true);
   const [maskCenterBox, setMaskCenterBox] = useState<boolean>(false);
+
+  // Scam-safety consent checkboxes (strictly non-sticky: default false, never persisted)
+  const [inviteScamAck, setInviteScamAck] = useState<boolean>(false);
+  const [approvalScamAck, setApprovalScamAck] = useState<boolean>(false);
 
   // Co-Work Chat, Real Chunked File Transfer & Diagnostics
   const [chatMessages, setChatMessages] = useState<Array<{ id: string; sender: string; text: string; time: string }>>([]);
@@ -738,6 +744,7 @@ export const RemoteSupportView: React.FC = () => {
         if (!statusRes?.ok || statusRes.state === "ENDED") {
           cleanupHelperPeer();
           setHelperSession((prev) => (prev ? { ...prev, state: "ENDED", remoteControlAllowed: false } : null));
+          setInviteScamAck(false);
           loadHostContext();
           return;
         }
@@ -909,6 +916,10 @@ export const RemoteSupportView: React.FC = () => {
 
   const handleGenerateInvite = async () => {
     setHelperError(null);
+    if (!inviteScamAck) {
+      setHelperError("Please confirm the scam safety check before creating a help code.");
+      return;
+    }
     cleanupHelperPeer();
     setChatMessages([]);
     setActiveTransfer(null);
@@ -917,6 +928,7 @@ export const RemoteSupportView: React.FC = () => {
       const payload = {
         operatorName: operatorName.trim(),
         expiresInMs: inviteMinutes * 60 * 1000,
+        scamWarningAcknowledged: true,
         requestedScopes: { viewOnly: true, fileTransfer: reqFileTransfer, diagnostics: reqDiagnostics },
       };
       const res = cy?.createSupportInvite
@@ -927,9 +939,10 @@ export const RemoteSupportView: React.FC = () => {
             body: JSON.stringify(payload),
           }).then((r) => r.json());
       if (!res?.ok) {
-        setHelperError(res?.error || "Failed to create support invite");
+        setHelperError(res?.error || "Failed to create help code");
         return;
       }
+      setInviteScamAck(false);
       setHelperSession({
         sessionId: res.sessionId,
         code: res.code,
@@ -952,6 +965,7 @@ export const RemoteSupportView: React.FC = () => {
   const handleEndHelperSession = async () => {
     if (!helperSession) return;
     cleanupHelperPeer();
+    setInviteScamAck(false);
     try {
       await callSupportTransport(
         "",
@@ -983,6 +997,7 @@ export const RemoteSupportView: React.FC = () => {
     setRecipientError(null);
     setVerifiedInvite(null);
     setSelectedSourceId("");
+    setApprovalScamAck(false);
     setIsVerifying(true);
     try {
       const res = await callSupportTransport(
@@ -993,13 +1008,15 @@ export const RemoteSupportView: React.FC = () => {
         targetTlsFingerprint
       );
       if (!res?.ok) {
-        setRecipientError(res?.error || "Unable to verify support code");
+        setRecipientError(res?.error || "Unable to verify help code");
         return;
       }
       setVerifiedInvite({
         sessionId: res.sessionId,
         numericId: res.numericId,
         operatorName: res.operatorName,
+        helperIdentityVerified: res.helperIdentityVerified === true,
+        helperIdentityNote: res.helperIdentityNote || "Self-reported display name — not independently verified",
         state: res.state,
         expiresAt: res.expiresAt,
         requestedScopes: res.requestedScopes,
@@ -1010,6 +1027,13 @@ export const RemoteSupportView: React.FC = () => {
     } finally {
       setIsVerifying(false);
     }
+  };
+
+  const handleDeclineInvite = () => {
+    setVerifiedInvite(null);
+    setSelectedSourceId("");
+    setApprovalScamAck(false);
+    setRecipientError(null);
   };
 
   // Capture-side Canvas Privacy Masking pipeline
@@ -1065,7 +1089,7 @@ export const RemoteSupportView: React.FC = () => {
   };
 
   const handleApproveAndShare = async () => {
-    if (!verifiedInvite || !selectedSourceId || isApproving) return;
+    if (!verifiedInvite || !selectedSourceId || !approvalScamAck || isApproving) return;
     setIsApproving(true);
     setRecipientError(null);
     setChatMessages([]);
@@ -1102,6 +1126,7 @@ export const RemoteSupportView: React.FC = () => {
         {
           code: inviteCodeInput.trim().toUpperCase(),
           targetName: targetNameInput.trim() || "Recipient Workstation",
+          scamWarningAcknowledged: true,
           grantedScopes: {
             viewOnly: true,
             remoteControl: false,
@@ -1159,6 +1184,7 @@ export const RemoteSupportView: React.FC = () => {
         expiresAt: verifiedInvite.expiresAt,
       });
       setVerifiedInvite(null);
+      setApprovalScamAck(false);
       loadHostContext();
     } catch (err: any) {
       cleanupRecipientMedia();
@@ -1171,6 +1197,7 @@ export const RemoteSupportView: React.FC = () => {
   const handleStopRecipientSharing = async (reason = "Stopped immediately by recipient") => {
     const active = recipientSession;
     cleanupRecipientMedia();
+    setApprovalScamAck(false);
     if (active) {
       try {
         await callSupportTransport(
@@ -1573,7 +1600,7 @@ export const RemoteSupportView: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white text-rose-700 hover:bg-rose-50 text-xs font-bold shadow cursor-pointer"
             >
               <Square className="w-3.5 h-3.5 fill-current" />
-              <span>Stop Sharing</span>
+              <span>Stop Sharing Immediately</span>
             </button>
           </div>
         </div>
@@ -1607,7 +1634,11 @@ export const RemoteSupportView: React.FC = () => {
           >
             <button
               type="button"
-              onClick={() => setMode("helper")}
+              onClick={() => {
+                setMode("helper");
+                setInviteScamAck(false);
+                setApprovalScamAck(false);
+              }}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                 mode === "helper" ? "bg-[#2F5BFF] text-white shadow-sm" : "hover:bg-slate-500/10"
               }`}
@@ -1617,13 +1648,17 @@ export const RemoteSupportView: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setMode("recipient")}
+              onClick={() => {
+                setMode("recipient");
+                setInviteScamAck(false);
+                setApprovalScamAck(false);
+              }}
               className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                 mode === "recipient" ? "bg-[#2F5BFF] text-white shadow-sm" : "hover:bg-slate-500/10"
               }`}
               style={mode !== "recipient" ? { color: "var(--cs-text-secondary)" } : undefined}
             >
-              Receive Assistance (Target)
+              Get Help (Share View-Only)
             </button>
           </div>
         </div>
@@ -1664,10 +1699,44 @@ export const RemoteSupportView: React.FC = () => {
 
           {!helperSession || helperSession.state === "ENDED" ? (
             <div className="space-y-4">
+              {/* Scam Safety Interstitial — required unchecked confirmation before generating a Help Code */}
+              <div className="rounded-2xl border-2 border-amber-500/45 bg-amber-500/10 p-4 space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1.5 text-xs">
+                    <div className="text-sm font-bold text-amber-900 dark:text-amber-200">
+                      Stop if someone contacted you unexpectedly
+                    </div>
+                    <ul className="list-disc pl-4 space-y-1" style={{ color: "var(--cs-text-primary)" }}>
+                      <li>
+                        Only share your screen if <strong>YOU</strong> reached out to this person for help.
+                      </li>
+                      <li>
+                        Banks, Microsoft, government agencies, and tech support will <strong>never</strong> call, text, or email asking you to share your screen to fix a virus or issue a refund.
+                      </li>
+                      <li>
+                        Sharing always starts <strong>View-Only</strong> — they cannot click or type unless you turn on control later, and you can stop at any moment.
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+                <label className="flex items-start gap-2.5 pt-2 border-t border-amber-500/25 cursor-pointer text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                  <input
+                    type="checkbox"
+                    checked={inviteScamAck}
+                    onChange={(e) => setInviteScamAck(e.target.checked)}
+                    className="mt-0.5 accent-[#2F5BFF] shrink-0"
+                  />
+                  <span>
+                    I asked this person for help myself — nobody called, messaged, or emailed me unexpectedly asking for access.
+                  </span>
+                </label>
+              </div>
+
               <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
                 <div className="flex-1 max-w-sm space-y-1.5">
                   <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    Your Helper Display Name
+                    Your Helper Display Name (Self-Reported)
                   </label>
                   <input
                     type="text"
@@ -1680,7 +1749,7 @@ export const RemoteSupportView: React.FC = () => {
                 </div>
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    Session Expiry
+                    Help Code Expiry
                   </label>
                   <select
                     value={inviteMinutes}
@@ -1696,9 +1765,10 @@ export const RemoteSupportView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleGenerateInvite}
-                  className="px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] text-white text-xs font-medium cursor-pointer"
+                  disabled={!inviteScamAck}
+                  className="px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
                 >
-                  Generate Support Invite
+                  Create Help Code
                 </button>
               </div>
 
@@ -1734,7 +1804,7 @@ export const RemoteSupportView: React.FC = () => {
                 <div className="p-3 rounded-xl border flex items-center justify-between gap-2" style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)" }}>
                   <div>
                     <div className="text-[10px] uppercase font-medium" style={{ color: "var(--cs-text-muted)" }}>
-                      9-Digit ID &amp; SUP Invite
+                      9-Digit Help Code &amp; Invite
                     </div>
                     <div className="text-base font-bold font-mono tracking-wider text-[#2F5BFF]">
                       {helperSession.numericId || "—"}
@@ -1788,7 +1858,7 @@ export const RemoteSupportView: React.FC = () => {
                   onClick={handleEndHelperSession}
                   className="px-3.5 py-1.5 rounded-xl border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs font-medium cursor-pointer"
                 >
-                  Cancel Invite
+                  Cancel Help Code
                 </button>
               </div>
             </div>
@@ -1892,10 +1962,10 @@ export const RemoteSupportView: React.FC = () => {
         <section className="cs2-card rounded-2xl p-5 space-y-4">
           <div>
             <h3 className="text-sm font-semibold" style={{ color: "var(--cs-text-primary)" }}>
-              Recipient Console — Explicit Consent &amp; Capture-Side Privacy Mask
+              Get Help — View-Only Screen Sharing &amp; Privacy Shield
             </h3>
             <p className="text-xs mt-0.5" style={{ color: "var(--cs-text-secondary)" }}>
-              Verify the helper, pin the HTTPS SHA-256 fingerprint for LAN sessions, choose what screen/window to share, and configure real outgoing redaction masks before approving.
+              Enter your Help Code, verify who is asking to view your screen, pick one screen or app window, and hide sensitive areas before View-Only Sharing begins.
             </p>
           </div>
 
@@ -1937,7 +2007,7 @@ export const RemoteSupportView: React.FC = () => {
                 </div>
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium" style={{ color: "var(--cs-text-secondary)" }}>
-                    9-Digit ID or SUP Code
+                    Help Code (9-Digit or SUP Code)
                   </label>
                   <input
                     type="text"
@@ -1971,18 +2041,34 @@ export const RemoteSupportView: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2F5BFF] hover:bg-[#2248E0] disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
                 >
                   {isVerifying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                  <span>{isVerifying ? "Verifying Code..." : "Verify Helper"}</span>
+                  <span>{isVerifying ? "Checking Help Code..." : "Check Help Code"}</span>
                 </button>
               </div>
 
               {verifiedInvite && (
                 <div className="p-4 rounded-2xl border space-y-4" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
+                  {/* Prominent "Unexpected Caller" Scam Warning Banner */}
+                  <div className="rounded-xl border-2 border-rose-500/45 bg-rose-500/10 p-3.5 flex items-start gap-2.5">
+                    <ShieldAlert className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1 text-xs">
+                      <div className="font-bold text-rose-800 dark:text-rose-200">
+                        Did someone contact you unexpectedly? Stop and click Decline.
+                      </div>
+                      <p style={{ color: "var(--cs-text-primary)" }}>
+                        {verifiedInvite.helperIdentityNote || "Self-reported display name — not independently verified"}. Anyone can type any name here, including &quot;Bank Support&quot; or &quot;IT Helpdesk&quot;. Confirm who they are directly before approving.
+                      </p>
+                    </div>
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <ShieldCheck className="w-4 h-4 text-emerald-500" />
-                      <div className="text-xs">
-                        <span>Verified Helper: </span>
-                        <strong>{verifiedInvite.operatorName}</strong>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
+                      <div className="text-xs flex flex-wrap items-center gap-2">
+                        <span style={{ color: "var(--cs-text-secondary)" }}>Helper Display Name:</span>
+                        <strong style={{ color: "var(--cs-text-primary)" }}>{verifiedInvite.operatorName}</strong>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/35">
+                          Self-reported name — not verified
+                        </span>
                       </div>
                     </div>
                     <button
@@ -2069,15 +2155,38 @@ export const RemoteSupportView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex justify-end">
+                  {/* Fresh unchecked caller confirmation checkbox required before approving */}
+                  <div className="p-3 rounded-xl border border-amber-500/35 bg-amber-500/10">
+                    <label className="flex items-start gap-2.5 cursor-pointer text-xs font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                      <input
+                        type="checkbox"
+                        checked={approvalScamAck}
+                        onChange={(e) => setApprovalScamAck(e.target.checked)}
+                        className="mt-0.5 accent-[#2F5BFF] shrink-0"
+                      />
+                      <span>
+                        I know who this person is, I expected their request right now, and I want to let them view my screen.
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleDeclineInvite}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-rose-500/45 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-bold cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Decline / Block</span>
+                    </button>
                     <button
                       type="button"
                       onClick={handleApproveAndShare}
-                      disabled={!selectedSourceId || isApproving}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      disabled={!selectedSourceId || !approvalScamAck || isApproving}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer"
                     >
                       {isApproving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
-                      <span>{isApproving ? "Starting Protected Share..." : "Approve View-Only Screen Share"}</span>
+                      <span>{isApproving ? "Starting View-Only Sharing..." : "Approve (Start View-Only Sharing)"}</span>
                     </button>
                   </div>
                 </div>

@@ -75,6 +75,8 @@ const {
   supportInjectInputSchema,
   supportControlConsentSchema,
   supportStopSessionSchema,
+  supportCreateInviteSchema,
+  supportApproveSessionSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const crypto = require('crypto');
@@ -984,7 +986,9 @@ function setupIpc() {
 
   ipcMain.handle('support:createInvite', async (event, payload) => {
     validateSender(event);
-    const res = remoteSupportManager.createInvite(payload || {});
+    const v = validateIpcPayload(supportCreateInviteSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    const res = remoteSupportManager.createInvite(v.data);
     if (res && res.ok) {
       res.tlsFingerprint = fleetManager.getTlsFingerprint();
     }
@@ -1270,7 +1274,9 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('support:approveSession', async (event, payload) => {
     validateSender(event);
-    return remoteSupportManager.approveSession(payload || {});
+    const v = validateIpcPayload(supportApproveSessionSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.approveSession(v.data);
   });
 
   ipcMain.handle('support:getSessionState', async (event, payload) => {
