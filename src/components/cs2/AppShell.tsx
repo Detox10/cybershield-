@@ -46,6 +46,7 @@ import {
 } from "@/components/glass";
 import { OverviewDashboard } from "./OverviewDashboard";
 import { ShortcutsModal } from "./ShortcutsModal";
+import { DeepLinkConfirmModal, PendingDeepLinkInfo } from "./DeepLinkConfirmModal";
 import { Cs2Tab } from "./types";
 import { ThemeManager } from "@/tokens/themeManager";
 import { useTelemetryStore } from "@/store/telemetryStore";
@@ -164,6 +165,9 @@ export const AppShell: React.FC = () => {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [correlatedAlerts, setCorrelatedAlerts] = useState<any[]>([]);
   const [aiExplainTarget, setAiExplainTarget] = useState<{ title: string; summary: string } | null>(null);
+  const [pendingDeepLink, setPendingDeepLink] = useState<PendingDeepLinkInfo | null>(null);
+  const [deepLinkBusy, setDeepLinkBusy] = useState(false);
+  const [prefillSupportCode, setPrefillSupportCode] = useState<{ code: string; nonce: number } | null>(null);
 
   const {
     telemetryStatus,
@@ -199,6 +203,19 @@ export const AppShell: React.FC = () => {
     } catch (_) {}
 
     const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (cy?.getPendingDeepLink) {
+      cy.getPendingDeepLink()
+        .then((dl: PendingDeepLinkInfo | null) => {
+          if (dl && dl.id) setPendingDeepLink(dl);
+        })
+        .catch(() => {});
+    }
+    const unsubDeepLink = cy?.onDeepLinkPending
+      ? cy.onDeepLinkPending((dl: PendingDeepLinkInfo | null) => {
+          if (dl && dl.id) setPendingDeepLink(dl);
+        })
+      : () => {};
+
     if (cy?.getUserSettings) {
       cy.getUserSettings()
         .then((s: any) => {
@@ -213,6 +230,9 @@ export const AppShell: React.FC = () => {
         })
         .catch(() => {});
     }
+    return () => {
+      if (typeof unsubDeepLink === "function") unsubDeepLink();
+    };
   }, []);
 
   useEffect(() => {
@@ -918,7 +938,7 @@ export const AppShell: React.FC = () => {
                     <IncidentsView onOpenAlert={openAlertWithPolicy} />
                   )}
                   {activeTab === "devices" && <DevicesView />}
-                  {activeTab === "support" && <RemoteSupportView />}
+                  {activeTab === "support" && <RemoteSupportView prefillJoinCode={prefillSupportCode} />}
                   {activeTab === "compute" && <ComputePoolView />}
                   {activeTab === "security-tools" && (
                     <SecurityToolsView initialPromptAlert={aiExplainTarget} />
@@ -987,6 +1007,46 @@ export const AppShell: React.FC = () => {
 
       {/* Keyboard Shortcuts Modal */}
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      {/* Confirmation-Only External cybershield:// Link Modal (Never Auto-Acting) */}
+      <DeepLinkConfirmModal
+        pending={pendingDeepLink}
+        isSubmitting={deepLinkBusy}
+        onDismiss={async () => {
+          if (!pendingDeepLink) return;
+          setDeepLinkBusy(true);
+          try {
+            const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+            await cy?.resolveDeepLink?.({ id: pendingDeepLink.id, decision: "dismiss" });
+          } finally {
+            setPendingDeepLink(null);
+            setDeepLinkBusy(false);
+          }
+        }}
+        onReview={async () => {
+          if (!pendingDeepLink) return;
+          setDeepLinkBusy(true);
+          try {
+            const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+            const res = await cy?.resolveDeepLink?.({ id: pendingDeepLink.id, decision: "review" });
+            setPendingDeepLink(null);
+            if (res?.ok) {
+              if (res.action === "join" && res.token) {
+                setPrefillSupportCode({ code: String(res.token), nonce: Date.now() });
+                setActiveTab("support");
+              } else if (res.targetView) {
+                setActiveTab(res.targetView as Cs2Tab);
+              }
+              glassToast.info(
+                "External Link Opened for Review",
+                "Verify the sender independently before clicking Check Help Code or Approve."
+              );
+            }
+          } finally {
+            setDeepLinkBusy(false);
+          }
+        }}
+      />
     </div>
   );
 };

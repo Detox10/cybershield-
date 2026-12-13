@@ -138,4 +138,12 @@ contextBridge.exposeInMainWorld('cybershield', {
     ipcRenderer.on('window:visibility-changed', listener);
     return () => ipcRenderer.removeListener('window:visibility-changed', listener);
   },
+  getPendingDeepLink: () => ipcRenderer.invoke('app:getPendingDeepLink'),
+  resolveDeepLink: (payload) => ipcRenderer.invoke('app:resolveDeepLink', payload),
+  onDeepLinkPending: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, payload) => cb(payload);
+    ipcRenderer.on('app:deep-link-pending', listener);
+    return () => ipcRenderer.removeListener('app:deep-link-pending', listener);
+  },
 });

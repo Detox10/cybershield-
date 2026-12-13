@@ -8,6 +8,7 @@ protocol.registerSchemesAsPrivileged([
 
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const http = require('http');
 const https = require('https');
 const { getStats, getProcesses, getNetworkConnections, setPollingPaused } = require('./backend/telemetry');
@@ -78,14 +79,127 @@ const {
   supportCreateInviteSchema,
   supportApproveSessionSchema,
   retentionPruneSchema,
+  deepLinkResolutionSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
+const {
+  extractDeepLinkFromArgv,
+  parseDeepLinkUrl,
+  redactDeepLinkForAudit,
+} = require('./backend/deepLink');
 const crypto = require('crypto');
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
 
 let mainWindow;
 let pendingCaptureSelection = null;
 let isWindowHidden = process.argv.includes('--start-minimized');
 let alertLoopTimer = null;
+let pendingDeepLink = null;
+let pendingDeepLinkAuditQueued = null;
+let rendererDeepLinkReady = false;
+
+function sanitizePendingDeepLink(pending) {
+  if (!pending) return null;
+  return {
+    id: pending.id,
+    action: pending.action,
+    targetView: pending.targetView,
+    summary: pending.summary,
+    redactedDisplay: pending.redactedDisplay,
+    tokenSource: pending.tokenSource,
+    hasFragmentSecret: Boolean(pending.hasFragmentSecret),
+    source: pending.source,
+    receivedAt: pending.receivedAt,
+  };
+}
+
+function recordRedactedDeepLinkAudit(item) {
+  if (!item) return;
+  if (!persistenceStore.isReady()) {
+    pendingDeepLinkAuditQueued = item;
+    return;
+  }
+  persistenceStore.appendPolicyAudit(item).catch(() => {});
+}
+
+function handleIncomingDeepLink(rawUrl, source = 'unknown') {
+  const parsed = parseDeepLinkUrl(rawUrl);
+  const redactedUrl = redactDeepLinkForAudit(rawUrl, parsed);
+  if (!parsed.ok) {
+    recordRedactedDeepLinkAudit({
+      itemId: 'deep-link',
+      status: 'REJECTED',
+      actionLabel: 'DEEP_LINK_REJECTED',
+      details: { source, redactedUrl, error: parsed.error },
+    });
+    return { ok: false, error: parsed.error };
+  }
+
+  pendingDeepLink = {
+    ...parsed,
+    source,
+    receivedAt: new Date().toISOString(),
+  };
+  recordRedactedDeepLinkAudit({
+    itemId: 'deep-link',
+    status: 'ACKNOWLEDGED',
+    actionLabel: `DEEP_LINK_RECEIVED: cybershield://${parsed.action}`,
+    details: {
+      id: parsed.id,
+      action: parsed.action,
+      source,
+      redactedUrl,
+      redactedDisplay: parsed.redactedDisplay,
+    },
+  });
+
+  if (rendererDeepLinkReady && mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('app:deep-link-pending', sanitizePendingDeepLink(pendingDeepLink));
+    } catch (_) {}
+  }
+  return { ok: true, id: parsed.id };
+}
+
+function registerCyberShieldProtocol() {
+  if (process.env.CYBERSHIELD_DISABLE_PROTOCOL_REG === '1') return;
+  if (process.argv.some((arg) => String(arg).startsWith('--user-data-dir='))) return;
+  try {
+    const userData = path.resolve(app.getPath('userData')).toLowerCase();
+    const tempRoot = path.resolve(os.tmpdir()).toLowerCase();
+    if (userData === tempRoot || userData.startsWith(tempRoot + path.sep)) return;
+    if (process.defaultApp && process.argv.length >= 2) {
+      app.setAsDefaultProtocolClient('cybershield', process.execPath, [path.resolve(process.argv[1])]);
+    } else {
+      app.setAsDefaultProtocolClient('cybershield');
+    }
+  } catch (err) {
+    console.warn('[DeepLink] Protocol registration warning:', err.message);
+  }
+}
+
+if (gotSingleInstanceLock) {
+  app.on('second-instance', (_event, commandLine) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      if (!mainWindow.isVisible()) mainWindow.show();
+      mainWindow.focus();
+    }
+    const rawLink = extractDeepLinkFromArgv(commandLine);
+    if (rawLink) {
+      handleIncomingDeepLink(rawLink, 'second-instance');
+    }
+  });
+
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    handleIncomingDeepLink(url, 'open-url');
+  });
+}
 
 function buildStrictCspHeader(outDir = path.join(__dirname, 'out')) {
   let scriptHashes = [];
@@ -172,11 +286,18 @@ function createWindow() {
   // Load the Next.js static export using the custom app protocol
   mainWindow.webContents.on('did-finish-load', () => {
     remoteSupportManager.clearInputLocks();
+    rendererDeepLinkReady = true;
+    if (pendingDeepLink && mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.webContents.send('app:deep-link-pending', sanitizePendingDeepLink(pendingDeepLink));
+      } catch (_) {}
+    }
   });
   mainWindow.loadURL('app://-/');
   
   mainWindow.on('closed', function () {
     remoteSupportManager.clearInputLocks();
+    rendererDeepLinkReady = false;
     mainWindow = null;
   });
 }
@@ -1884,13 +2005,62 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
     remoteSupportManager.clearInMemoryState();
     return res;
   });
+
+  ipcMain.handle('app:getPendingDeepLink', async (event) => {
+    validateSender(event);
+    return sanitizePendingDeepLink(pendingDeepLink);
+  });
+
+  ipcMain.handle('app:resolveDeepLink', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(deepLinkResolutionSchema, payload);
+    if (!v.ok) return { ok: false, error: v.error };
+    const { id, decision } = v.data;
+    if (!pendingDeepLink || pendingDeepLink.id !== id) {
+      return { ok: false, error: 'Pending deep link not found or already resolved' };
+    }
+    const current = pendingDeepLink;
+    pendingDeepLink = null;
+    const eventLabel = decision === 'review' ? 'DEEP_LINK_REVIEW_OPENED' : 'DEEP_LINK_DISMISSED';
+    await persistenceStore
+      .appendPolicyAudit({
+        itemId: 'deep-link',
+        status: decision === 'review' ? 'ACKNOWLEDGED' : 'IGNORED',
+        actionLabel: `${eventLabel}: cybershield://${current.action}`,
+        details: {
+          id: current.id,
+          action: current.action,
+          decision,
+          source: current.source,
+          redactedDisplay: current.redactedDisplay,
+        },
+      })
+      .catch(() => {});
+    return {
+      ok: true,
+      decision,
+      action: current.action,
+      targetView: current.targetView,
+      token: decision === 'review' ? current.token : undefined,
+    };
+  });
 }
 
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
+  registerCyberShieldProtocol();
+  const coldDeepLink = extractDeepLinkFromArgv(process.argv);
+  if (coldDeepLink) {
+    handleIncomingDeepLink(coldDeepLink, 'cold-start');
+  }
   fleetManager.safeStorage = safeStorage;
   const prismaInstance = initDb();
   try {
     await persistenceStore.init(prismaInstance);
+    if (pendingDeepLinkAuditQueued) {
+      await persistenceStore.appendPolicyAudit(pendingDeepLinkAuditQueued).catch(() => {});
+      pendingDeepLinkAuditQueued = null;
+    }
     await computePoolManager.loadFromPersistence();
     await remoteSupportManager.loadFromPersistence();
   } catch (err) {

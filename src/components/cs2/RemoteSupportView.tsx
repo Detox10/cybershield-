@@ -191,7 +191,11 @@ async function callSupportTransport(
   return await res.json();
 }
 
-export const RemoteSupportView: React.FC = () => {
+export interface RemoteSupportViewProps {
+  prefillJoinCode?: { code: string; nonce: number } | null;
+}
+
+export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoinCode }) => {
   const [mode, setMode] = useState<SupportMode>("helper");
   const [fleetStatus, setFleetStatus] = useState<FleetListenerStatus | null>(null);
   const [isEnablingListener, setIsEnablingListener] = useState(false);
@@ -387,6 +391,17 @@ export const RemoteSupportView: React.FC = () => {
       cleanupRecipientMedia();
     };
   }, [loadHostContext, cleanupHelperPeer, cleanupRecipientMedia]);
+
+  // Never-auto-acting pre-fill from verified cybershield://join link after explicit user modal confirmation
+  useEffect(() => {
+    if (!prefillJoinCode?.code) return;
+    setMode("recipient");
+    setInviteCodeInput(prefillJoinCode.code.toUpperCase());
+    setVerifiedInvite(null);
+    setSelectedSourceId("");
+    setApprovalScamAck(false);
+    setRecipientError(null);
+  }, [prefillJoinCode]);
 
   // Countdown timers
   useEffect(() => {

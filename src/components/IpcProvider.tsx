@@ -146,6 +146,8 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/geoip/lookup" && method === "POST") data = await cy.lookupIpGeo(body);
             else if (url === "/api/report/weekly" && method === "POST") data = await cy.generateWeeklyReport();
             else if (url === "/api/vault/capability" && method === "GET") data = await cy.getVaultCapability();
+            else if (url === "/api/app/deep-link" && method === "GET") data = await cy.getPendingDeepLink?.();
+            else if (url === "/api/app/deep-link/resolve" && method === "POST") data = await cy.resolveDeepLink?.(body);
             else if (url.startsWith("/api/virustotal")) {
                 data = await cy.analyzeFile(url);
             }

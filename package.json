@@ -69,6 +69,12 @@
   "build": {
     "appId": "com.cybershield.dashboard",
     "productName": "CyberShield",
+    "protocols": [
+      {
+        "name": "CyberShield Link",
+        "schemes": ["cybershield"]
+      }
+    ],
     "asar": true,
     "afterPack": "./scripts/afterPack_fuses.js",
     "asarUnpack": [

@@ -1,5 +1,6 @@
 const net = require('net');
 const { z } = require('zod');
+const { deepLinkUrlSchema } = require('./deepLink');
 
 const nonEmptySafeStr = (max = 512) => z.string().trim().min(1).max(max);
 
@@ -220,6 +221,11 @@ const retentionPruneSchema = z.object({
   scheduled: z.boolean().optional(),
 });
 
+const deepLinkResolutionSchema = z.object({
+  id: z.string().uuid(),
+  decision: z.enum(['dismiss', 'review']),
+});
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -259,5 +265,7 @@ module.exports = {
   supportCreateInviteSchema,
   supportApproveSessionSchema,
   retentionPruneSchema,
+  deepLinkUrlSchema,
+  deepLinkResolutionSchema,
   validateIpcPayload,
 };
