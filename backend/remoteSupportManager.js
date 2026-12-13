@@ -8,6 +8,8 @@ const {
 } = require('./inviteToken');
 const {
   createEphemeralIdentity,
+  extractSdpDtlsFingerprints,
+  verifyDtlsFingerprintContinuity,
   buildChannelBindingTranscript,
   deriveSixDigitSas,
   createHelloMessage,
@@ -1281,6 +1283,92 @@ class RemoteSupportManager {
         });
       }
     });
+
+    client.on('signaling-reconnecting', (info = {}) => {
+      if (session.state === 'ENDED') return;
+      const attempt = Number(info.attempt || 1);
+      const maxAttempts = Number(info.maxAttempts || 3);
+      this.recordAudit('SESSION_RECONNECT_ATTEMPT', session, {
+        reason: `Relay signaling reconnecting (attempt ${attempt}/${maxAttempts})`,
+      });
+      this._emitV2Event({
+        event: 'signaling-reconnecting',
+        sessionId: session.sessionId,
+        roomId: session.roomId,
+        attempt,
+        maxAttempts,
+        delayMs: Number(info.delayMs || 0),
+      });
+    });
+
+    client.on('signaling-resumed', (info = {}) => {
+      if (session.state === 'ENDED') return;
+      const attempt = Number(info.attempt || 1);
+      this.recordAudit('SESSION_RECONNECTED', session, {
+        reason: `Relay signaling resumed (attempt ${attempt})`,
+      });
+      this._emitV2Event({
+        event: 'signaling-resumed',
+        sessionId: session.sessionId,
+        roomId: session.roomId,
+        attempt,
+      });
+    });
+
+    client.on('signaling-reconnect-failed', (info = {}) => {
+      if (session.state === 'ENDED') return;
+      const attempts = Number(info.attempts || 0);
+      this.recordAudit('SESSION_RECONNECT_FAILED', session, {
+        reason: `Relay signaling reconnect failed after ${attempts} attempts`,
+      });
+      this._emitV2Event({
+        event: 'signaling-reconnect-failed',
+        sessionId: session.sessionId,
+        roomId: session.roomId,
+        attempts,
+        error: info.error ? String(info.error) : 'Relay reconnect failed',
+      });
+    });
+  }
+
+  _abortForDtlsSwap(session, errorMsg) {
+    session.channelBindingFailed = true;
+    session.channelBindingVerified = false;
+    this.recordAudit('CHANNEL_BINDING_FAILED', session, {
+      reason: 'DTLS_FINGERPRINT_CHANGED_ON_ICE_RESTART',
+    });
+
+    const isHost = session.v2Role === 'host';
+    const activeClient = this.activeClients.get(session.sessionId);
+    if (activeClient) {
+      this.activeClients.delete(session.sessionId);
+      activeClient
+        .close({
+          sendAuthFail: isHost,
+          sendBye: !isHost,
+          reason: 'CHANNEL_BINDING_FAILED',
+        })
+        .catch(() => {});
+    }
+    if (session.roomId) {
+      const room = this.v2Rooms.get(session.roomId);
+      if (room) {
+        room.helperInbox.push({ type: 'error', code: 'AUTH_FAILED' });
+        room.burned = true;
+      }
+    }
+    this._emitV2Event({
+      event: 'auth_fail',
+      sessionId: session.sessionId,
+      roomId: session.roomId,
+      code: 'CHANNEL_BINDING_FAILED',
+      reason: errorMsg || 'Peer DTLS certificate changed unexpectedly during reconnection.',
+    });
+    this.stopSession({
+      sessionId: session.sessionId,
+      allowLocalOwner: true,
+      reason: errorMsg || 'DTLS certificate fingerprint changed during ICE restart (MITM suspected)',
+    });
   }
 
   _handleIncomingV2Signal(session, msg, sourceTransport = 'relay') {
@@ -1314,6 +1402,30 @@ class RemoteSupportManager {
         reason: 'Ended by peer',
       });
       return { ok: true };
+    }
+
+    // Post-binding DTLS continuity guard on offer/answer (blocks mid-session / ICE-restart MITM swaps)
+    if (
+      session.channelBindingVerified === true &&
+      (msg.type === 'offer' || msg.type === 'answer') &&
+      typeof sdpText === 'string' &&
+      sdpText.trim().length > 0 &&
+      msg.kind !== 'channel_hello'
+    ) {
+      const dtlsCheck = verifyDtlsFingerprintContinuity({
+        expectedFingerprints: session.remoteDtlsFingerprints,
+        nextSdp: sdpText,
+      });
+      if (!dtlsCheck.ok) {
+        this._abortForDtlsSwap(session, dtlsCheck.error);
+        return {
+          ok: false,
+          blocked: true,
+          code: 'CHANNEL_BINDING_FAILED',
+          reasonCode: dtlsCheck.code,
+          error: dtlsCheck.error,
+        };
+      }
     }
 
     if (msg.kind === 'session_approved' && session.v2Role === 'helper' && session.channelBindingVerified === true) {
@@ -1519,6 +1631,7 @@ class RemoteSupportManager {
       scamWarningAcknowledged,
       connectSignaling = true,
       pollIntervalMs,
+      signalingOptions = {},
     } = options || {};
 
     if (scamWarningAcknowledged !== true) {
@@ -1655,6 +1768,7 @@ class RemoteSupportManager {
       allowInsecureLocalRelay: Boolean(allowInsecureLocalRelay),
       localBindingSdp: null,
       remoteBindingSdp: null,
+      remoteDtlsFingerprints: null,
       peerHello: null,
       transcriptBytes: null,
       transcriptHashHex: null,
@@ -1692,6 +1806,7 @@ class RemoteSupportManager {
 
     if (connectSignaling && effectiveRelayUrl) {
       const client = new SupportSignalingClient({
+        ...(signalingOptions && typeof signalingOptions === 'object' ? signalingOptions : {}),
         role: 'host',
         roomId,
         relayUrl: effectiveRelayUrl,
@@ -1756,6 +1871,7 @@ class RemoteSupportManager {
       allowInsecureLocalRelay = false,
       lanTimeoutMs = 2000,
       pollIntervalMs,
+      signalingOptions = {},
     } = options || {};
 
     const parsed = parseHelperInviteInput(inviteInput, { allowInsecureLocalRelay });
@@ -1841,6 +1957,7 @@ class RemoteSupportManager {
       allowInsecureLocalRelay: Boolean(allowInsecureLocalRelay),
       localBindingSdp: null,
       remoteBindingSdp: null,
+      remoteDtlsFingerprints: null,
       peerHello: null,
       transcriptBytes: null,
       transcriptHashHex: null,
@@ -1853,6 +1970,7 @@ class RemoteSupportManager {
     };
 
     const client = new SupportSignalingClient({
+      ...(signalingOptions && typeof signalingOptions === 'object' ? signalingOptions : {}),
       role: 'helper',
       roomId,
       relayUrl: effectiveRelayUrl,
@@ -2122,6 +2240,11 @@ class RemoteSupportManager {
     session.channelBindingFailed = false;
     session.bindingMode = res.mode;
     session.requiresSasConfirmation = Boolean(res.requiresSasConfirmation);
+    try {
+      session.remoteDtlsFingerprints = extractSdpDtlsFingerprints(session.remoteBindingSdp);
+    } catch (_) {
+      session.remoteDtlsFingerprints = Array.isArray(session.dtlsFingerprints) ? session.dtlsFingerprints : [];
+    }
     if (res.autoVerified) {
       session.sasVerified = true;
     }
@@ -2235,6 +2358,65 @@ class RemoteSupportManager {
     this._persistSession(session);
     this.recordAudit('ICE_PATH_ESTABLISHED', session, { reason: `icePath=${clean}` });
     return { ok: true, status: 200, sessionId, icePath: clean };
+  }
+
+  async resumeV2Signaling({ sessionId } = {}) {
+    const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const session = cleanId ? this.sessions.get(cleanId) : null;
+    if (!session || session.state === 'ENDED') {
+      return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', error: 'Support session not found or ended' };
+    }
+    if (session.transport === 'lan') {
+      return { ok: true, status: 200, transport: 'lan', resumed: false, alreadyConnected: true };
+    }
+    const client = this.activeClients.get(cleanId);
+    if (!client) {
+      return { ok: false, status: 409, code: 'SIGNALING_NOT_CONNECTED', error: 'No active signaling client' };
+    }
+    try {
+      const res = await client.resume();
+      if (!res?.alreadyConnected) {
+        this.recordAudit('SESSION_RECONNECTED', session, { reason: 'Signaling resumed cleanly on demand' });
+      }
+      return {
+        ok: true,
+        status: 200,
+        transport: res.transport || 'relay',
+        resumed: !res.alreadyConnected,
+        alreadyConnected: Boolean(res.alreadyConnected),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 409,
+        code: err?.code || 'RESUME_FAILED',
+        error: err?.message || 'Failed to resume relay signaling',
+      };
+    }
+  }
+
+  recordReconnectOutcome({ sessionId, outcome, attempt = 0, reason = '' } = {}) {
+    const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const session = cleanId ? this.sessions.get(cleanId) : null;
+    if (!session) {
+      return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', error: 'Support session not found' };
+    }
+    const eventMap = {
+      attempt: 'SESSION_RECONNECT_ATTEMPT',
+      reconnected: 'SESSION_RECONNECTED',
+      failed: 'SESSION_RECONNECT_FAILED',
+    };
+    const eventName = eventMap[outcome];
+    if (!eventName) {
+      return { ok: false, status: 400, error: 'Invalid reconnect outcome' };
+    }
+    const cleanReason = sanitizeLabel(
+      reason || (outcome === 'reconnected' ? `Recovered after attempt ${attempt}` : `Reconnect ${outcome} (attempt ${attempt})`),
+      eventName,
+      180
+    );
+    this.recordAudit(eventName, session, { reason: cleanReason });
+    return { ok: true, status: 200, event: eventName };
   }
 }
 

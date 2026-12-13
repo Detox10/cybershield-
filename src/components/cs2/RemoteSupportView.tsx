@@ -41,6 +41,7 @@ import {
   SupportChannelBindingState,
   SupportControlPauseState,
   SupportDisplayInfo,
+  SupportReconnectState,
   SupportSessionState,
   SupportV2InviteInfo,
   SupportV2JoinInfo,
@@ -90,6 +91,14 @@ import {
   classifyStreamHealthGrade,
   StreamStatsSnapshot,
 } from "@/lib/supportStreamController";
+import {
+  RECONNECT_EXHAUSTED_NOTICE,
+  RECONNECT_GRACE_DELAY_MS,
+  createInitialReconnectState,
+  evaluateIceStateTransition,
+  advanceReconnectTimer,
+  formatReconnectBanner,
+} from "@/lib/supportReconnectController";
 
 type SupportTabMode = "recipient" | "helper";
 
@@ -373,6 +382,10 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     createAdaptiveStreamState("sharp")
   );
   const [liveStreamMetrics, setLiveStreamMetrics] = useState<LiveStreamMetrics | null>(null);
+  const [reconnectState, setReconnectState] = useState<SupportReconnectState>(() =>
+    createInitialReconnectState()
+  );
+  const [reconnectExhaustedNotice, setReconnectExhaustedNotice] = useState<string | null>(null);
 
   // WebRTC / Channel Refs
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -386,6 +399,12 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   const streamStatsSnapshotRef = useRef<StreamStatsSnapshot | null>(null);
   const streamAdaptStateRef = useRef<StreamAdaptationState>(streamAdaptState);
   streamAdaptStateRef.current = streamAdaptState;
+  const reconnectStateRef = useRef<SupportReconnectState>(reconnectState);
+  reconnectStateRef.current = reconnectState;
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const executeHostIceRestartRef = useRef<(attempt: number) => Promise<void>>(async () => {});
+  const stopRecipientSharingRef = useRef<(reason?: string) => Promise<void>>(async () => {});
+  const endHelperSessionRef = useRef<() => Promise<void>>(async () => {});
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const maskAnimRef = useRef<number | null>(null);
   const maskSourceVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -480,6 +499,16 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     };
   }, [pendingOffer]);
 
+  useEffect(() => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.setInputLock || reconnectState.status !== "reconnecting") return;
+    const lockId = "reconnect-in-progress";
+    cy.setInputLock({ lockId, locked: true, reason: "ice-reconnect-in-progress" }).catch(() => {});
+    return () => {
+      cy.setInputLock({ lockId, locked: false }).catch(() => {});
+    };
+  }, [reconnectState.status]);
+
   const loadHostContext = useCallback(async () => {
     try {
       const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
@@ -551,6 +580,13 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     const resetAdapt = createAdaptiveStreamState("sharp");
     streamAdaptStateRef.current = resetAdapt;
     setStreamAdaptState(resetAdapt);
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    const resetReconn = createInitialReconnectState();
+    reconnectStateRef.current = resetReconn;
+    setReconnectState(resetReconn);
     lastSyncedIcePathRef.current = null;
   }, [resetDataChannelRefs]);
 
@@ -599,6 +635,13 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     setControlPauseState({ paused: false, reason: null, message: null });
     setRateCapNotice(null);
     setActiveSharedDisplay(null);
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    const resetReconn = createInitialReconnectState();
+    reconnectStateRef.current = resetReconn;
+    setReconnectState(resetReconn);
     lastSyncedIcePathRef.current = null;
   }, [resetDataChannelRefs]);
 
@@ -1025,6 +1068,28 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         };
         streamAdaptStateRef.current = nextAdapt;
         setStreamAdaptState(nextAdapt);
+      } else if ((msg.type === "ice-restart-request" || msg.kind === "ice-restart-request") && role === "recipient") {
+        if (recipientSessionRef.current?.state === "ACTIVE_VIEW_ONLY" && targetPcRef.current) {
+          const curReconn = reconnectStateRef.current;
+          if (curReconn.status !== "exhausted") {
+            const nextAttempt = curReconn.status === "reconnecting" ? curReconn.attempt : 1;
+            if (curReconn.status !== "reconnecting") {
+              const nextState: SupportReconnectState = {
+                ...curReconn,
+                status: "reconnecting",
+                attempt: 1,
+                graceDeadlineMs: null,
+                startedAtMs: curReconn.startedAtMs ?? Date.now(),
+                lastAttemptAtMs: Date.now(),
+                nextDelayMs: 1000,
+                lastReason: "Peer requested ICE restart",
+              };
+              reconnectStateRef.current = nextState;
+              setReconnectState(nextState);
+            }
+            await executeHostIceRestartRef.current(nextAttempt);
+          }
+        }
       } else if (msg.kind === "file-offer") {
         const xIdx = Number.isInteger(Number(msg.xferIndex)) ? Number(msg.xferIndex) : 0;
         const pc = role === "recipient" ? targetPcRef.current : helperPcRef.current;
@@ -1261,6 +1326,218 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     return () => clearInterval(timer);
   }, [mode, helperSession?.state, helperSession?.sessionId, recipientSession?.state, recipientSession?.sessionId, helperVideoConnected, sendCtlJson]);
 
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
+
+  const executeHostIceRestart = useCallback(
+    async (attempt: number) => {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const activeRec = recipientSessionRef.current;
+      const pc = targetPcRef.current;
+      if (!activeRec || activeRec.state !== "ACTIVE_VIEW_ONLY" || !pc) return;
+
+      try {
+        await cy?.releaseAllSupportInput?.({ reason: "ICE_RECONNECTING" }).catch(() => {});
+        await cy?.recordSupportReconnectEvent?.({
+          sessionId: activeRec.sessionId,
+          outcome: "attempt",
+          attempt,
+          reason: `ICE restart attempt ${attempt}`,
+        }).catch(() => {});
+
+        if (activeRec.transport === "relay" && !activeRec.isLegacy) {
+          await cy?.resumeV2Signaling?.({ sessionId: activeRec.sessionId }).catch(() => {});
+          if (cy?.fetchSupportV2Turn && typeof pc.setConfiguration === "function") {
+            try {
+              const turnRes = await cy.fetchSupportV2Turn({ sessionId: activeRec.sessionId });
+              if (turnRes?.ok && Array.isArray(turnRes.iceServers) && turnRes.iceServers.length > 0) {
+                pc.setConfiguration(
+                  buildRtcConfiguration({
+                    iceServers: [...turnRes.iceServers, ...iceServers],
+                    privacyRelayOnly: Boolean(v2InviteRef.current?.privacyRelayOnly),
+                  })
+                );
+              }
+            } catch (_) {}
+          }
+        }
+
+        if (typeof pc.createOffer === "function") {
+          const restartOffer = await pc.createOffer({ iceRestart: true });
+          await pc.setLocalDescription(restartOffer);
+          if (restartOffer.sdp && !activeRec.isLegacy && cy?.sendSupportV2Signal) {
+            await cy.sendSupportV2Signal({
+              sessionId: activeRec.sessionId,
+              type: "offer",
+              stage: "media",
+              sdp: restartOffer.sdp,
+            });
+          }
+        }
+      } catch (_) {}
+    },
+    [iceServers]
+  );
+
+  executeHostIceRestartRef.current = executeHostIceRestart;
+
+  const runReconnectAction = useCallback(
+    async (role: SupportTabMode, pc: RTCPeerConnection, nextState: SupportReconnectState, action: string) => {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      const activeSid =
+        role === "recipient"
+          ? recipientSessionRef.current?.sessionId
+          : helperSessionRef.current?.sessionId;
+
+      if (action === "CANCEL_GRACE") {
+        clearReconnectTimer();
+        reconnectStateRef.current = nextState;
+        setReconnectState(nextState);
+        return;
+      }
+
+      if (action === "SCHEDULE_GRACE") {
+        clearReconnectTimer();
+        reconnectStateRef.current = nextState;
+        setReconnectState(nextState);
+        reconnectTimerRef.current = setTimeout(() => {
+          const stepped = advanceReconnectTimer(reconnectStateRef.current, Date.now());
+          runReconnectAction(role, pc, stepped.state, stepped.action);
+        }, RECONNECT_GRACE_DELAY_MS);
+        return;
+      }
+
+      if (action === "TRIGGER_ICE_RESTART") {
+        clearReconnectTimer();
+        reconnectStateRef.current = nextState;
+        setReconnectState(nextState);
+
+        if (role === "recipient") {
+          await executeHostIceRestart(nextState.attempt);
+        } else {
+          heldInputTrackerRef.current.clear();
+          if (activeSid) {
+            await cy?.recordSupportReconnectEvent?.({
+              sessionId: activeSid,
+              outcome: "attempt",
+              attempt: nextState.attempt,
+              reason: `Helper detected interruption (attempt ${nextState.attempt})`,
+            }).catch(() => {});
+            if (helperSessionRef.current?.transport === "relay") {
+              await cy?.resumeV2Signaling?.({ sessionId: activeSid }).catch(() => {});
+            }
+          }
+          sendCtlJson({ kind: "ice-restart-request", type: "ice-restart-request", attempt: nextState.attempt });
+        }
+
+        const waitMs = Math.max(1500, Number(nextState.nextDelayMs || 2500) + 4000);
+        reconnectTimerRef.current = setTimeout(() => {
+          const cur = reconnectStateRef.current;
+          if (cur.status !== "reconnecting") return;
+          const stepped = advanceReconnectTimer(cur, Date.now());
+          runReconnectAction(role, pc, stepped.state, stepped.action);
+        }, waitMs);
+        return;
+      }
+
+      if (action === "RECOVERED") {
+        clearReconnectTimer();
+        const prevAttempt = reconnectStateRef.current.attempt || 1;
+        reconnectStateRef.current = nextState;
+        setReconnectState(nextState);
+        if (role === "recipient") {
+          const activeRec = recipientSessionRef.current;
+          if (activeRec && activeRec.state === "ACTIVE_VIEW_ONLY") {
+            const disp = activeSharedDisplayRef.current;
+            const qSnap = streamAdaptStateRef.current;
+            sendCtlJson({
+              kind: "control-state",
+              type: "control-state",
+              allowed: activeRec.remoteControlAllowed,
+              controlEpoch: activeRec.controlEpoch,
+              activeDisplayId: disp?.displayId || null,
+              activeDisplayLabel: disp?.label || null,
+              displayDisconnected: Boolean(disp?.disconnected),
+            });
+            sendCtlJson({
+              kind: "quality-state",
+              type: "quality-state",
+              preset: qSnap.preset,
+              activeBitrateKbps: qSnap.currentBitrateKbps,
+              activeMaxFps: qSnap.currentMaxFps,
+              adapted: qSnap.adapted,
+            });
+            await cy?.recordSupportReconnectEvent?.({
+              sessionId: activeRec.sessionId,
+              outcome: "reconnected",
+              attempt: prevAttempt,
+              reason: `Recovered connection after attempt ${prevAttempt}`,
+            }).catch(() => {});
+          }
+        } else if (activeSid) {
+          await cy?.recordSupportReconnectEvent?.({
+            sessionId: activeSid,
+            outcome: "reconnected",
+            attempt: prevAttempt,
+            reason: `Helper connection recovered after attempt ${prevAttempt}`,
+          }).catch(() => {});
+        }
+        return;
+      }
+
+      if (action === "TEARDOWN_SESSION") {
+        clearReconnectTimer();
+        reconnectStateRef.current = nextState;
+        setReconnectState(nextState);
+        if (activeSid) {
+          await cy?.recordSupportReconnectEvent?.({
+            sessionId: activeSid,
+            outcome: "failed",
+            attempt: nextState.attempt,
+            reason: "Exhausted max reconnect attempts",
+          }).catch(() => {});
+        }
+        if (role === "recipient") {
+          await stopRecipientSharingRef.current(RECONNECT_EXHAUSTED_NOTICE);
+          setReconnectExhaustedNotice(RECONNECT_EXHAUSTED_NOTICE);
+        } else {
+          await endHelperSessionRef.current();
+          setReconnectExhaustedNotice(RECONNECT_EXHAUSTED_NOTICE);
+        }
+      }
+    },
+    [clearReconnectTimer, executeHostIceRestart, sendCtlJson]
+  );
+
+  const attachPeerReconnectListeners = useCallback(
+    (pc: RTCPeerConnection, role: SupportTabMode) => {
+      const handleIceChange = () => {
+        const isActive =
+          role === "recipient"
+            ? recipientSessionRef.current?.state === "ACTIVE_VIEW_ONLY"
+            : helperSessionRef.current?.state === "ACTIVE_VIEW_ONLY";
+        if (!isActive) return;
+
+        const { state: nextState, action } = evaluateIceStateTransition(reconnectStateRef.current, {
+          iceConnectionState: pc.iceConnectionState,
+          connectionState: pc.connectionState,
+          nowMs: Date.now(),
+        });
+        if (action !== "NONE") {
+          runReconnectAction(role, pc, nextState, action);
+        }
+      };
+
+      pc.oniceconnectionstatechange = handleIceChange;
+      pc.onconnectionstatechange = handleIceChange;
+    },
+    [runReconnectAction]
+  );
+
   // --- Stage 1/2 v2 Push Event Handler (`support:v2-event`) ---
   useEffect(() => {
     const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
@@ -1308,6 +1585,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
             );
             targetPcRef.current = pc;
             attachNegotiatedChannels(pc, "recipient");
+            attachPeerReconnectListeners(pc, "recipient");
 
             pc.onicecandidate = async (ev) => {
               if (ev.candidate) {
@@ -1384,6 +1662,23 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
             }
           } else if (frame.type === "ice" && frame.candidate && pc) {
             await pc.addIceCandidate(new RTCIceCandidate(frame.candidate)).catch(() => {});
+          }
+          return;
+        }
+
+        if (
+          evt.event === "signaling-reconnecting" ||
+          evt.event === "signaling-resumed" ||
+          evt.event === "signaling-reconnect-failed"
+        ) {
+          if (evt.event === "signaling-reconnect-failed" && !recipientSessionRef.current) {
+            cleanupRecipientMedia();
+            setRecipientError(
+              translateSupportError(evt.error, "Signaling connection was lost. Please create a new help invite.")
+            );
+            setV2Invite(null);
+            setPeerConnectedVia(null);
+            setPeerDisplayName(null);
           }
           return;
         }
@@ -1492,6 +1787,25 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
           return;
         }
 
+        if (
+          evt.event === "signaling-reconnecting" ||
+          evt.event === "signaling-resumed" ||
+          evt.event === "signaling-reconnect-failed"
+        ) {
+          if (
+            evt.event === "signaling-reconnect-failed" &&
+            (!helperSessionRef.current || helperSessionRef.current.state !== "ACTIVE_VIEW_ONLY")
+          ) {
+            cleanupHelperPeer();
+            setV2JoinInfo(null);
+            setHelperSession(null);
+            setHelperError(
+              translateSupportError(evt.error, "Signaling connection was lost. Ask for a new help invite.")
+            );
+          }
+          return;
+        }
+
         if (evt.event === "room_burned" || evt.event === "auth_fail" || evt.event === "tls_pin_mismatch" || evt.event === "bye") {
           const codeMap: Record<string, string> = {
             room_burned: "ROOM_BURNED",
@@ -1515,6 +1829,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     };
   }, [
     attachNegotiatedChannels,
+    attachPeerReconnectListeners,
     cleanupHelperPeer,
     cleanupRecipientMedia,
     iceServers,
@@ -1595,6 +1910,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   // --- GET HELP (RECIPIENT) ACTIONS ---
   const handleCreateV2HelpInvite = async () => {
     setRecipientError(null);
+    setReconnectExhaustedNotice(null);
     if (!inviteScamAck) {
       setRecipientError("Please confirm the scam safety check before creating a help invite.");
       return;
@@ -1959,7 +2275,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   };
 
   const handleStopRecipientSharing = async (reason = "Stopped immediately by recipient") => {
-    const active = recipientSession;
+    const active = recipientSession || recipientSessionRef.current;
     cleanupRecipientMedia();
     setApprovalScamAck(false);
     setSasConfirmed(false);
@@ -1985,6 +2301,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     }
     loadHostContext();
   };
+  stopRecipientSharingRef.current = handleStopRecipientSharing;
 
   const handleToggleRecipientControl = async (nextAllowed: boolean) => {
     if (!recipientSession) return;
@@ -2201,6 +2518,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     const cleanInput = joinInput.trim();
     if (!cleanInput || isJoining) return;
     setHelperError(null);
+    setReconnectExhaustedNotice(null);
     setIsJoining(true);
     cleanupHelperPeer();
     setChatMessages([]);
@@ -2240,6 +2558,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       );
       helperPcRef.current = pc;
       attachNegotiatedChannels(pc, "helper");
+      attachPeerReconnectListeners(pc, "helper");
 
       pc.ontrack = (ev) => {
         if (remoteVideoRef.current && ev.streams[0]) {
@@ -2292,7 +2611,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   };
 
   const handleEndHelperSession = async () => {
-    const active = helperSession;
+    const active = helperSession || helperSessionRef.current;
     cleanupHelperPeer();
     setV2JoinInfo(null);
     setHelperBinding({ status: "idle" });
@@ -2303,6 +2622,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     }
     loadHostContext();
   };
+  endHelperSessionRef.current = handleEndHelperSession;
 
   // --- Shared Chat & File Transfer Handlers ---
   const handleSendChat = (e: React.FormEvent) => {
@@ -2434,7 +2754,14 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   };
 
   const handleVideoMouseMove = (e: React.MouseEvent<HTMLVideoElement>) => {
-    if (!helperSession?.remoteControlAllowed || !helperVideoConnected || controlPauseState.paused) return;
+    if (
+      !helperSession?.remoteControlAllowed ||
+      !helperVideoConnected ||
+      controlPauseState.paused ||
+      reconnectState.status === "reconnecting"
+    ) {
+      return;
+    }
     const norm = computeVideoContentNormalizedPoint({
       clientX: e.clientX,
       clientY: e.clientY,
@@ -2455,7 +2782,14 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   };
 
   const handleVideoMouseDown = (e: React.MouseEvent<HTMLVideoElement>) => {
-    if (!helperSession?.remoteControlAllowed || !helperVideoConnected || controlPauseState.paused) return;
+    if (
+      !helperSession?.remoteControlAllowed ||
+      !helperVideoConnected ||
+      controlPauseState.paused ||
+      reconnectState.status === "reconnecting"
+    ) {
+      return;
+    }
     e.currentTarget.focus();
     const b = mapDomMouseButton(e.button);
     if (!b) return;
@@ -2493,7 +2827,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       videoHeight: e.currentTarget.videoHeight,
     });
     heldInputTrackerRef.current.trackButton(b, false);
-    if (controlPauseState.paused) return;
+    if (controlPauseState.paused || reconnectState.status === "reconnecting") return;
     sendV3InputOp(
       buildMouseButtonOp({
         b,
@@ -2508,7 +2842,14 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   };
 
   const handleVideoWheel = (e: React.WheelEvent<HTMLVideoElement>) => {
-    if (!helperSession?.remoteControlAllowed || !helperVideoConnected || controlPauseState.paused) return;
+    if (
+      !helperSession?.remoteControlAllowed ||
+      !helperVideoConnected ||
+      controlPauseState.paused ||
+      reconnectState.status === "reconnecting"
+    ) {
+      return;
+    }
     const norm = computeVideoContentNormalizedPoint({
       clientX: e.clientX,
       clientY: e.clientY,
@@ -2551,14 +2892,14 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       if (builtUp.ok && builtUp.payload.op === "key") {
         e.preventDefault();
         heldInputTrackerRef.current.trackKey(builtUp.payload.code, false);
-        if (!controlPauseState.paused) {
+        if (!controlPauseState.paused && reconnectState.status !== "reconnecting") {
           sendV3InputOp(builtUp.payload);
         }
       }
       return;
     }
 
-    if (controlPauseState.paused) return;
+    if (controlPauseState.paused || reconnectState.status === "reconnecting") return;
     const built = buildKeyOrTextOp({
       event: {
         code: e.code,
@@ -2889,6 +3230,37 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
               <span>Stop Sharing Immediately</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Live Reconnect Progress Banner (Visible on Both Peers) */}
+      {(recipientSession?.state === "ACTIVE_VIEW_ONLY" || helperSession?.state === "ACTIVE_VIEW_ONLY") &&
+        (reconnectState.status === "reconnecting" || reconnectState.status === "grace_wait") && (
+          <div
+            role="status"
+            data-testid="support-reconnect-banner"
+            className="rounded-2xl border-2 border-amber-500/50 bg-amber-500/15 px-4 py-3 flex items-center gap-3 text-xs font-semibold text-amber-900 dark:text-amber-200"
+          >
+            <Loader2 className="w-4 h-4 animate-spin text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>{formatReconnectBanner(reconnectState)}</span>
+          </div>
+        )}
+
+      {/* Reconnect Exhaustion Teardown Notice */}
+      {reconnectExhaustedNotice && (
+        <div
+          role="alert"
+          data-testid="support-reconnect-exhausted"
+          className="rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 flex items-center justify-between gap-3 text-xs font-semibold text-rose-700 dark:text-rose-300"
+        >
+          <span>{reconnectExhaustedNotice}</span>
+          <button
+            type="button"
+            onClick={() => setReconnectExhaustedNotice(null)}
+            className="text-[11px] underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 

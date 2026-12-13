@@ -589,6 +589,19 @@ class InputBridge extends EventEmitter {
     };
   }
 
+  releaseAll(reason = 'MANUAL') {
+    const droppedCoalesced = this._clearPendingMove();
+    if (this._ready && this._child) {
+      this._writeLine({ op: 'relall' });
+    }
+    return {
+      ok: true,
+      reason: String(reason || 'MANUAL'),
+      controlEpoch: this._currentEpoch,
+      droppedCoalesced,
+    };
+  }
+
   revokeSync(nextEpoch = null) {
     const droppedCoalesced = this._clearPendingMove();
     const target =

@@ -109,6 +109,8 @@ const {
   supportNetworkSettingsSchema,
   supportWebRtcPolicySchema,
   supportTestRelaySchema,
+  supportReleaseAllInputSchema,
+  supportReconnectEventSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const {
@@ -1810,6 +1812,27 @@ function setupIpc() {
     const v = validateIpcPayload(supportUpdateIcePathSchema, payload);
     if (!v.ok) return { ...v, status: 400 };
     return remoteSupportManager.updateIcePath(v.data);
+  });
+
+  ipcMain.handle('support:resumeV2Signaling', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportSessionIdOnlySchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.resumeV2Signaling(v.data);
+  });
+
+  ipcMain.handle('support:releaseAllInput', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportReleaseAllInputSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return inputBridge.releaseAll(v.data.reason);
+  });
+
+  ipcMain.handle('support:recordReconnectEvent', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportReconnectEventSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.recordReconnectOutcome(v.data);
   });
 
   ipcMain.handle('support:getNetworkSettings', async (event) => {

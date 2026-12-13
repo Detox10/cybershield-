@@ -244,11 +244,58 @@ function verifyPeerHelloAuth({ transcriptBytes, remotePub, authMsg, secretK }) {
   };
 }
 
+function verifyDtlsFingerprintContinuity({ expectedFingerprints, nextSdp }) {
+  const expectedSet = new Set(
+    (Array.isArray(expectedFingerprints) ? expectedFingerprints : [])
+      .map((fp) => normalizeColonFingerprint(fp))
+      .filter(Boolean)
+  );
+  if (expectedSet.size === 0) {
+    return {
+      ok: false,
+      code: 'DTLS_FINGERPRINT_CHANGED',
+      error: 'Missing baseline peer DTLS fingerprint for session continuity check.',
+    };
+  }
+
+  let actualFingerprints;
+  try {
+    actualFingerprints = extractSdpDtlsFingerprints(nextSdp);
+  } catch (_) {
+    return {
+      ok: false,
+      code: 'DTLS_FINGERPRINT_CHANGED',
+      error: 'Peer DTLS certificate changed unexpectedly during reconnection.',
+    };
+  }
+
+  if (actualFingerprints.length === 0) {
+    return {
+      ok: false,
+      code: 'DTLS_FINGERPRINT_CHANGED',
+      error: 'Peer DTLS certificate changed unexpectedly during reconnection.',
+    };
+  }
+
+  for (const fp of actualFingerprints) {
+    if (!expectedSet.has(fp)) {
+      return {
+        ok: false,
+        code: 'DTLS_FINGERPRINT_CHANGED',
+        error: 'Peer DTLS certificate changed unexpectedly during reconnection.',
+      };
+    }
+  }
+
+  return { ok: true, fingerprints: actualFingerprints };
+}
+
 module.exports = {
   sanitizePeerName,
   normalizeColonFingerprint,
   createEphemeralIdentity,
   extractSdpDtlsFingerprints,
+  verifyDtlsFingerprintContinuity,
   buildChannelBindingTranscript,
   deriveSixDigitSas,
   createHelloMessage,

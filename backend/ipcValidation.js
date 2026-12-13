@@ -595,6 +595,17 @@ const supportTestRelaySchema = z.object({
   relayUrl: z.string().trim().max(256).optional(),
 });
 
+const supportReleaseAllInputSchema = z.object({
+  reason: z.string().trim().min(1).max(120).optional().default('ICE_RECONNECTING'),
+}).optional().default({ reason: 'ICE_RECONNECTING' });
+
+const supportReconnectEventSchema = z.object({
+  sessionId: nonEmptySafeStr(128),
+  outcome: z.enum(['attempt', 'reconnected', 'failed']),
+  attempt: z.number().int().min(0).max(10).optional().default(0),
+  reason: z.string().trim().max(240).optional().default(''),
+});
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -657,5 +668,7 @@ module.exports = {
   supportNetworkSettingsSchema,
   supportWebRtcPolicySchema,
   supportTestRelaySchema,
+  supportReleaseAllInputSchema,
+  supportReconnectEventSchema,
   validateIpcPayload,
 };

@@ -484,3 +484,21 @@ export interface StreamAdaptationState {
   lastChangeAtMs: number;
   adapted: boolean;
 }
+
+export type SupportReconnectStatus =
+  | "idle"
+  | "grace_wait"
+  | "reconnecting"
+  | "recovered"
+  | "exhausted";
+
+export interface SupportReconnectState {
+  status: SupportReconnectStatus;
+  attempt: number;
+  maxAttempts: number;
+  graceDeadlineMs: number | null;
+  startedAtMs: number | null;
+  lastAttemptAtMs: number | null;
+  nextDelayMs: number | null;
+  lastReason: string | null;
+}

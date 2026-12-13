@@ -122,6 +122,9 @@ contextBridge.exposeInMainWorld('cybershield', {
   injectSupportInput: (payload) => ipcRenderer.invoke('support:injectInput', payload),
   getInputBridgeStatus: () => ipcRenderer.invoke('support:getInputBridgeStatus'),
   getSupportDisplays: () => ipcRenderer.invoke('support:getDisplays'),
+  resumeV2Signaling: (payload) => ipcRenderer.invoke('support:resumeV2Signaling', payload),
+  releaseAllSupportInput: (payload) => ipcRenderer.invoke('support:releaseAllInput', payload),
+  recordSupportReconnectEvent: (payload) => ipcRenderer.invoke('support:recordReconnectEvent', payload),
   onSupportControlPauseChanged: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const listener = (_event, state) => cb(state);

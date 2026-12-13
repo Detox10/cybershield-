@@ -10,6 +10,16 @@ const MAX_SIGNAL_FRAME_BYTES = 16384;
 const DEFAULT_HTTP_TIMEOUT_MS = 5000;
 const DEFAULT_LAN_TIMEOUT_MS = 2000;
 const DEFAULT_LAN_POLL_INTERVAL_MS = 150;
+const DEFAULT_MAX_RESUME_ATTEMPTS = 3;
+const DEFAULT_RESUME_BACKOFF_MS = [1000, 2000, 4000];
+const TERMINAL_WS_CLOSE_CODES = new Set([1000, 4401, 4403, 4409, 4410, 4413]);
+const TERMINAL_ERROR_CODES = new Set([
+  'ROOM_BURNED',
+  'ROOM_EXPIRED',
+  'INVALID_RESUME_TOKEN',
+  'INVALID_HOST_CAP',
+  'AUTH_FAILED',
+]);
 const ALLOWED_OUTBOUND_SIGNAL_TYPES = new Set(['offer', 'answer', 'ice', 'bye', 'auth_fail']);
 const FORBIDDEN_RELAY_KEYS = new Set([
   'k',
@@ -265,7 +275,21 @@ class SupportSignalingClient extends EventEmitter {
     this._lanSinceIndex = 0;
     this._lanPollInFlight = false;
     this.pollIntervalMs = Number(options.pollIntervalMs) > 20 ? Number(options.pollIntervalMs) : DEFAULT_LAN_POLL_INTERVAL_MS;
+    this.autoResume = options.autoResume !== undefined ? Boolean(options.autoResume) : true;
+    this.maxResumeAttempts = Number.isInteger(options.maxResumeAttempts) && options.maxResumeAttempts >= 0
+      ? options.maxResumeAttempts
+      : DEFAULT_MAX_RESUME_ATTEMPTS;
+    this.resumeBackoffMs = Array.isArray(options.resumeBackoffMs) && options.resumeBackoffMs.length > 0
+      ? options.resumeBackoffMs.map((n) => Math.max(10, Number(n) || 1000))
+      : DEFAULT_RESUME_BACKOFF_MS;
+    this.connectTimeoutMs = Number(options.connectTimeoutMs) > 0 ? Number(options.connectTimeoutMs) : DEFAULT_HTTP_TIMEOUT_MS;
     this.closed = false;
+    this._closing = false;
+    this._resumeAttempt = 0;
+    this._resumeTimer = null;
+    this._resumeTimerResolve = null;
+    this._resumePromise = null;
+    this._resumeLoopPromise = null;
   }
 
   static async createRelayRoom({ relayUrl, roomFormat = '9digit', allowInsecureLocalRelay = false, timeoutMs = DEFAULT_HTTP_TIMEOUT_MS } = {}) {
@@ -284,7 +308,249 @@ class SupportSignalingClient extends EventEmitter {
     };
   }
 
-  async connectRelay({ relayUrl, roomId, role, hostCap = null, displayName = 'Remote Helper', allowInsecureLocalRelay = false, timeoutMs = DEFAULT_HTTP_TIMEOUT_MS } = {}) {
+  async _openRelaySocket({ wsEndpoint, handshakeFrame, expectType, timeoutMs }) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const ws = new WebSocket(wsEndpoint);
+      this.ws = ws;
+
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { ws.terminate(); } catch (_) {}
+          reject(Object.assign(new Error('Relay WebSocket handshake timed out'), {
+            code: expectType === 'resumed' ? 'RELAY_RESUME_TIMEOUT' : 'RELAY_JOIN_TIMEOUT',
+          }));
+        }
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+
+      const failHandshake = (err) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+
+      ws.on('open', () => {
+        try {
+          ws.send(JSON.stringify(handshakeFrame));
+        } catch (err) {
+          failHandshake(err);
+        }
+      });
+
+      ws.on('message', (data) => {
+        let msg;
+        try {
+          msg = JSON.parse(Buffer.isBuffer(data) ? data.toString('utf8') : String(data));
+        } catch (_) {
+          return;
+        }
+        if (!msg || typeof msg !== 'object') return;
+
+        if (!settled) {
+          if (msg.type === expectType) {
+            clearTimeout(timer);
+            settled = true;
+            this.transport = 'relay';
+            this.memberToken = msg.memberToken || this.memberToken;
+            this.resumeToken = msg.resumeToken || this.resumeToken;
+            this.expiresAt = msg.expiresAt || this.expiresAt;
+            resolve({
+              ok: true,
+              transport: 'relay',
+              roomId: this.roomId,
+              role: this.role,
+              memberToken: this.memberToken,
+              expiresAt: this.expiresAt,
+            });
+            return;
+          }
+          if (msg.type === 'error') {
+            failHandshake(Object.assign(new Error(msg.code || 'Relay handshake rejected'), {
+              code: msg.code || 'RELAY_JOIN_REJECTED',
+            }));
+            return;
+          }
+        }
+
+        this._handleIncomingFrame(msg);
+      });
+
+      ws.on('close', (code, reasonBuf) => {
+        const reason = reasonBuf ? reasonBuf.toString('utf8') : '';
+        if (!settled) {
+          const errCode = reason || `WS_${code}`;
+          failHandshake(Object.assign(new Error(`Relay connection closed during handshake (${errCode})`), {
+            code: errCode,
+            wsCode: code,
+          }));
+          return;
+        }
+        if (this.ws === ws) {
+          this.ws = null;
+        }
+        this.emit('close', { code, reason, transport: 'relay' });
+        this._maybeStartAutoResume(code, reason);
+      });
+
+      ws.on('error', (err) => {
+        if (!settled) {
+          failHandshake(err);
+          return;
+        }
+        this.emit('error', err);
+      });
+    });
+  }
+
+  _cancelResumeTimer() {
+    if (this._resumeTimer) {
+      clearTimeout(this._resumeTimer);
+      this._resumeTimer = null;
+    }
+    if (this._resumeTimerResolve) {
+      const fn = this._resumeTimerResolve;
+      this._resumeTimerResolve = null;
+      fn();
+    }
+  }
+
+  _waitBackoff(ms) {
+    return new Promise((resolve) => {
+      if (this.closed || this._closing) {
+        resolve();
+        return;
+      }
+      this._resumeTimerResolve = resolve;
+      this._resumeTimer = setTimeout(() => {
+        this._resumeTimer = null;
+        this._resumeTimerResolve = null;
+        resolve();
+      }, ms);
+      if (typeof this._resumeTimer.unref === 'function') this._resumeTimer.unref();
+    });
+  }
+
+  _maybeStartAutoResume(wsCode, reason = '') {
+    if (
+      this.closed ||
+      this._closing ||
+      !this.autoResume ||
+      !this.resumeToken ||
+      !this.relayUrl ||
+      !this.roomId ||
+      TERMINAL_WS_CLOSE_CODES.has(wsCode) ||
+      TERMINAL_ERROR_CODES.has(String(reason || '').trim())
+    ) {
+      return;
+    }
+    if (this._resumeLoopPromise) return;
+    if (this.maxResumeAttempts <= 0) {
+      this.emit('signaling-reconnect-failed', {
+        attempts: 0,
+        error: reason || `WS_${wsCode}`,
+      });
+      return;
+    }
+
+    this._resumeLoopPromise = (async () => {
+      let lastErr = null;
+      while (!this.closed && !this._closing && this._resumeAttempt < this.maxResumeAttempts) {
+        this._resumeAttempt += 1;
+        const attempt = this._resumeAttempt;
+        const delayMs = this.resumeBackoffMs[Math.min(attempt - 1, this.resumeBackoffMs.length - 1)] || 1000;
+        this.emit('signaling-reconnecting', {
+          attempt,
+          maxAttempts: this.maxResumeAttempts,
+          delayMs,
+          reason: reason || `WS_${wsCode}`,
+        });
+
+        await this._waitBackoff(delayMs);
+        if (this.closed || this._closing) break;
+        if (this.ws && this.ws.readyState === 1) {
+          this._resumeAttempt = 0;
+          this.emit('signaling-resumed', { attempt, roomId: this.roomId });
+          return;
+        }
+
+        try {
+          await this.resume({ timeoutMs: this.connectTimeoutMs });
+          this._resumeAttempt = 0;
+          this.emit('signaling-resumed', { attempt, roomId: this.roomId });
+          return;
+        } catch (err) {
+          lastErr = err;
+          if (
+            (err && TERMINAL_WS_CLOSE_CODES.has(err.wsCode)) ||
+            (err && TERMINAL_ERROR_CODES.has(err.code))
+          ) {
+            break;
+          }
+        }
+      }
+
+      if (!this.closed && !this._closing) {
+        this.emit('signaling-reconnect-failed', {
+          attempts: this._resumeAttempt,
+          error: lastErr ? lastErr.message : (reason || `WS_${wsCode}`),
+          code: lastErr?.code || reason || `WS_${wsCode}`,
+        });
+      }
+    })();
+
+    this._resumeLoopPromise.finally(() => {
+      this._resumeLoopPromise = null;
+    });
+  }
+
+  async resume({ timeoutMs = this.connectTimeoutMs } = {}) {
+    if (this.closed || this._closing) {
+      throw Object.assign(new Error('Signaling transport is closed'), { code: 'TRANSPORT_CLOSED' });
+    }
+    if (this.transport === 'lan') {
+      return { ok: true, transport: 'lan', roomId: this.roomId, role: this.role, alreadyConnected: true };
+    }
+    if (this.ws && this.ws.readyState === 1) {
+      return { ok: true, transport: 'relay', roomId: this.roomId, role: this.role, alreadyConnected: true };
+    }
+    if (!this.relayUrl || !this.roomId || !this.resumeToken) {
+      throw Object.assign(new Error('Relay resume requires active roomId and resumeToken'), {
+        code: 'RESUME_UNAVAILABLE',
+      });
+    }
+    if (this._resumePromise) {
+      return this._resumePromise;
+    }
+
+    const { wsBase } = normalizeRelayUrls(this.relayUrl, { allowInsecureLocalRelay: this.allowInsecureLocalRelay });
+    const wsEndpoint = `${wsBase}/v1/rooms/${encodeURIComponent(this.roomId)}`;
+    const promise = this._openRelaySocket({
+      wsEndpoint,
+      handshakeFrame: {
+        type: 'resume',
+        role: this.role,
+        resumeToken: this.resumeToken,
+      },
+      expectType: 'resumed',
+      timeoutMs,
+    });
+    this._resumePromise = promise;
+    try {
+      const res = await promise;
+      this._resumeAttempt = 0;
+      return res;
+    } finally {
+      if (this._resumePromise === promise) {
+        this._resumePromise = null;
+      }
+    }
+  }
+
+  async connectRelay({ relayUrl, roomId, role, hostCap = null, displayName = 'Remote Helper', allowInsecureLocalRelay = false, timeoutMs = this.connectTimeoutMs } = {}) {
     const targetRelay = relayUrl || this.relayUrl;
     const allowInsecure = allowInsecureLocalRelay || this.allowInsecureLocalRelay;
     const { wsBase } = normalizeRelayUrls(targetRelay, { allowInsecureLocalRelay: allowInsecure });
@@ -298,93 +564,19 @@ class SupportSignalingClient extends EventEmitter {
     if (hostCap) this.hostCap = hostCap;
     if (displayName) this.displayName = displayName;
     this.closed = false;
+    this._closing = false;
+    this._resumeAttempt = 0;
 
     const wsEndpoint = `${wsBase}/v1/rooms/${encodeURIComponent(targetRoom)}`;
+    const handshakeFrame = effectiveRole === 'host'
+      ? { type: 'join', role: 'host', hostCap: this.hostCap }
+      : { type: 'join', role: 'helper', displayName: this.displayName };
 
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const ws = new WebSocket(wsEndpoint);
-      this.ws = ws;
-
-      const timer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          try { ws.terminate(); } catch (_) {}
-          reject(Object.assign(new Error('Relay WebSocket join timed out'), { code: 'RELAY_JOIN_TIMEOUT' }));
-        }
-      }, timeoutMs);
-
-      const failJoin = (err) => {
-        clearTimeout(timer);
-        if (!settled) {
-          settled = true;
-          reject(err);
-        }
-      };
-
-      ws.on('open', () => {
-        const joinFrame = effectiveRole === 'host'
-          ? { type: 'join', role: 'host', hostCap: this.hostCap }
-          : { type: 'join', role: 'helper', displayName: this.displayName };
-        ws.send(JSON.stringify(joinFrame));
-      });
-
-      ws.on('message', (data) => {
-        let msg;
-        try {
-          msg = JSON.parse(Buffer.isBuffer(data) ? data.toString('utf8') : String(data));
-        } catch (_) {
-          return;
-        }
-        if (!msg || typeof msg !== 'object') return;
-
-        if (!settled) {
-          if (msg.type === 'joined') {
-            clearTimeout(timer);
-            settled = true;
-            this.transport = 'relay';
-            this.memberToken = msg.memberToken || null;
-            this.resumeToken = msg.resumeToken || null;
-            this.expiresAt = msg.expiresAt || null;
-            resolve({
-              ok: true,
-              transport: 'relay',
-              roomId: targetRoom,
-              role: effectiveRole,
-              memberToken: this.memberToken,
-              expiresAt: this.expiresAt,
-            });
-            return;
-          }
-          if (msg.type === 'error') {
-            failJoin(Object.assign(new Error(msg.code || 'Relay join rejected'), { code: msg.code || 'RELAY_JOIN_REJECTED' }));
-            return;
-          }
-        }
-
-        this._handleIncomingFrame(msg);
-      });
-
-      ws.on('close', (code, reasonBuf) => {
-        const reason = reasonBuf ? reasonBuf.toString('utf8') : '';
-        if (!settled) {
-          const errCode = reason || `WS_${code}`;
-          failJoin(Object.assign(new Error(`Relay connection closed during join (${errCode})`), {
-            code: errCode,
-            wsCode: code,
-          }));
-          return;
-        }
-        this.emit('close', { code, reason, transport: 'relay' });
-      });
-
-      ws.on('error', (err) => {
-        if (!settled) {
-          failJoin(err);
-          return;
-        }
-        this.emit('error', err);
-      });
+    return this._openRelaySocket({
+      wsEndpoint,
+      handshakeFrame,
+      expectType: 'joined',
+      timeoutMs,
     });
   }
 
@@ -683,6 +875,8 @@ class SupportSignalingClient extends EventEmitter {
 
   async close({ sendBye = true, sendAuthFail = false, reason = 'closed' } = {}) {
     if (this.closed) return;
+    this._closing = true;
+    this._cancelResumeTimer();
     if (sendAuthFail && this.role === 'host') {
       try {
         await this.sendSignal({ type: 'auth_fail', reason });
