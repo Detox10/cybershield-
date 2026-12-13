@@ -14,7 +14,7 @@ function sleep(ms) {
 
 function getBridgeStatus(port = 18492) {
   return new Promise((resolve, reject) => {
-    const req = http.get(`http://127.0.0.1:${port}/api/extension/status`, (res) => {
+    const req = http.get(`http://127.0.0.1:${port}/health`, (res) => {
       let body = '';
       res.on('data', (chunk) => { body += chunk; });
       res.on('end', () => {
@@ -88,7 +88,7 @@ async function runSmokeTest() {
       if (!bridgeReply) {
         try {
           const res = await getBridgeStatus(18492);
-          if (res.status === 200 && res.body?.status === 'ONLINE') {
+          if (res.status === 200 && res.body?.ok === true && res.body?.status === 'online') {
             bridgeReply = res.body;
             bridgeReadyMs = Date.now() - startTime;
           }
@@ -100,8 +100,8 @@ async function runSmokeTest() {
       }
     }
 
-    assert.ok(bridgeReply && bridgeReply.status === 'ONLINE', 'Extension Bridge did not come online on 127.0.0.1:18492');
-    console.log(`✓ Electron launched & Extension Bridge online in ${bridgeReadyMs}ms (mode: ${bridgeReply.governorMode})`);
+    assert.ok(bridgeReply && bridgeReply.status === 'online', 'Extension Bridge /health did not come online on 127.0.0.1:18492');
+    console.log(`✓ Electron launched & Extension Bridge /health online in ${bridgeReadyMs}ms`);
 
     // Verify no uncaught main/renderer load errors
     const combinedOutput = `${stdout}\n${stderr}`;

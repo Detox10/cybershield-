@@ -39,6 +39,7 @@ class FleetManager {
     this.remoteSupportManager = options.remoteSupportManager || remoteSupportManager;
     this.useTls = options.useTls !== false;
     this.tlsDir = options.tlsDir || null;
+    this.safeStorage = options.safeStorage;
     this.tlsInfo = null;
     this.rateLimitBuckets = new Map();
     this.server = null;
@@ -47,12 +48,31 @@ class FleetManager {
     this.enrollmentCodes = new Map();
   }
 
-  getTlsFingerprint() {
+  _ensureTlsInfo() {
     if (!this.useTls) return null;
     if (!this.tlsInfo) {
-      this.tlsInfo = getOrCreateLanCertificate(this.tlsDir);
+      const opts = this.safeStorage !== undefined ? { safeStorage: this.safeStorage } : {};
+      this.tlsInfo = getOrCreateLanCertificate(this.tlsDir, opts);
     }
-    return this.tlsInfo.fingerprint256;
+    return this.tlsInfo;
+  }
+
+  getTlsFingerprint() {
+    const info = this._ensureTlsInfo();
+    return info ? info.fingerprint256 : null;
+  }
+
+  getTlsKeyProtection() {
+    if (!this.useTls) {
+      return {
+        storageMode: 'disabled',
+        protectedAtRest: false,
+        migratedFromPlaintext: false,
+        detail: 'TLS disabled on this listener',
+      };
+    }
+    const info = this._ensureTlsInfo();
+    return info?.keyProtection || null;
   }
 
   _checkRateLimit(clientIp) {
@@ -883,6 +903,7 @@ class FleetManager {
       port: this.port,
       protocol: this.useTls ? 'https' : 'http',
       tlsFingerprint: this.getTlsFingerprint(),
+      tlsKeyProtection: this.getTlsKeyProtection(),
       hostAddresses: this.getLanAddresses(),
       lastError: this.lastListenerError,
       deviceCounts

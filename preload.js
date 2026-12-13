@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('cybershield', {
   explainAlertWithAi: (payload) => ipcRenderer.invoke('security:explainAlert', payload),
   saveApiKey: (payload) => ipcRenderer.invoke('settings:saveApiKey', payload),
   getApiKeysSummary: () => ipcRenderer.invoke('settings:getApiKeysSummary'),
+  getKeyStorageStatus: () => ipcRenderer.invoke('settings:getKeyStorageStatus'),
   getUserSettings: () => ipcRenderer.invoke('settings:getSettings'),
   updateUserSettings: (payload) => ipcRenderer.invoke('settings:updateSettings', payload),
   getAuditLogs: (limit) => ipcRenderer.invoke('settings:getAuditLogs', limit),

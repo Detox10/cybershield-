@@ -10,20 +10,12 @@ const { EmailThreatEngine } = require('./emailThreatEngine');
 const { EmailStorage } = require('./emailStorage');
 const { resourceGovernor } = require('./resourceGovernor');
 
-function isAllowedCorsOrigin(origin) {
+function isAllowedExtensionOrigin(origin) {
   if (!origin || typeof origin !== 'string') return false;
-  try {
-    const parsed = new URL(origin);
-    if (parsed.protocol === 'chrome-extension:' || parsed.protocol === 'edge-extension:') {
-      return Boolean(parsed.hostname);
-    }
-    if (parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')) {
-      return true;
-    }
-  } catch (_) {
-    return false;
-  }
-  return false;
+  return (
+    /^chrome-extension:\/\/[a-p]{32}$/.test(origin) ||
+    /^(chrome|edge)-extension:\/\/[a-z0-9_-]{8,64}$/i.test(origin)
+  );
 }
 
 function constantTimeTokenMatch(provided, expected) {
@@ -70,10 +62,12 @@ class ExtensionBridge {
       ? portOrOptions
       : { port: portOrOptions };
     this.port = opts.port !== undefined ? opts.port : 18492;
+    this.boundPort = null;
     this.server = null;
     this.authToken = '';
     this.tokenFilePath = opts.tokenFilePath || '';
     this.persistence = opts.persistence || null;
+    this.rejectedRebindCount = 0;
     this.initToken();
   }
 
@@ -112,19 +106,53 @@ class ExtensionBridge {
     if (this.server) return;
 
     this.server = http.createServer((req, res) => {
-      const origin = req.headers.origin;
-
-      // Strict CORS: never allow wildcard '*' and reject untrusted origins with 403
-      if (origin !== undefined) {
-        if (!isAllowedCorsOrigin(origin)) {
-          res.writeHead(403, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Forbidden: Untrusted origin' }));
-          return;
-        }
-        res.setHeader('Access-Control-Allow-Origin', origin);
-        res.setHeader('Vary', 'Origin');
+      // 1. Loopback socket enforcement
+      const clientIp = req.socket?.remoteAddress;
+      if (clientIp !== '127.0.0.1' && clientIp !== '::1' && clientIp !== '::ffff:127.0.0.1') {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Forbidden: Loopback access only' }));
+        return;
       }
 
+      // 2. Strict Host header defense against DNS rebinding (exact 127.0.0.1:<boundPort> match)
+      const activePort = this.boundPort || (this.server && this.server.address()?.port) || this.port;
+      const expectedHost = `127.0.0.1:${activePort}`;
+      const rawHost = req.headers.host;
+      if (typeof rawHost !== 'string' || rawHost !== expectedHost) {
+        this.rejectedRebindCount += 1;
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Forbidden host header' }));
+        return;
+      }
+
+      const url = new URL(req.url, `http://${expectedHost}`);
+      const origin = req.headers.origin;
+
+      // 3. Minimal unauthenticated readiness probe (/health): exact Host required; reject non-extension Origin if supplied
+      if (req.method === 'GET' && url.pathname === '/health') {
+        if (origin !== undefined) {
+          if (!isAllowedExtensionOrigin(origin)) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Forbidden: Untrusted origin' }));
+            return;
+          }
+          res.setHeader('Access-Control-Allow-Origin', origin);
+          res.setHeader('Vary', 'Origin');
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, status: 'online' }));
+        return;
+      }
+
+      // 4. Strict extension Origin allowlist for ALL protected routes and CORS preflight (reject missing/web/null Origin)
+      if (!origin || !isAllowedExtensionOrigin(origin)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Forbidden: Valid extension Origin header required' }));
+        return;
+      }
+
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-CyberShield-Auth, Authorization');
 
@@ -134,32 +162,7 @@ class ExtensionBridge {
         return;
       }
 
-      // Security check: Only accept requests from loopback
-      const clientIp = req.socket?.remoteAddress;
-      if (clientIp !== '127.0.0.1' && clientIp !== '::1' && clientIp !== '::ffff:127.0.0.1') {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Forbidden: Loopback access only' }));
-        return;
-      }
-
-      const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
-
-      // Public status check
-      if (req.method === 'GET' && url.pathname === '/api/extension/status') {
-        const govStatus = resourceGovernor.getStatus();
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          status: 'ONLINE',
-          version: '0.1.0',
-          appName: 'CyberShield Endpoint Defense',
-          governorMode: govStatus.mode,
-          isThrottled: govStatus.isThrottled,
-          systemLoadWarning: govStatus.systemLoadWarning
-        }));
-        return;
-      }
-
-      // Protected routes require valid runtime auth token (no dev-token bypass)
+      // 5. Constant-time Auth Token enforcement on ALL protected endpoints (/api/extension/*)
       const authHeader = req.headers['authorization'];
       const bearerToken = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
         ? authHeader.slice(7).trim()
@@ -168,7 +171,23 @@ class ExtensionBridge {
 
       if (!constantTimeTokenMatch(reqToken, this.authToken)) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Unauthorized: Invalid extension authorization token' }));
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized: Invalid extension authorization token' }));
+        return;
+      }
+
+      // Authenticated status check
+      if (req.method === 'GET' && url.pathname === '/api/extension/status') {
+        const govStatus = resourceGovernor.getStatus();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          status: 'ONLINE',
+          version: '1.1.0',
+          appName: 'CyberShield Endpoint Defense',
+          governorMode: govStatus.mode,
+          isThrottled: govStatus.isThrottled,
+          systemLoadWarning: govStatus.systemLoadWarning
+        }));
         return;
       }
 
@@ -255,7 +274,9 @@ class ExtensionBridge {
     });
 
     this.server.listen(this.port, '127.0.0.1', () => {
-      console.log(`[ExtensionBridge] CyberShield Local Extension Bridge listening on http://127.0.0.1:${this.port}`);
+      const addr = this.server.address();
+      this.boundPort = addr && typeof addr.port === 'number' ? addr.port : this.port;
+      console.log(`[ExtensionBridge] CyberShield Local Extension Bridge listening on http://127.0.0.1:${this.boundPort}`);
     });
   }
 
@@ -263,6 +284,7 @@ class ExtensionBridge {
     if (this.server) {
       this.server.close();
       this.server = null;
+      this.boundPort = null;
     }
   }
 
@@ -275,5 +297,7 @@ const extensionBridge = new ExtensionBridge();
 
 module.exports = {
   ExtensionBridge,
-  extensionBridge
+  extensionBridge,
+  isAllowedExtensionOrigin,
+  constantTimeTokenMatch,
 };

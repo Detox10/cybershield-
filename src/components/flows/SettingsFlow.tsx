@@ -58,6 +58,7 @@ export const SettingsFlow: React.FC = () => {
 
   // OS Keychain API Keys, Privacy & Audit State
   const [apiKeysSummary, setApiKeysSummary] = useState<any>(null);
+  const [keyStorageStatus, setKeyStorageStatus] = useState<any>(null);
   const [vtKeyInput, setVtKeyInput] = useState("");
   const [geminiKeyInput, setGeminiKeyInput] = useState("");
   const [openaiKeyInput, setOpenaiKeyInput] = useState("");
@@ -210,6 +211,7 @@ export const SettingsFlow: React.FC = () => {
     try {
       const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
       if (cy?.getApiKeysSummary) setApiKeysSummary(await cy.getApiKeysSummary());
+      if (cy?.getKeyStorageStatus) setKeyStorageStatus(await cy.getKeyStorageStatus());
       if (cy?.getUserSettings) {
         const s = await cy.getUserSettings();
         if (s?.retentionDays) setRetentionDays(s.retentionDays);
@@ -708,14 +710,52 @@ export const SettingsFlow: React.FC = () => {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         <div className="xl:col-span-7">
           <GlassCard
-            title="OS Keychain API Integrations"
+            title="OS Keychain API Integrations &amp; Key Protection"
             subtitle={
               apiKeysSummary?.keychainAvailable
-                ? "Encrypted via Electron OS safeStorage (DPAPI). Keys never return to UI in plaintext."
-                : "Encrypted locally with AES-256-GCM per-install key. Optional integrations only."
+                ? "Encrypted via Electron OS safeStorage (DPAPI). Secrets never return to UI in plaintext."
+                : "OS safeStorage unavailable — fallback file protection active (unprotected against same-user malware)."
             }
           >
             <div className="space-y-3 text-xs">
+              {/* Key-at-Rest Protection Status Summary (API Keystore + LAN TLS Private Key) */}
+              <div className="p-3 rounded-2xl border cs-glass-subtle flex flex-wrap items-center justify-between gap-2" style={{ borderColor: "var(--cs-border-subtle)" }}>
+                <div className="space-y-1">
+                  <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                    Local Key-at-Rest Protection Status
+                  </div>
+                  <div className="text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                    API Keystore:{" "}
+                    <strong>
+                      {keyStorageStatus?.apiKeystore?.storageMode === "safeStorage" || apiKeysSummary?.keychainAvailable
+                        ? "OS safeStorage (DPAPI)"
+                        : "Fallback Keystore (Unprotected vs same-user malware)"}
+                    </strong>{" "}
+                    · LAN TLS Key:{" "}
+                    <strong>
+                      {(keyStorageStatus?.tlsKey?.storageMode || apiKeysSummary?.tlsKeyProtection?.storageMode) === "safeStorage"
+                        ? "OS safeStorage (lan-key.enc)"
+                        : (keyStorageStatus?.tlsKey?.storageMode || apiKeysSummary?.tlsKeyProtection?.storageMode) === "plaintext-fallback"
+                        ? "Plaintext Fallback (lan-key.pem · Unprotected vs same-user malware)"
+                        : "Checking..."}
+                    </strong>
+                  </div>
+                </div>
+                <StatusPill
+                  tone={
+                    (keyStorageStatus?.tlsKey?.protectedAtRest ?? apiKeysSummary?.tlsKeyProtection?.protectedAtRest) &&
+                    Boolean(apiKeysSummary?.keychainAvailable)
+                      ? "healthy"
+                      : "warn"
+                  }
+                  label={
+                    (keyStorageStatus?.tlsKey?.protectedAtRest ?? apiKeysSummary?.tlsKeyProtection?.protectedAtRest) &&
+                    Boolean(apiKeysSummary?.keychainAvailable)
+                      ? "safeStorage Active"
+                      : "Fallback Active"
+                  }
+                />
+              </div>
               {[
                 {
                   id: "virustotal" as const,

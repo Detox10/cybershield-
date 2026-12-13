@@ -19,12 +19,15 @@ chrome.storage.local.get(['cyberShieldToken'], (res) => {
   }
 });
 
-// Check desktop bridge connectivity
+// Check desktop bridge connectivity (uses authenticated /api/extension/status when paired, or /health readiness probe when unpaired)
 async function checkBridgeStatus() {
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 1200);
-    const res = await fetch(`${BRIDGE_URL}/api/extension/status`, {
+    const endpoint = cachedToken ? `${BRIDGE_URL}/api/extension/status` : `${BRIDGE_URL}/health`;
+    const res = await fetch(endpoint, {
+      mode: 'cors',
+      headers: cachedToken ? { 'X-CyberShield-Auth': cachedToken } : {},
       signal: controller.signal
     });
     clearTimeout(timeout);
@@ -46,6 +49,7 @@ async function handleEmailAnalysis(payload) {
       const timeout = setTimeout(() => controller.abort(), 3500);
       const res = await fetch(`${BRIDGE_URL}/api/extension/analyze-email`, {
         method: 'POST',
+        mode: 'cors',
         headers: {
           'Content-Type': 'application/json',
           'X-CyberShield-Auth': cachedToken

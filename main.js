@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session, shell, screen, powerMonitor, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session, shell, screen, powerMonitor, Notification, safeStorage } = require('electron');
 const tls = require('tls');
 const { execFile } = require('child_process');
 
@@ -854,7 +854,25 @@ function setupIpc() {
 
   ipcMain.handle('settings:getApiKeysSummary', async (event) => {
     validateSender(event);
-    return securityStore.getApiKeysSummary();
+    return {
+      ...securityStore.getApiKeysSummary(),
+      tlsKeyProtection: fleetManager.getTlsKeyProtection(),
+    };
+  });
+
+  ipcMain.handle('settings:getKeyStorageStatus', async (event) => {
+    validateSender(event);
+    const summary = securityStore.getApiKeysSummary();
+    return {
+      apiKeystore: {
+        keychainAvailable: Boolean(summary.keychainAvailable),
+        storageMode: summary.keychainAvailable ? 'safeStorage' : 'aes-256-gcm-fallback',
+        detail: summary.keychainAvailable
+          ? 'Encrypted via OS safeStorage (DPAPI)'
+          : 'OS safeStorage unavailable — encrypted via per-install fallback key (unprotected against same-user malware)',
+      },
+      tlsKey: fleetManager.getTlsKeyProtection(),
+    };
   });
 
   ipcMain.handle('settings:getSettings', async (event) => {
@@ -1869,6 +1887,7 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 }
 
 app.whenReady().then(async () => {
+  fleetManager.safeStorage = safeStorage;
   const prismaInstance = initDb();
   try {
     await persistenceStore.init(prismaInstance);

@@ -183,48 +183,231 @@ function getDefaultTlsDir() {
   return path.join(os.homedir(), '.cybershield', 'tls');
 }
 
-function getOrCreateLanCertificate(customDir = null) {
+function resolveSafeStorage(customSafeStorage) {
+  if (customSafeStorage !== undefined) return customSafeStorage;
+  try {
+    const { safeStorage } = require('electron');
+    return safeStorage || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function isSafeStorageReady(ss) {
+  return Boolean(
+    ss &&
+      typeof ss.isEncryptionAvailable === 'function' &&
+      ss.isEncryptionAvailable() &&
+      typeof ss.encryptString === 'function' &&
+      typeof ss.decryptString === 'function'
+  );
+}
+
+function atomicWriteFile(targetPath, data, mode = 0o600) {
+  const dir = path.dirname(targetPath);
+  const tmpPath = path.join(dir, `${path.basename(targetPath)}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+  fs.writeFileSync(tmpPath, data, { mode });
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(tmpPath, mode);
+    } catch (_) {}
+  }
+  fs.renameSync(tmpPath, targetPath);
+}
+
+function safeZeroAndUnlink(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return;
+  try {
+    const stat = fs.statSync(filePath);
+    if (stat.isFile() && stat.size > 0) {
+      fs.writeFileSync(filePath, Buffer.alloc(stat.size, 0));
+    }
+  } catch (_) {}
+  try {
+    fs.unlinkSync(filePath);
+  } catch (_) {}
+}
+
+function encryptPrivateKeySafeStorage(ss, privateKeyPem) {
+  const encryptedBuf = Buffer.from(ss.encryptString(privateKeyPem));
+  return JSON.stringify({
+    version: 1,
+    encoding: 'safeStorage-base64',
+    data: encryptedBuf.toString('base64'),
+  });
+}
+
+function decryptPrivateKeySafeStorage(ss, rawFileContent) {
+  const parsed = JSON.parse(String(rawFileContent || '{}'));
+  if (!parsed || parsed.encoding !== 'safeStorage-base64' || typeof parsed.data !== 'string' || !parsed.data) {
+    throw new Error('Malformed encrypted lan-key.enc envelope');
+  }
+  const buf = Buffer.from(parsed.data, 'base64');
+  const keyPem = ss.decryptString(buf);
+  if (typeof keyPem !== 'string' || !keyPem.includes('PRIVATE KEY')) {
+    throw new Error('Decrypted lan-key.enc payload is not a valid PEM private key');
+  }
+  return keyPem;
+}
+
+function validateCertAndKey(certPem, keyPem) {
+  const x509 = new crypto.X509Certificate(certPem);
+  const expMs = Date.parse(x509.validTo);
+  if (!Number.isFinite(expMs) || expMs <= Date.now() + 24 * 60 * 60 * 1000) {
+    throw new Error('Certificate missing valid future expiry');
+  }
+  const pubFromKey = crypto.createPublicKey(keyPem).export({ type: 'spki', format: 'der' });
+  const pubFromCert = x509.publicKey.export({ type: 'spki', format: 'der' });
+  if (!pubFromKey.equals(pubFromCert)) {
+    throw new Error('Private key does not match lan-cert.pem');
+  }
+  return x509;
+}
+
+function getOrCreateLanCertificate(customDir = null, options = {}) {
   const tlsDir = customDir ? path.resolve(customDir) : getDefaultTlsDir();
   if (!fs.existsSync(tlsDir)) {
     fs.mkdirSync(tlsDir, { recursive: true, mode: 0o700 });
   }
 
-  const certPath = path.join(tlsDir, 'lan-cert.pem');
-  const keyPath = path.join(tlsDir, 'lan-key.pem');
+  const ss = resolveSafeStorage(options && options.safeStorage);
+  const ssAvailable = isSafeStorageReady(ss);
 
-  if (fs.existsSync(certPath) && fs.existsSync(keyPath)) {
-    try {
-      const certPem = fs.readFileSync(certPath, 'utf8');
-      const keyPem = fs.readFileSync(keyPath, 'utf8');
-      const x509 = new crypto.X509Certificate(certPem);
-      const expMs = Date.parse(x509.validTo);
-      if (Number.isFinite(expMs) && expMs > Date.now() + 24 * 60 * 60 * 1000) {
+  const certPath = path.join(tlsDir, 'lan-cert.pem');
+  const encKeyPath = path.join(tlsDir, 'lan-key.enc');
+  const legacyKeyPath = path.join(tlsDir, 'lan-key.pem');
+
+  if (!ssAvailable && fs.existsSync(encKeyPath)) {
+    throw new Error(
+      'Encrypted LAN TLS key (lan-key.enc) exists, but OS safeStorage keychain is unavailable; refusing to overwrite pinned TLS identity.'
+    );
+  }
+
+  if (ssAvailable) {
+    // Case A: Encrypted lan-key.enc + lan-cert.pem exist
+    if (fs.existsSync(certPath) && fs.existsSync(encKeyPath)) {
+      try {
+        const certPem = fs.readFileSync(certPath, 'utf8');
+        const keyPem = decryptPrivateKeySafeStorage(ss, fs.readFileSync(encKeyPath, 'utf8'));
+        const x509 = validateCertAndKey(certPem, keyPem);
+        if (fs.existsSync(legacyKeyPath)) {
+          safeZeroAndUnlink(legacyKeyPath);
+        }
         return {
           cert: certPem,
           key: keyPem,
           fingerprint256: x509.fingerprint256.toUpperCase(),
           certPath,
-          keyPath,
+          keyPath: encKeyPath,
+          encKeyPath,
+          keyProtection: {
+            storageMode: 'safeStorage',
+            protectedAtRest: true,
+            migratedFromPlaintext: false,
+            detail: 'Encrypted with OS safeStorage keychain (lan-key.enc)',
+          },
         };
+      } catch (_) {
+        // Fall through to check legacy or regenerate if corrupt/expired
       }
+    }
+
+    // Case B: First-run migration from legacy plaintext lan-key.pem -> lan-key.enc preserving cert & fingerprint
+    if (fs.existsSync(certPath) && fs.existsSync(legacyKeyPath)) {
+      try {
+        const certPem = fs.readFileSync(certPath, 'utf8');
+        const keyPem = fs.readFileSync(legacyKeyPath, 'utf8');
+        const x509 = validateCertAndKey(certPem, keyPem);
+
+        const encJson = encryptPrivateKeySafeStorage(ss, keyPem);
+        atomicWriteFile(encKeyPath, encJson, 0o600);
+        const verifyRoundTrip = decryptPrivateKeySafeStorage(ss, fs.readFileSync(encKeyPath, 'utf8'));
+        if (verifyRoundTrip !== keyPem) {
+          throw new Error('safeStorage round-trip check failed during lan-key.pem migration');
+        }
+        safeZeroAndUnlink(legacyKeyPath);
+
+        return {
+          cert: certPem,
+          key: keyPem,
+          fingerprint256: x509.fingerprint256.toUpperCase(),
+          certPath,
+          keyPath: encKeyPath,
+          encKeyPath,
+          keyProtection: {
+            storageMode: 'safeStorage',
+            protectedAtRest: true,
+            migratedFromPlaintext: true,
+            detail: 'Migrated legacy lan-key.pem into OS safeStorage keychain (lan-key.enc)',
+          },
+        };
+      } catch (_) {
+        // Regenerate cleanly if corrupt/expired
+      }
+    }
+
+    // Case C: Fresh install under safeStorage -> generate cert + write encrypted lan-key.enc only
+    const generated = generateSelfSignedCert();
+    atomicWriteFile(certPath, generated.cert, 0o644);
+    atomicWriteFile(encKeyPath, encryptPrivateKeySafeStorage(ss, generated.key), 0o600);
+    if (fs.existsSync(legacyKeyPath)) {
+      safeZeroAndUnlink(legacyKeyPath);
+    }
+
+    return {
+      ...generated,
+      certPath,
+      keyPath: encKeyPath,
+      encKeyPath,
+      keyProtection: {
+        storageMode: 'safeStorage',
+        protectedAtRest: true,
+        migratedFromPlaintext: false,
+        detail: 'Encrypted with OS safeStorage keychain (lan-key.enc)',
+      },
+    };
+  }
+
+  // Case D: safeStorage unavailable -> explicit plaintext-fallback with 0600 permissions
+  if (fs.existsSync(certPath) && fs.existsSync(legacyKeyPath)) {
+    try {
+      const certPem = fs.readFileSync(certPath, 'utf8');
+      const keyPem = fs.readFileSync(legacyKeyPath, 'utf8');
+      const x509 = validateCertAndKey(certPem, keyPem);
+      return {
+        cert: certPem,
+        key: keyPem,
+        fingerprint256: x509.fingerprint256.toUpperCase(),
+        certPath,
+        keyPath: legacyKeyPath,
+        encKeyPath,
+        keyProtection: {
+          storageMode: 'plaintext-fallback',
+          protectedAtRest: false,
+          migratedFromPlaintext: false,
+          detail: 'OS safeStorage unavailable — LAN TLS key stored with file permissions only (unprotected against same-user malware)',
+        },
+      };
     } catch (_) {
-      // Regenerate if corrupt
+      // Regenerate if corrupt/expired
     }
   }
 
   const generated = generateSelfSignedCert();
-  fs.writeFileSync(certPath, generated.cert, { encoding: 'utf8', mode: 0o644 });
-  fs.writeFileSync(keyPath, generated.key, { encoding: 'utf8', mode: 0o600 });
-  if (process.platform !== 'win32') {
-    try {
-      fs.chmodSync(keyPath, 0o600);
-    } catch (_) {}
-  }
+  atomicWriteFile(certPath, generated.cert, 0o644);
+  atomicWriteFile(legacyKeyPath, generated.key, 0o600);
 
   return {
     ...generated,
     certPath,
-    keyPath,
+    keyPath: legacyKeyPath,
+    encKeyPath,
+    keyProtection: {
+      storageMode: 'plaintext-fallback',
+      protectedAtRest: false,
+      migratedFromPlaintext: false,
+      detail: 'OS safeStorage unavailable — LAN TLS key stored with file permissions only (unprotected against same-user malware)',
+    },
   };
 }
 

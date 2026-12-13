@@ -59,6 +59,7 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/security/hibp" && method === "POST") data = await cy.checkPasswordHibp(body);
             else if (url === "/api/security/explain-alert" && method === "POST") data = await cy.explainAlertWithAi(body);
             else if (url === "/api/settings/api-keys" && method === "GET") data = await cy.getApiKeysSummary();
+            else if (url === "/api/settings/key-storage-status" && method === "GET") data = await cy.getKeyStorageStatus?.();
             else if (url === "/api/settings/api-keys" && method === "POST") data = await cy.saveApiKey(body);
             else if (url === "/api/settings/user" && method === "GET") data = await cy.getUserSettings();
             else if (url === "/api/settings/user" && method === "POST") data = await cy.updateUserSettings(body);
