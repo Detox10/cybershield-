@@ -155,16 +155,240 @@ const supportInputLockSchema = z.object({
   reason: z.string().trim().max(120).optional().default('consent-dialog'),
 });
 
-const supportInjectInputSchema = z.object({
+const VK_TO_KEY_CODE = Object.freeze({
+  8: 'Backspace',
+  9: 'Tab',
+  13: 'Enter',
+  16: 'ShiftLeft',
+  17: 'ControlLeft',
+  18: 'AltLeft',
+  20: 'CapsLock',
+  27: 'Escape',
+  32: 'Space',
+  33: 'PageUp',
+  34: 'PageDown',
+  35: 'End',
+  36: 'Home',
+  37: 'ArrowLeft',
+  38: 'ArrowUp',
+  39: 'ArrowRight',
+  40: 'ArrowDown',
+  45: 'Insert',
+  46: 'Delete',
+  91: 'MetaLeft',
+  92: 'MetaRight',
+  93: 'ContextMenu',
+  112: 'F1',
+  113: 'F2',
+  114: 'F3',
+  115: 'F4',
+  116: 'F5',
+  117: 'F6',
+  118: 'F7',
+  119: 'F8',
+  120: 'F9',
+  121: 'F10',
+  122: 'F11',
+  123: 'F12',
+  144: 'NumLock',
+  145: 'ScrollLock',
+  186: 'Semicolon',
+  187: 'Equal',
+  188: 'Comma',
+  189: 'Minus',
+  190: 'Period',
+  191: 'Slash',
+  192: 'Backquote',
+  219: 'BracketLeft',
+  220: 'Backslash',
+  221: 'BracketRight',
+  222: 'Quote',
+});
+
+function vkToKeyCode(vk) {
+  const num = Number(vk);
+  if (!Number.isInteger(num) || num < 0 || num > 255) return null;
+  if (num >= 65 && num <= 90) return `Key${String.fromCharCode(num)}`;
+  if (num >= 48 && num <= 57) return `Digit${String.fromCharCode(num)}`;
+  if (num >= 96 && num <= 105) return `Numpad${num - 96}`;
+  return VK_TO_KEY_CODE[num] || null;
+}
+
+const supportV3InputSchema = z.discriminatedUnion('op', [
+  z.object({
+    op: z.literal('mv'),
+    d: z.string().trim().max(64).optional(),
+    x: z.number().finite().min(0).max(1),
+    y: z.number().finite().min(0).max(1),
+    e: z.number().int().min(1),
+    s: z.number().int().min(0).optional(),
+    sessionId: nonEmptySafeStr(128).optional(),
+    targetToken: z.string().trim().max(256).optional(),
+  }),
+  z.object({
+    op: z.literal('btn'),
+    b: z.enum(['l', 'r', 'm', 'x1', 'x2']),
+    dn: z.boolean(),
+    d: z.string().trim().max(64).optional(),
+    x: z.number().finite().min(0).max(1).optional(),
+    y: z.number().finite().min(0).max(1).optional(),
+    e: z.number().int().min(1),
+    s: z.number().int().min(0).optional(),
+    sessionId: nonEmptySafeStr(128).optional(),
+    targetToken: z.string().trim().max(256).optional(),
+  }),
+  z.object({
+    op: z.literal('wh'),
+    dx: z.number().finite().min(-2400).max(2400).optional().default(0),
+    dy: z.number().finite().min(-2400).max(2400).optional().default(0),
+    d: z.string().trim().max(64).optional(),
+    x: z.number().finite().min(0).max(1).optional(),
+    y: z.number().finite().min(0).max(1).optional(),
+    e: z.number().int().min(1),
+    s: z.number().int().min(0).optional(),
+    sessionId: nonEmptySafeStr(128).optional(),
+    targetToken: z.string().trim().max(256).optional(),
+  }),
+  z.object({
+    op: z.literal('key'),
+    code: z
+      .string()
+      .trim()
+      .min(1)
+      .max(32)
+      .regex(/^[A-Za-z0-9]+$/, 'Key code must be alphanumeric'),
+    dn: z.boolean(),
+    e: z.number().int().min(1),
+    s: z.number().int().min(0).optional(),
+    sessionId: nonEmptySafeStr(128).optional(),
+    targetToken: z.string().trim().max(256).optional(),
+  }),
+  z.object({
+    op: z.literal('txt'),
+    s: z
+      .string()
+      .min(1)
+      .max(64)
+      .refine((v) => !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(v), {
+        message: 'Text contains forbidden control characters',
+      }),
+    e: z.number().int().min(1),
+    seq: z.number().int().min(0).optional(),
+    sessionId: nonEmptySafeStr(128).optional(),
+    targetToken: z.string().trim().max(256).optional(),
+  }),
+]);
+
+const legacySupportInjectInputSchema = z.object({
   sessionId: nonEmptySafeStr(128),
   targetToken: z.string().trim().max(256).optional(),
   controlEpoch: z.number().int().nonnegative(),
-  kind: z.enum(['move', 'click', 'dblclick', 'rightclick', 'wheel', 'key']),
+  kind: z.enum(['move', 'click', 'dblclick', 'rightclick', 'mousedown', 'mouseup', 'wheel', 'key', 'keydown', 'keyup', 'text']),
+  d: z.string().trim().max(64).optional(),
   nx: z.number().min(0).max(1).optional(),
   ny: z.number().min(0).max(1).optional(),
   vk: z.number().int().min(0).max(255).optional(),
-  deltaY: z.number().min(-600).max(600).optional(),
+  deltaX: z.number().min(-2400).max(2400).optional(),
+  deltaY: z.number().min(-2400).max(2400).optional(),
+  button: z.enum(['l', 'r', 'm', 'x1', 'x2']).optional(),
+  code: z.string().trim().min(1).max(32).regex(/^[A-Za-z0-9]+$/).optional(),
+  dn: z.boolean().optional(),
+  text: z.string().min(1).max(64).optional(),
+  s: z.number().int().min(0).optional(),
 });
+
+const supportInjectInputSchema = z.union([supportV3InputSchema, legacySupportInjectInputSchema]);
+
+function normalizeInputPayloadToV3(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, error: 'Invalid input payload object' };
+  }
+
+  if (typeof payload.op === 'string') {
+    const res = validateIpcPayload(supportV3InputSchema, payload);
+    if (!res.ok) return res;
+    return {
+      ok: true,
+      ops: [res.data],
+      sessionId: res.data.sessionId || null,
+      targetToken: res.data.targetToken || null,
+      controlEpoch: res.data.e,
+    };
+  }
+
+  const leg = validateIpcPayload(legacySupportInjectInputSchema, payload);
+  if (!leg.ok) return leg;
+  const d = leg.data;
+  if (d.controlEpoch < 1) {
+    return { ok: false, error: 'Invalid IPC payload (controlEpoch must be >= 1)' };
+  }
+
+  const epoch = d.controlEpoch;
+  const coords =
+    d.nx !== undefined && d.ny !== undefined
+      ? { x: d.nx, y: d.ny, ...(d.d ? { d: d.d } : {}) }
+      : {};
+  const seqPart = d.s !== undefined ? { s: d.s } : {};
+  const ops = [];
+
+  if (d.kind === 'move') {
+    if (d.nx === undefined || d.ny === undefined) {
+      return { ok: false, error: 'Invalid IPC payload (move requires nx and ny)' };
+    }
+    ops.push({ op: 'mv', ...coords, e: epoch, ...seqPart });
+  } else if (d.kind === 'mousedown' || d.kind === 'mouseup') {
+    ops.push({ op: 'btn', b: d.button || 'l', dn: d.kind === 'mousedown', ...coords, e: epoch, ...seqPart });
+  } else if (d.kind === 'click' || d.kind === 'rightclick') {
+    const btn = d.kind === 'rightclick' ? 'r' : d.button || 'l';
+    ops.push({ op: 'btn', b: btn, dn: true, ...coords, e: epoch, ...seqPart });
+    ops.push({ op: 'btn', b: btn, dn: false, ...coords, e: epoch });
+  } else if (d.kind === 'dblclick') {
+    const btn = d.button || 'l';
+    ops.push({ op: 'btn', b: btn, dn: true, ...coords, e: epoch, ...seqPart });
+    ops.push({ op: 'btn', b: btn, dn: false, ...coords, e: epoch });
+    ops.push({ op: 'btn', b: btn, dn: true, ...coords, e: epoch });
+    ops.push({ op: 'btn', b: btn, dn: false, ...coords, e: epoch });
+  } else if (d.kind === 'wheel') {
+    ops.push({
+      op: 'wh',
+      dx: d.deltaX || 0,
+      dy: d.deltaY || 0,
+      ...coords,
+      e: epoch,
+      ...seqPart,
+    });
+  } else if (d.kind === 'key' || d.kind === 'keydown' || d.kind === 'keyup') {
+    const resolvedCode = d.code || vkToKeyCode(d.vk);
+    if (!resolvedCode) {
+      return { ok: false, error: 'Invalid IPC payload (missing key code or unsupported vk)' };
+    }
+    if (d.kind === 'key' && d.dn === undefined) {
+      ops.push({ op: 'key', code: resolvedCode, dn: true, e: epoch, ...seqPart });
+      ops.push({ op: 'key', code: resolvedCode, dn: false, e: epoch });
+    } else {
+      const dn = d.kind === 'keydown' ? true : d.kind === 'keyup' ? false : Boolean(d.dn);
+      ops.push({ op: 'key', code: resolvedCode, dn, e: epoch, ...seqPart });
+    }
+  } else if (d.kind === 'text') {
+    if (!d.text) {
+      return { ok: false, error: 'Invalid IPC payload (text payload missing)' };
+    }
+    ops.push({ op: 'txt', s: d.text, e: epoch });
+  }
+
+  for (const opObj of ops) {
+    const chk = validateIpcPayload(supportV3InputSchema, opObj);
+    if (!chk.ok) return chk;
+  }
+
+  return {
+    ok: true,
+    ops,
+    sessionId: d.sessionId,
+    targetToken: d.targetToken || null,
+    controlEpoch: epoch,
+  };
+}
 
 const supportControlConsentSchema = z.object({
   sessionId: nonEmptySafeStr(128),
@@ -405,6 +629,10 @@ module.exports = {
   ipLookupSchema,
   supportInputLockSchema,
   supportInjectInputSchema,
+  supportV3InputSchema,
+  legacySupportInjectInputSchema,
+  normalizeInputPayloadToV3,
+  vkToKeyCode,
   supportControlConsentSchema,
   supportStopSessionSchema,
   supportCreateInviteSchema,

@@ -181,6 +181,7 @@ function createInputDispatchQueue() {
 class RemoteSupportManager {
   constructor(options = {}) {
     this.persistence = options.persistence !== undefined ? options.persistence : persistenceStore;
+    this.inputBridge = options.inputBridge || null;
     this.sessions = new Map();
     this.sessionsByCode = new Map();
     this.v2Rooms = new Map();
@@ -191,6 +192,10 @@ class RemoteSupportManager {
     this.inputLocks = new Map();
     this.lastSecurityDropAudit = new Map();
     this.inputDispatchQueue = createInputDispatchQueue();
+  }
+
+  attachInputBridge(inputBridge) {
+    this.inputBridge = inputBridge || null;
   }
 
   onV2Event(listener) {
@@ -780,6 +785,10 @@ class RemoteSupportManager {
       if (session.grantedScopes) session.grantedScopes.remoteControl = false;
       const flushed = this.inputDispatchQueue.flushSession(session.sessionId, 'EPOCH_REVOKED');
       droppedQueuedCount = flushed.droppedQueuedCount;
+      if (this.inputBridge && typeof this.inputBridge.revokeSync === 'function') {
+        const bRev = this.inputBridge.revokeSync(session.controlEpoch);
+        droppedQueuedCount += Number(bRev?.droppedCoalesced || 0);
+      }
       this._persistSession(session);
       this.recordAudit('CONTROL_REVOKED', session, {
         reason: `Recipient revoked remote control (epoch=${session.controlEpoch}, flushedQueued=${droppedQueuedCount})`,
@@ -794,6 +803,41 @@ class RemoteSupportManager {
       viewOnly: session.viewOnly,
       controlEpoch: session.controlEpoch,
       droppedQueuedCount,
+    };
+  }
+
+  revokeControlForRateCap({ sessionId = null, count = 0, limit = 0 } = {}) {
+    let target = sessionId ? this.sessions.get(sessionId) : null;
+    if (!target) {
+      for (const s of this.sessions.values()) {
+        if (s && s.state === 'ACTIVE_VIEW_ONLY' && s.remoteControlAllowed) {
+          target = s;
+          break;
+        }
+      }
+    }
+    if (!target) {
+      return { ok: false, error: 'No active remote-controlled session to revoke' };
+    }
+    target.controlEpoch = Number(target.controlEpoch || 0) + 1;
+    target.remoteControlAllowed = false;
+    target.viewOnly = true;
+    if (target.grantedScopes) target.grantedScopes.remoteControl = false;
+    const flushed = this.inputDispatchQueue.flushSession(target.sessionId, 'RATE_CAP_EXCEEDED');
+    if (this.inputBridge && typeof this.inputBridge.revokeSync === 'function') {
+      this.inputBridge.revokeSync(target.controlEpoch);
+    }
+    this._persistSession(target);
+    this.recordAudit('CONTROL_AUTO_REVOKED_RATE_CAP', target, {
+      reason: `Auto-revoked remote input control after exceeding rate cap (${count}/${limit} events/s, epoch=${target.controlEpoch}, flushedQueued=${flushed.droppedQueuedCount})`,
+    });
+    return {
+      ok: true,
+      sessionId: target.sessionId,
+      remoteControlAllowed: false,
+      viewOnly: true,
+      controlEpoch: target.controlEpoch,
+      reason: 'RATE_CAP_EXCEEDED',
     };
   }
 
@@ -985,6 +1029,9 @@ class RemoteSupportManager {
     session.remoteControlAllowed = false;
     session.viewOnly = true;
     const flushed = this.inputDispatchQueue.flushSession(session.sessionId, 'EPOCH_REVOKED');
+    if (this.inputBridge && typeof this.inputBridge.revokeSync === 'function') {
+      this.inputBridge.revokeSync(session.controlEpoch);
+    }
     if (session.state !== 'ENDED') {
       session.state = 'ENDED';
       session.endedAt = new Date().toISOString();

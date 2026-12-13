@@ -120,6 +120,20 @@ contextBridge.exposeInMainWorld('cybershield', {
   setSupportControlConsent: (payload) => ipcRenderer.invoke('support:setControlConsent', payload),
   setInputLock: (payload) => ipcRenderer.invoke('support:setInputLock', payload),
   injectSupportInput: (payload) => ipcRenderer.invoke('support:injectInput', payload),
+  getInputBridgeStatus: () => ipcRenderer.invoke('support:getInputBridgeStatus'),
+  getSupportDisplays: () => ipcRenderer.invoke('support:getDisplays'),
+  onSupportControlPauseChanged: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, state) => cb(state);
+    ipcRenderer.on('support:control-pause-changed', listener);
+    return () => ipcRenderer.removeListener('support:control-pause-changed', listener);
+  },
+  onSupportControlStateChanged: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_event, state) => cb(state);
+    ipcRenderer.on('support:control-state-changed', listener);
+    return () => ipcRenderer.removeListener('support:control-state-changed', listener);
+  },
   pickSupportSavePath: (payload) => ipcRenderer.invoke('support:pickSavePath', payload),
   writeAndScanReceivedFile: (payload) => ipcRenderer.invoke('support:writeAndScanReceivedFile', payload),
   revealSupportFile: (payload) => ipcRenderer.invoke('support:revealInFolder', payload),

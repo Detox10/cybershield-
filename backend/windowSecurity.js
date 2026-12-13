@@ -50,8 +50,8 @@ function clearWindowSecurityRecordsForTests() {
   protectionRecords.clear();
 }
 
-const POINTER_KINDS = new Set(['move', 'click', 'dblclick', 'rightclick', 'mousedown', 'mouseup', 'wheel']);
-const KEYBOARD_KINDS = new Set(['key', 'keydown', 'keyup', 'text']);
+const POINTER_KINDS = new Set(['move', 'mv', 'btn', 'wh', 'click', 'dblclick', 'rightclick', 'mousedown', 'mouseup', 'wheel']);
+const KEYBOARD_KINDS = new Set(['key', 'keydown', 'keyup', 'text', 'txt']);
 
 /**
  * Self-approval defense: checks whether a remote input event would strike any visible

@@ -54,6 +54,12 @@ const {
 const { generateWeeklyReport } = require('./backend/reportGenerator');
 const { applyWindowContentProtection, getWindowSecurityStatus, isInputTargetingCyberShield } = require('./backend/windowSecurity');
 const {
+  InputBridge,
+  verifyInputHelperIntegrity,
+  resolveInputHelperPaths,
+  mapNormalizedToPhysicalPoint,
+} = require('./backend/inputBridge');
+const {
   applyWebRtcIpPolicy,
   resolveWebRtcIpPolicy,
   getSupportNetworkSettings,
@@ -81,6 +87,7 @@ const {
   ipLookupSchema,
   supportInputLockSchema,
   supportInjectInputSchema,
+  normalizeInputPayloadToV3,
   supportControlConsentSchema,
   supportStopSessionSchema,
   supportCreateInviteSchema,
@@ -131,6 +138,93 @@ let pendingDeepLink = null;
 let pendingDeepLinkAuditQueued = null;
 let rendererDeepLinkReady = false;
 let labsComputePoolEnabled = false;
+let inputBridgeEventsWired = false;
+
+function getHostDisplayDescriptors() {
+  try {
+    const all = screen.getAllDisplays();
+    const primaryId = screen.getPrimaryDisplay()?.id;
+    return all.map((d, idx) => ({
+      id: String(d.id),
+      label: d.label || `Display ${idx + 1}`,
+      bounds: d.bounds,
+      scaleFactor: d.scaleFactor,
+      rotation: d.rotation,
+      primary: d.id === primaryId,
+    }));
+  } catch (_) {
+    return [];
+  }
+}
+
+const inputBridge = new InputBridge({
+  appIsPackaged: app.isPackaged,
+  resourcesPath: process.resourcesPath,
+  appPath: __dirname,
+  getDisplays: getHostDisplayDescriptors,
+  dipToScreenPoint: (pt) => screen.dipToScreenPoint(pt),
+});
+
+function wireInputBridgeEvents() {
+  if (inputBridgeEventsWired) return;
+  inputBridgeEventsWired = true;
+
+  inputBridge.on('rate-cap-revoked', (evt) => {
+    const revRes = remoteSupportManager.revokeControlForRateCap({
+      count: evt?.count || 0,
+      limit: evt?.limit || 0,
+    });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.webContents.send('support:control-state-changed', {
+          sessionId: revRes?.sessionId || null,
+          remoteControlAllowed: false,
+          controlEpoch: revRes?.controlEpoch ?? evt?.controlEpoch ?? null,
+          reason: 'RATE_CAP_EXCEEDED',
+        });
+      } catch (_) {}
+    }
+  });
+
+  inputBridge.on('control-pause-changed', (evt) => {
+    if (evt?.controlPaused) {
+      remoteSupportManager.recordSecurityDrop('INPUT_PAUSED_SECURITY_DESKTOP', null, {
+        code: evt.pauseReason || 'SECURE_DESKTOP',
+        reason: evt.pauseMessage || 'Control paused: Windows security prompt is active',
+      });
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.webContents.send('support:control-pause-changed', {
+          paused: Boolean(evt?.controlPaused),
+          reason: evt?.pauseReason || null,
+          message: evt?.pauseMessage || null,
+        });
+      } catch (_) {}
+    }
+  });
+
+  inputBridge.on('input-dropped', (evt) => {
+    remoteSupportManager.recordSecurityDrop('INPUT_BLOCKED', null, {
+      code: evt?.reason || 'INPUT_BLOCKED',
+      reason: `Helper dropped input (${evt?.reason || 'blocked'})`,
+    });
+  });
+
+  inputBridge.on('watchdog-triggered', (evt) => {
+    remoteSupportManager.recordSecurityDrop('INPUT_WATCHDOG_RELEASE', null, {
+      code: evt?.reason || 'HEARTBEAT_TIMEOUT',
+      reason: `Watchdog released ${evt?.released || 0} held input(s)`,
+    });
+  });
+
+  inputBridge.on('helper-crashed', (evt) => {
+    remoteSupportManager.recordSecurityDrop('INPUT_HELPER_CRASHED', null, {
+      code: 'HELPER_CRASHED',
+      reason: `Input helper exited unexpectedly (code=${evt?.code ?? 'null'}, restarts=${evt?.restartCount || 0})`,
+    });
+  });
+}
 
 function sanitizePendingDeepLink(pending) {
   if (!pending) return null;
@@ -1240,10 +1334,51 @@ function setupIpc() {
     validateSender(event);
     const v = validateIpcPayload(supportControlConsentSchema, payload);
     if (!v.ok) return v;
-    return remoteSupportManager.setControlConsent({
+
+    if (v.data.remoteControlAllowed) {
+      let pids = [process.pid];
+      try {
+        const metrics = app.getAppMetrics();
+        if (Array.isArray(metrics)) {
+          for (const m of metrics) {
+            if (m && Number.isInteger(m.pid) && m.pid > 0 && !pids.includes(m.pid)) {
+              pids.push(m.pid);
+            }
+          }
+        }
+      } catch (_) {}
+      inputBridge.setExcludePids(pids);
+
+      const startRes = await inputBridge.start();
+      if (!startRes.ok) {
+        const sessionObj = remoteSupportManager.sessions.get(v.data.sessionId) || {
+          sessionId: v.data.sessionId,
+          operatorName: 'Helper',
+          targetName: null,
+          state: 'ACTIVE_VIEW_ONLY',
+          viewOnly: true,
+          remoteControlAllowed: false,
+        };
+        remoteSupportManager.recordAudit('INPUT_HELPER_INTEGRITY_FAILED', sessionObj, {
+          reason: `${startRes.code}: ${startRes.error}`,
+        });
+        return {
+          ok: false,
+          status: 403,
+          code: startRes.code || 'HELPER_INTEGRITY_FAILED',
+          error: 'Remote control is unavailable because the local input helper failed integrity verification.',
+        };
+      }
+    }
+
+    const res = remoteSupportManager.setControlConsent({
       ...v.data,
       allowLocalOwner: true,
     });
+    if (res && res.ok && res.remoteControlAllowed) {
+      inputBridge.setEpoch(res.controlEpoch);
+    }
+    return res;
   });
 
   ipcMain.handle('support:setInputLock', async (event, payload) => {
@@ -1253,66 +1388,66 @@ function setupIpc() {
     return remoteSupportManager.setInputLock(v.data);
   });
 
+  ipcMain.handle('support:getInputBridgeStatus', async (event) => {
+    validateSender(event);
+    const paths = resolveInputHelperPaths({
+      appIsPackaged: app.isPackaged,
+      resourcesPath: process.resourcesPath,
+      appPath: __dirname,
+    });
+    const integrity = verifyInputHelperIntegrity(paths);
+    return {
+      ok: true,
+      ...inputBridge.getState(),
+      integrity: {
+        ok: Boolean(integrity.ok),
+        code: integrity.code || null,
+        sha256: integrity.sha256 || null,
+      },
+    };
+  });
+
+  ipcMain.handle('support:getDisplays', async (event) => {
+    validateSender(event);
+    return getHostDisplayDescriptors();
+  });
+
   ipcMain.handle('support:injectInput', async (event, payload) => {
     validateSender(event);
     const v = validateIpcPayload(supportInjectInputSchema, payload);
     if (!v.ok) {
       return { ok: false, dropped: true, reason: 'INVALID_PAYLOAD', error: v.error };
     }
-    const { sessionId, targetToken, controlEpoch, kind, nx, ny, vk, deltaY } = v.data;
+    const norm = normalizeInputPayloadToV3(v.data);
+    if (!norm.ok) {
+      return { ok: false, dropped: true, reason: 'INVALID_PAYLOAD', error: norm.error };
+    }
 
-    const disp = screen.getPrimaryDisplay();
-    const hasCoords = Number.isFinite(Number(nx)) && Number.isFinite(Number(ny));
-    const px = hasCoords ? Math.round(Math.max(0, Math.min(1, Number(nx))) * (disp.bounds.width || 1920)) : 0;
-    const py = hasCoords ? Math.round(Math.max(0, Math.min(1, Number(ny))) * (disp.bounds.height || 1080)) : 0;
-    const safeVk = Number.isInteger(Number(vk)) ? Math.max(0, Math.min(255, Number(vk))) : 0;
-    const delta = Number.isFinite(Number(deltaY)) ? Math.round(Math.max(-600, Math.min(600, Number(deltaY)))) : 0;
+    const targetSessionId =
+      norm.sessionId ||
+      Array.from(remoteSupportManager.sessions.values()).find(
+        (s) => s && s.state === 'ACTIVE_VIEW_ONLY' && s.remoteControlAllowed
+      )?.sessionId ||
+      '';
 
-    const checkGate = () => {
-      const gate = remoteSupportManager.canInjectInput({ sessionId, targetToken, controlEpoch });
-      if (!gate.allowed) {
-        if (gate.code === 'STALE_CONTROL_EPOCH' || gate.code === 'INPUT_LOCKED_FOR_CONSENT_DIALOG') {
-          remoteSupportManager.recordSecurityDrop('INPUT_BLOCKED', gate.session, {
-            code: gate.code,
-            reason: gate.reason,
-          });
-        }
-        return { allowed: false, code: gate.code, reason: gate.reason };
-      }
-
-      const windowStates = BrowserWindow.getAllWindows()
-        .filter((w) => !w.isDestroyed() && w.isVisible())
-        .map((w) => ({ bounds: w.getBounds(), focused: w.isFocused() }));
-
-      const targetCheck = isInputTargetingCyberShield({
-        kind,
-        screenX: hasCoords ? px : undefined,
-        screenY: hasCoords ? py : undefined,
-        windowStates,
-        marginPx: 4,
-      });
-      if (targetCheck.blocked) {
+    const gate = remoteSupportManager.canInjectInput({
+      sessionId: targetSessionId,
+      targetToken: norm.targetToken || undefined,
+      controlEpoch: norm.controlEpoch,
+    });
+    if (!gate.allowed) {
+      if (gate.code === 'STALE_CONTROL_EPOCH' || gate.code === 'INPUT_LOCKED_FOR_CONSENT_DIALOG') {
         remoteSupportManager.recordSecurityDrop('INPUT_BLOCKED', gate.session, {
-          code: targetCheck.reason,
-          reason: `Dropped ${kind} input targeting CyberShield window bounds/focus`,
+          code: gate.code,
+          reason: gate.reason,
         });
-        return {
-          allowed: false,
-          code: targetCheck.reason,
-          reason: 'Remote input cannot interact with CyberShield windows',
-        };
       }
-      return { allowed: true };
-    };
-
-    const initialGate = checkGate();
-    if (!initialGate.allowed) {
       return {
         ok: false,
         status: 403,
         dropped: true,
-        reason: initialGate.code || 'INPUT_BLOCKED',
-        error: initialGate.reason || 'Input injection blocked',
+        reason: gate.code || 'INPUT_BLOCKED',
+        error: gate.reason || 'Input injection blocked',
       };
     }
 
@@ -1320,59 +1455,70 @@ function setupIpc() {
       return { ok: false, error: 'Remote input injection requires Windows desktop host' };
     }
 
-    const psCode = `
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public class CSInput {
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);
-  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
-}
-"@
-$k = $env:CS_INP_KIND
-$x = [int]$env:CS_INP_X
-$y = [int]$env:CS_INP_Y
-if ($k -eq 'move') { [CSInput]::SetCursorPos($x, $y) | Out-Null }
-elseif ($k -eq 'click') { [CSInput]::SetCursorPos($x, $y) | Out-Null; [CSInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [CSInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
-elseif ($k -eq 'dblclick') { [CSInput]::SetCursorPos($x, $y) | Out-Null; [CSInput]::mouse_event(6, 0, 0, 0, [UIntPtr]::Zero); [CSInput]::mouse_event(6, 0, 0, 0, [UIntPtr]::Zero) }
-elseif ($k -eq 'rightclick') { [CSInput]::SetCursorPos($x, $y) | Out-Null; [CSInput]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); [CSInput]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero) }
-elseif ($k -eq 'wheel') { [CSInput]::mouse_event(2048, 0, 0, [int]$env:CS_INP_DELTA, [UIntPtr]::Zero) }
-elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($v, 0, 0, [UIntPtr]::Zero); [CSInput]::keybd_event($v, 0, 2, [UIntPtr]::Zero) }
-`;
+    const displays = getHostDisplayDescriptors();
+    const windowStates = BrowserWindow.getAllWindows()
+      .filter((w) => !w.isDestroyed() && w.isVisible())
+      .map((w) => ({ bounds: w.getBounds(), focused: w.isFocused() }));
 
-    return await remoteSupportManager.inputDispatchQueue.enqueue({
-      sessionId,
-      controlEpoch,
-      preCheck: checkGate,
-      executeFn: (registerAbort) =>
-        new Promise((resolve) => {
-          const psChild = execFile(
-            'powershell.exe',
-            ['-NoProfile', '-NonInteractive', '-Command', psCode],
-            {
-              timeout: 2500,
-              env: {
-                ...process.env,
-                CS_INP_KIND: kind,
-                CS_INP_X: String(px),
-                CS_INP_Y: String(py),
-                CS_INP_VK: String(safeVk),
-                CS_INP_DELTA: String(delta),
-              },
-            },
-            (err) => {
-              if (err) resolve({ ok: false, error: String(err.message || err) });
-              else resolve({ ok: true });
-            }
-          );
-          registerAbort(() => {
-            try {
-              psChild.kill('SIGKILL');
-            } catch (_) {}
-          });
-        }),
-    });
+    for (const v3Op of norm.ops) {
+      let mapped = null;
+      if (v3Op.x !== undefined && v3Op.y !== undefined) {
+        mapped = mapNormalizedToPhysicalPoint({
+          displayId: v3Op.d,
+          x: v3Op.x,
+          y: v3Op.y,
+          displays,
+          dipToScreenPoint: (pt) => screen.dipToScreenPoint(pt),
+        });
+        if (!mapped.ok) {
+          return {
+            ok: false,
+            status: 400,
+            dropped: true,
+            reason: mapped.code || 'INVALID_DISPLAY',
+            error: mapped.error,
+          };
+        }
+      }
+
+      const targetCheck = isInputTargetingCyberShield({
+        kind: v3Op.op,
+        screenX: mapped ? mapped.dipPoint.x : undefined,
+        screenY: mapped ? mapped.dipPoint.y : undefined,
+        windowStates,
+        marginPx: 4,
+      });
+      if (targetCheck.blocked) {
+        remoteSupportManager.recordSecurityDrop('INPUT_BLOCKED', gate.session, {
+          code: targetCheck.reason,
+          reason: `Dropped ${v3Op.op} input targeting CyberShield window bounds/focus`,
+        });
+        return {
+          ok: false,
+          status: 403,
+          dropped: true,
+          reason: targetCheck.reason,
+          error: 'Remote input cannot interact with CyberShield windows',
+        };
+      }
+
+      const bridgedOp = mapped
+        ? { ...v3Op, px: mapped.px, py: mapped.py }
+        : v3Op;
+      const dispRes = inputBridge.dispatchInput(bridgedOp);
+      if (!dispRes.ok) {
+        return {
+          ok: false,
+          status: 403,
+          dropped: true,
+          autoRevoked: Boolean(dispRes.autoRevoked),
+          reason: dispRes.reason || 'INPUT_BLOCKED',
+          error: dispRes.error || dispRes.reason || 'Input dispatch failed',
+        };
+      }
+    }
+
+    return { ok: true };
   });
 
   ipcMain.handle('support:pickSavePath', async (event, payload) => {
@@ -1545,6 +1691,7 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
       allowLocalOwner: true
     });
     if (!remoteSupportManager.hasActiveSession()) {
+      await inputBridge.shutdown().catch(() => {});
       const netSettings = await getSupportNetworkSettings(persistenceStore).catch(() => ({ privacyRelayOnly: false }));
       applyWebRtcIpPolicy(mainWindow?.webContents, {
         mode: 'idle',
@@ -2358,6 +2505,7 @@ app.whenReady().then(async () => {
       (evt.event === 'bye' || evt.event === 'room_burned' || evt.event === 'auth_fail' || evt.event === 'tls_pin_mismatch') &&
       !remoteSupportManager.hasActiveSession()
     ) {
+      inputBridge.shutdown().catch(() => {});
       getSupportNetworkSettings(persistenceStore)
         .then((s) =>
           applyWebRtcIpPolicy(mainWindow?.webContents, {
@@ -2368,6 +2516,8 @@ app.whenReady().then(async () => {
         .catch(() => {});
     }
   });
+  remoteSupportManager.attachInputBridge(inputBridge);
+  wireInputBridgeEvents();
   const prismaInstance = initDb();
   try {
     await persistenceStore.init(prismaInstance);
@@ -2594,6 +2744,7 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', function () {
   try {
     if (alertLoopTimer) clearInterval(alertLoopTimer);
+    inputBridge.shutdown().catch(() => {});
     extensionBridge.stop();
     fleetManager.stopListener();
     schedulerManager.stop();
@@ -2603,8 +2754,13 @@ app.on('window-all-closed', function () {
   if (process.platform !== 'darwin') app.quit();
 });
 
+app.on('before-quit', function () {
+  inputBridge.shutdown().catch(() => {});
+});
+
 app.on('will-quit', function () {
   try {
+    inputBridge.shutdown().catch(() => {});
     extensionBridge.stop();
     fleetManager.stopListener();
     schedulerManager.stop();
