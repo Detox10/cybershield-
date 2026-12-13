@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const { z } = require('zod');
 
 const MAX_DEEP_LINK_LENGTH = 2048;
-const DEEP_LINK_TOKEN_REGEX = /^[A-Za-z0-9._-]{4,512}$/;
+const DEEP_LINK_TOKEN_REGEX = /^[A-Za-z0-9._-]{4,1024}$/;
 const CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/;
 
 const deepLinkUrlSchema = z

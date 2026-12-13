@@ -256,6 +256,16 @@ const labsFlagsUpdateSchema = z.object({
   computePoolEnabled: z.boolean(),
 });
 
+const inviteInputSchema = z.object({
+  input: z.string().trim().min(1).max(2048),
+});
+
+const sasConfirmationSchema = z.object({
+  sessionId: z.string().trim().min(1).max(128),
+  sasCode: z.string().trim().regex(/^[0-9]{3}\s?[0-9]{3}$/, 'SAS code must be 6 digits'),
+  confirmed: z.literal(true),
+});
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -302,5 +312,7 @@ module.exports = {
   fleetIdleConfigSchema,
   fleetGenerateCodeSchema,
   labsFlagsUpdateSchema,
+  inviteInputSchema,
+  sasConfirmationSchema,
   validateIpcPayload,
 };

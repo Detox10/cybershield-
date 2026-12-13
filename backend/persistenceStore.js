@@ -373,6 +373,16 @@ const MIGRATIONS = [
       `ALTER TABLE remote_support_sessions ADD COLUMN control_epoch INTEGER NOT NULL DEFAULT 0`,
     ],
   },
+  {
+    version: 6,
+    name: 'add_remote_support_transport_binding',
+    statements: [
+      `ALTER TABLE remote_support_sessions ADD COLUMN transport TEXT NOT NULL DEFAULT 'lan'`,
+      `ALTER TABLE remote_support_sessions ADD COLUMN sas_verified INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE remote_support_sessions ADD COLUMN ice_path TEXT`,
+      `ALTER TABLE remote_support_sessions ADD COLUMN peer_pub TEXT`,
+    ],
+  },
 ];
 
 function resolveDirFromSqliteUrl(rawUrl) {
@@ -683,6 +693,14 @@ class PersistenceStore {
     for (const mig of MIGRATIONS) {
       if (appliedSet.has(mig.version)) continue;
       for (const stmt of mig.statements) {
+        const alterMatch = stmt.match(/^ALTER\s+TABLE\s+(\w+)\s+ADD\s+COLUMN\s+(\w+)\s+/i);
+        if (alterMatch) {
+          const [, tblName, colName] = alterMatch;
+          const cols = await p.$queryRawUnsafe(`PRAGMA table_info("${tblName}")`);
+          if (Array.isArray(cols) && cols.some((c) => c.name === colName)) {
+            continue;
+          }
+        }
         try {
           await p.$executeRawUnsafe(stmt);
         } catch (err) {
@@ -886,6 +904,10 @@ class PersistenceStore {
       approvedAt: session.approvedAt ? String(session.approvedAt) : null,
       endedAt: session.endedAt ? String(session.endedAt) : null,
       endReason: session.endReason ? String(session.endReason) : null,
+      transport: session.transport === 'relay' ? 'relay' : 'lan',
+      sasVerified: session.sasVerified ? 1 : 0,
+      icePath: session.icePath ? String(session.icePath).slice(0, 64) : null,
+      peerPub: session.peerPub ? String(session.peerPub).slice(0, 256) : null,
     };
     return this._enqueueAuditWrite(async () => {
       if (!this.prisma) return;
@@ -894,8 +916,9 @@ class PersistenceStore {
         `INSERT INTO remote_support_sessions (
           session_id, code, numeric_id, operator_name, target_name, state,
           view_only, remote_control_allowed, control_epoch, requested_scopes_json, granted_scopes_json,
-          created_at, expires_at, approved_at, ended_at, end_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          created_at, expires_at, approved_at, ended_at, end_reason,
+          transport, sas_verified, ice_path, peer_pub
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(session_id) DO UPDATE SET
           target_name = excluded.target_name,
           state = excluded.state,
@@ -905,7 +928,11 @@ class PersistenceStore {
           granted_scopes_json = excluded.granted_scopes_json,
           approved_at = excluded.approved_at,
           ended_at = excluded.ended_at,
-          end_reason = excluded.end_reason`,
+          end_reason = excluded.end_reason,
+          transport = excluded.transport,
+          sas_verified = excluded.sas_verified,
+          ice_path = excluded.ice_path,
+          peer_pub = excluded.peer_pub`,
         snapshot.sessionId,
         snapshot.code,
         snapshot.numericId,
@@ -921,7 +948,11 @@ class PersistenceStore {
         snapshot.expiresAt,
         snapshot.approvedAt,
         snapshot.endedAt,
-        snapshot.endReason
+        snapshot.endReason,
+        snapshot.transport,
+        snapshot.sasVerified,
+        snapshot.icePath,
+        snapshot.peerPub
       );
     });
   }
@@ -950,6 +981,10 @@ class PersistenceStore {
       approvedAt: r.approved_at,
       endedAt: r.ended_at,
       endReason: r.end_reason,
+      transport: r.transport || 'lan',
+      sasVerified: Boolean(r.sas_verified),
+      icePath: r.ice_path ?? null,
+      peerPub: r.peer_pub ?? null,
     }));
   }
 
@@ -2060,12 +2095,17 @@ class PersistenceStore {
           `INSERT OR REPLACE INTO remote_support_sessions (
             session_id, code, numeric_id, operator_name, target_name, state,
             view_only, remote_control_allowed, requested_scopes_json, granted_scopes_json,
-            created_at, expires_at, approved_at, ended_at, end_reason, control_epoch
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            created_at, expires_at, approved_at, ended_at, end_reason, control_epoch,
+            transport, sas_verified, ice_path, peer_pub
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           r.session_id, r.code, r.numeric_id, r.operator_name, r.target_name, r.state,
           r.view_only, r.remote_control_allowed, r.requested_scopes_json, r.granted_scopes_json,
           r.created_at, r.expires_at, r.approved_at, r.ended_at, r.end_reason,
-          Number.isInteger(Number(r.control_epoch)) ? Number(r.control_epoch) : 0
+          Number.isInteger(Number(r.control_epoch)) ? Number(r.control_epoch) : 0,
+          r.transport === 'relay' ? 'relay' : 'lan',
+          Number(r.sas_verified) ? 1 : 0,
+          r.ice_path ?? null,
+          r.peer_pub ?? null
         );
       }
       restoredCounts.remote_support_sessions = t.remote_support_sessions.length;
