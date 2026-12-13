@@ -34,6 +34,63 @@ try {
 
 let prisma;
 
+/**
+ * Normalize a filesystem path or `file:` SQLite URL so Prisma uses `connection_limit=1`
+ * without duplicating query parameters.
+ */
+function formatSqliteUrl(dbPathOrUrl) {
+  const raw = String(dbPathOrUrl || '').trim();
+  if (!raw) {
+    throw new Error('formatSqliteUrl requires a non-empty path or SQLite URL');
+  }
+  const baseUrl = raw.startsWith('file:') ? raw : 'file:' + path.resolve(raw).replace(/\\/g, '/');
+  const qIdx = baseUrl.indexOf('?');
+  const prefix = qIdx >= 0 ? baseUrl.slice(0, qIdx) : baseUrl;
+  const query = qIdx >= 0 ? baseUrl.slice(qIdx + 1) : '';
+  const params = new URLSearchParams(query);
+  params.set('connection_limit', '1');
+  return `${prefix}?${params.toString()}`;
+}
+
+function _extractPragmaScalar(rows, preferredKey) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const first = rows[0];
+  if (first && typeof first === 'object') {
+    if (preferredKey && Object.prototype.hasOwnProperty.call(first, preferredKey)) {
+      return first[preferredKey];
+    }
+    const vals = Object.values(first);
+    return vals.length > 0 ? vals[0] : null;
+  }
+  return first ?? null;
+}
+
+async function getSqlitePragmaStatusFromClient(client) {
+  if (!client || typeof client.$queryRawUnsafe !== 'function') {
+    return { journalMode: null, busyTimeout: null, synchronous: null, connectionLimit: 1 };
+  }
+  const jmRows = await client.$queryRawUnsafe('PRAGMA journal_mode;');
+  const btRows = await client.$queryRawUnsafe('PRAGMA busy_timeout;');
+  const syRows = await client.$queryRawUnsafe('PRAGMA synchronous;');
+  const jm = _extractPragmaScalar(jmRows, 'journal_mode');
+  const bt = _extractPragmaScalar(btRows, 'timeout');
+  const sy = _extractPragmaScalar(syRows, 'synchronous');
+  return {
+    journalMode: jm !== null && jm !== undefined ? String(jm).toLowerCase() : null,
+    busyTimeout: bt !== null && bt !== undefined ? Number(bt) : null,
+    synchronous: sy !== null && sy !== undefined ? Number(sy) : null,
+    connectionLimit: 1,
+  };
+}
+
+async function applySqlitePragmas(client) {
+  if (!client || typeof client.$queryRawUnsafe !== 'function') return null;
+  await client.$queryRawUnsafe('PRAGMA journal_mode = WAL;');
+  await client.$queryRawUnsafe('PRAGMA busy_timeout = 5000;');
+  await client.$queryRawUnsafe('PRAGMA synchronous = NORMAL;');
+  return await getSqlitePragmaStatusFromClient(client);
+}
+
 function initDb() {
   let userDataPath;
   try {
@@ -56,8 +113,8 @@ function initDb() {
     }
   }
 
-  // Format the path correctly for Prisma SQLite on Windows
-  const dbUrl = 'file:' + dbPath.replace(/\\/g, '/');
+  // Format the path correctly for Prisma SQLite on Windows with connection_limit=1
+  const dbUrl = formatSqliteUrl(dbPath);
 
   // Override Prisma's datasource URL to point to the userData database
   process.env.DATABASE_URL = dbUrl;
@@ -74,7 +131,11 @@ function initDb() {
     console.error("Prisma Client initialization failed:", err);
     throw new Error("Failed to initialize database: " + err.message);
   }
-  
+
+  applySqlitePragmas(prisma).catch((err) => {
+    console.warn('[DB] PRAGMA WAL initialization warning:', err?.message || err);
+  });
+
   return prisma;
 }
 
@@ -85,4 +146,11 @@ function getPrisma() {
   return prisma;
 }
 
-module.exports = { initDb, getPrisma };
+module.exports = {
+  initDb,
+  getPrisma,
+  formatSqliteUrl,
+  buildSqliteDatasourceUrl: formatSqliteUrl,
+  applySqlitePragmas,
+  getSqlitePragmaStatusFromClient,
+};

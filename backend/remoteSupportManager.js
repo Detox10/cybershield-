@@ -237,6 +237,19 @@ class RemoteSupportManager {
     this.lastSecurityDropAudit.clear();
   }
 
+  /**
+   * Returns true if any non-ended Remote Support session exists (pending or active).
+   */
+  hasActiveSession() {
+    this.pruneExpiredInvites();
+    for (const session of this.sessions.values()) {
+      if (session && session.state && session.state !== 'ENDED') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   setInputLock({ lockId, locked, reason = 'consent-dialog' } = {}) {
     const cleanId = typeof lockId === 'string' ? lockId.trim().slice(0, 128) : '';
     if (!cleanId) {

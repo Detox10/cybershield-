@@ -213,6 +213,13 @@ const supportApproveSessionSchema = z.object({
     .optional(),
 });
 
+const retentionPruneSchema = z.object({
+  retentionDays: z.number().int().min(1).max(365).optional(),
+  pruneOpenIncidents: z.boolean().optional(),
+  pruneAuditLogs: z.boolean().optional(),
+  scheduled: z.boolean().optional(),
+});
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -251,5 +258,6 @@ module.exports = {
   supportStopSessionSchema,
   supportCreateInviteSchema,
   supportApproveSessionSchema,
+  retentionPruneSchema,
   validateIpcPayload,
 };

@@ -50,17 +50,42 @@ class SchedulerManager {
     this.onThreatDetected = options.onThreatDetected || null;
     this.validatePathFn = options.validatePathFn || null;
     this.onWeeklyReportFn = options.onWeeklyReportFn || null;
+    this.isSupportSessionActiveFn =
+      typeof options.isSupportSessionActive === 'function' ? options.isSupportSessionActive : () => false;
+    this.getSystemIdleTimeFn =
+      typeof options.getSystemIdleTime === 'function' ? options.getSystemIdleTime : () => 0;
+    this.vacuumIdleThresholdSeconds = Number.isFinite(Number(options.vacuumIdleThresholdSeconds))
+      ? Math.max(1, Number(options.vacuumIdleThresholdSeconds))
+      : 120;
+    this.vacuumExecutorFn = typeof options.vacuumExecutor === 'function' ? options.vacuumExecutor : null;
+    this.pendingVacuum = false;
     this.nowFn = typeof options.nowFn === 'function' ? options.nowFn : () => Date.now();
     this._timer = null;
     this._ticking = false;
   }
 
-  setHooks({ recordScanFn, getRetentionDaysFn, onThreatDetected, validatePathFn, onWeeklyReportFn } = {}) {
+  setHooks({
+    recordScanFn,
+    getRetentionDaysFn,
+    onThreatDetected,
+    validatePathFn,
+    onWeeklyReportFn,
+    isSupportSessionActive,
+    getSystemIdleTime,
+    vacuumIdleThresholdSeconds,
+    vacuumExecutor,
+  } = {}) {
     if (recordScanFn) this.recordScanFn = recordScanFn;
     if (getRetentionDaysFn) this.getRetentionDaysFn = getRetentionDaysFn;
     if (onThreatDetected) this.onThreatDetected = onThreatDetected;
     if (validatePathFn) this.validatePathFn = validatePathFn;
     if (onWeeklyReportFn) this.onWeeklyReportFn = onWeeklyReportFn;
+    if (typeof isSupportSessionActive === 'function') this.isSupportSessionActiveFn = isSupportSessionActive;
+    if (typeof getSystemIdleTime === 'function') this.getSystemIdleTimeFn = getSystemIdleTime;
+    if (Number.isFinite(Number(vacuumIdleThresholdSeconds))) {
+      this.vacuumIdleThresholdSeconds = Math.max(1, Number(vacuumIdleThresholdSeconds));
+    }
+    if (typeof vacuumExecutor === 'function') this.vacuumExecutorFn = vacuumExecutor;
   }
 
   start({ tickIntervalMs = 60000, runCatchupNow = true } = {}) {
@@ -244,19 +269,79 @@ class SchedulerManager {
     };
   }
 
-  async runRetentionNow({ retentionDays, pruneOpenIncidents = false, pruneAuditLogs = false } = {}) {
+  async runIdleVacuumIfNeeded() {
+    if (!this.pendingVacuum || !this.persistence || !this.persistence.isReady()) {
+      return { ok: true, ran: false, vacuumed: false };
+    }
+    if (this.isSupportSessionActiveFn()) {
+      return {
+        ok: true,
+        ran: false,
+        vacuumed: false,
+        reason: 'VACUUM deferred: remote support session is active',
+      };
+    }
+    const idleSecs = Number(this.getSystemIdleTimeFn() || 0);
+    if (idleSecs < this.vacuumIdleThresholdSeconds) {
+      return {
+        ok: true,
+        ran: false,
+        vacuumed: false,
+        reason: 'VACUUM deferred: waiting for system idle',
+      };
+    }
+
+    const res = await this.persistence.executeSerializedVacuum({ vacuumExecutor: this.vacuumExecutorFn });
+    if (res && res.ok) {
+      this.pendingVacuum = false;
+      await this.persistence.appendPolicyAudit({
+        itemId: 'system-retention',
+        status: 'ACKNOWLEDGED',
+        actionLabel: 'Completed deferred idle SQLite VACUUM',
+        details: { idleSeconds: idleSecs },
+      }).catch(() => {});
+      return { ok: true, ran: true, vacuumed: true };
+    }
+    return { ok: false, ran: false, vacuumed: false, error: res?.error || 'Deferred VACUUM failed' };
+  }
+
+  async runRetentionNow({
+    retentionDays,
+    pruneOpenIncidents = false,
+    pruneAuditLogs = false,
+    scheduled = false,
+  } = {}) {
     if (!this.persistence || !this.persistence.isReady()) {
       return { ok: false, error: 'SQLite persistence store is not ready' };
     }
     const days = retentionDays !== undefined ? retentionDays : this.getRetentionDaysFn();
     const nowMs = this.nowFn();
+    const supportActive = Boolean(this.isSupportSessionActiveFn());
+    const idleSecs = Number(this.getSystemIdleTimeFn() || 0);
+
+    let allowVacuum = !supportActive;
+    let vacuumSkipReason = supportActive ? 'VACUUM deferred: remote support session is active' : null;
+    if (!supportActive && scheduled === true && idleSecs < this.vacuumIdleThresholdSeconds) {
+      allowVacuum = false;
+      vacuumSkipReason = 'VACUUM deferred: waiting for system idle';
+    }
+
     const res = await this.persistence.runRetentionPrune({
       retentionDays: days,
       pruneOpenIncidents: Boolean(pruneOpenIncidents),
       pruneAuditLogs: Boolean(pruneAuditLogs),
       nowMs,
+      isSupportSessionActive: supportActive,
+      allowVacuum,
+      vacuumSkipReason,
+      vacuumExecutor: this.vacuumExecutorFn,
     });
     if (res.ok) {
+      if (res.vacuumDeferred) {
+        this.pendingVacuum = true;
+      } else if (res.vacuumed) {
+        this.pendingVacuum = false;
+      }
       await this.persistence.setSetting(LAST_RETENTION_SETTING_KEY, new Date(nowMs).toISOString());
       await this.persistence.appendPolicyAudit({
         itemId: 'system-retention',
@@ -268,6 +353,8 @@ class SchedulerManager {
           deletedEmails: res.deletedEmails,
           deletedTelemetry: res.deletedTelemetry,
           vacuumed: res.vacuumed,
+          vacuumDeferred: Boolean(res.vacuumDeferred),
+          vacuumSkipReason: res.vacuumSkipReason || null,
           pruneOpenIncidents: Boolean(pruneOpenIncidents),
           pruneAuditLogs: Boolean(pruneAuditLogs),
         },
@@ -277,10 +364,13 @@ class SchedulerManager {
   }
 
   async tick() {
-    if (this._ticking || !this.persistence || !this.persistence.isReady()) return { ranScans: 0, ranRetention: false };
+    if (this._ticking || !this.persistence || !this.persistence.isReady()) {
+      return { ranScans: 0, ranRetention: false, ranDeferredVacuum: false };
+    }
     this._ticking = true;
     let ranScans = 0;
     let ranRetention = false;
+    let ranDeferredVacuum = false;
 
     try {
       const nowMs = this.nowFn();
@@ -294,12 +384,20 @@ class SchedulerManager {
         }
       }
 
-      // Daily retention prune check
+      // Daily retention prune check (idle-only VACUUM gating)
       const lastRetIso = await this.persistence.getSetting(LAST_RETENTION_SETTING_KEY, null);
       const lastRetMs = lastRetIso ? new Date(lastRetIso).getTime() : 0;
       if (!lastRetMs || nowMs - lastRetMs >= ONE_DAY_MS) {
-        await this.runRetentionNow({});
+        await this.runRetentionNow({ scheduled: true });
         ranRetention = true;
+      }
+
+      // If a prior VACUUM was deferred due to active support or busy user, run once idle & safe
+      if (this.pendingVacuum) {
+        const vacRes = await this.runIdleVacuumIfNeeded();
+        if (vacRes && vacRes.ran && vacRes.vacuumed) {
+          ranDeferredVacuum = true;
+        }
       }
 
       // Weekly security PDF report schedule check
@@ -317,7 +415,7 @@ class SchedulerManager {
       this._ticking = false;
     }
 
-    return { ranScans, ranRetention };
+    return { ranScans, ranRetention, ranDeferredVacuum };
   }
 }
 

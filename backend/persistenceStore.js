@@ -1,6 +1,11 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const {
+  formatSqliteUrl,
+  applySqlitePragmas,
+  getSqlitePragmaStatusFromClient,
+} = require('./db');
 
 let PrismaClientCtor = null;
 function loadPrismaClientCtor() {
@@ -312,6 +317,7 @@ class PersistenceStore {
     this.prisma = null;
     this.ownsPrisma = false;
     this.dbPath = null;
+    this.datasourceUrl = null;
     this.ready = false;
     this._auditWriteQueue = Promise.resolve();
   }
@@ -325,6 +331,7 @@ class PersistenceStore {
       this.prisma = targetOrPrisma;
       this.ownsPrisma = false;
       this.dbPath = null;
+      this.datasourceUrl = process.env.DATABASE_URL || null;
     } else if (typeof targetOrPrisma === 'string' && targetOrPrisma.trim()) {
       const resolved = path.resolve(targetOrPrisma.trim());
       const parent = path.dirname(resolved);
@@ -332,19 +339,55 @@ class PersistenceStore {
         fs.mkdirSync(parent, { recursive: true });
       }
       const PrismaClient = loadPrismaClientCtor();
-      const dbUrl = 'file:' + resolved.replace(/\\/g, '/');
+      const dbUrl = formatSqliteUrl(resolved);
       this.prisma = new PrismaClient({
         datasources: { db: { url: dbUrl } },
       });
       this.ownsPrisma = true;
       this.dbPath = resolved;
+      this.datasourceUrl = dbUrl;
     } else {
       throw new Error('PersistenceStore.init requires a PrismaClient instance or SQLite file path');
     }
 
+    await applySqlitePragmas(this.prisma);
     await this._runMigrations();
     this.ready = true;
     return this;
+  }
+
+  async getSqlitePragmaStatus() {
+    if (!this.prisma) {
+      return {
+        journalMode: null,
+        busyTimeout: null,
+        synchronous: null,
+        connectionLimit: 1,
+        datasourceUrl: this.datasourceUrl,
+      };
+    }
+    const status = await getSqlitePragmaStatusFromClient(this.prisma);
+    return {
+      ...status,
+      datasourceUrl: this.datasourceUrl,
+    };
+  }
+
+  async executeSerializedVacuum({ vacuumExecutor = null } = {}) {
+    if (!this.isReady()) return { ok: false, error: 'Database not initialized' };
+    return this._enqueueAuditWrite(async () => {
+      if (!this.prisma) return { ok: false, error: 'Database closed' };
+      try {
+        if (typeof vacuumExecutor === 'function') {
+          await vacuumExecutor(this.prisma);
+        } else {
+          await this.prisma.$executeRawUnsafe(`VACUUM`);
+        }
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: String(err && err.message ? err.message : err) };
+      }
+    });
   }
 
   async close() {
@@ -1452,6 +1495,8 @@ class PersistenceStore {
       restoredCounts.settings = t.settings.length;
     }
 
+    await applySqlitePragmas(p).catch(() => {});
+
     await this.appendPolicyAudit({
       itemId: 'system-backup',
       status: 'ACKNOWLEDGED',
@@ -1504,6 +1549,8 @@ class PersistenceStore {
         // Table may not exist in an isolated unit test SQLite DB without Prisma model tables
       }
     }
+
+    await applySqlitePragmas(p).catch(() => {});
 
     // Write a fresh genesis audit event proving intentional user data deletion
     await this.appendPolicyAudit({
@@ -1615,6 +1662,10 @@ class PersistenceStore {
     pruneOpenIncidents = false,
     pruneAuditLogs = false,
     nowMs = Date.now(),
+    isSupportSessionActive = false,
+    allowVacuum = true,
+    vacuumSkipReason = null,
+    vacuumExecutor = null,
   } = {}) {
     if (!this.isReady()) return { ok: false, error: 'Database not initialized' };
     const p = this._requireClient();
@@ -1708,14 +1759,30 @@ class PersistenceStore {
     const totalDeleted =
       deletedScans + deletedAlerts + deletedEmails + deletedTelemetry + deletedClosedIncidents + deletedAuditRows;
     let vacuumed = false;
-    if (totalDeleted > 0) {
-      try {
-        await p.$executeRawUnsafe(`VACUUM`);
-        vacuumed = true;
-      } catch (_) { }
+    let vacuumDeferred = false;
+    let resolvedVacuumReason = null;
+
+    if (isSupportSessionActive === true) {
+      vacuumDeferred = true;
+      resolvedVacuumReason = 'VACUUM deferred: remote support session is active';
+    } else if (allowVacuum === false) {
+      vacuumDeferred = true;
+      resolvedVacuumReason = vacuumSkipReason || 'VACUUM deferred: waiting for system idle';
+    } else if (totalDeleted > 0) {
+      const vacRes = await this.executeSerializedVacuum({ vacuumExecutor });
+      vacuumed = Boolean(vacRes && vacRes.ok);
+      if (!vacuumed) {
+        vacuumDeferred = true;
+        resolvedVacuumReason = vacRes?.error || 'VACUUM deferred';
+      }
     }
 
     const ranAt = new Date(nowMs).toISOString();
+    const vacNote = vacuumed
+      ? ' (VACUUM complete)'
+      : vacuumDeferred && resolvedVacuumReason
+      ? ` (${resolvedVacuumReason})`
+      : '';
     const entry = {
       id: `ret-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
       ranAt,
@@ -1727,7 +1794,9 @@ class PersistenceStore {
       deletedClosedIncidents,
       deletedAuditRows,
       vacuumed,
-      summary: `Pruned ${totalDeleted} record(s) older than ${days}d${vacuumed ? ' (VACUUM complete)' : ''}; open incidents & audit logs protected`,
+      vacuumDeferred,
+      vacuumSkipReason: resolvedVacuumReason,
+      summary: `Pruned ${totalDeleted} record(s) older than ${days}d${vacNote}; open incidents & audit logs protected`,
     };
 
     await p.$executeRawUnsafe(
@@ -1909,70 +1978,72 @@ class PersistenceStore {
   // --- Prompt 6: Correlated Alerts ---
   async upsertCorrelatedAlert(alert) {
     if (!this.isReady() || !alert || !alert.dedupeKey) return null;
-    const p = this._requireClient();
-    const now = String(alert.timestamp || new Date().toISOString());
-    const cleanDedupe = String(alert.dedupeKey).trim();
-    const existing = await p.$queryRawUnsafe(
-      `SELECT id, status, snoozed_until, occurrence_count, first_seen_at FROM correlated_alerts WHERE dedupe_key = ? LIMIT 1`,
-      cleanDedupe
-    );
+    return this._enqueueAuditWrite(async () => {
+      const p = this._requireClient();
+      const now = String(alert.timestamp || new Date().toISOString());
+      const cleanDedupe = String(alert.dedupeKey).trim();
+      const existing = await p.$queryRawUnsafe(
+        `SELECT id, status, snoozed_until, occurrence_count, first_seen_at FROM correlated_alerts WHERE dedupe_key = ? LIMIT 1`,
+        cleanDedupe
+      );
 
-    const metadataJson = alert.metadata ? JSON.stringify(alert.metadata) : null;
-    if (existing && existing[0]) {
-      const row = existing[0];
-      let nextStatus = row.status;
-      if (row.status === 'SNOOZED' && row.snoozed_until && new Date(row.snoozed_until).getTime() <= Date.now()) {
-        nextStatus = 'OPEN';
-      } else if (row.status === 'CLEARED') {
-        nextStatus = 'OPEN';
+      const metadataJson = alert.metadata ? JSON.stringify(alert.metadata) : null;
+      if (existing && existing[0]) {
+        const row = existing[0];
+        let nextStatus = row.status;
+        if (row.status === 'SNOOZED' && row.snoozed_until && new Date(row.snoozed_until).getTime() <= Date.now()) {
+          nextStatus = 'OPEN';
+        } else if (row.status === 'CLEARED') {
+          nextStatus = 'OPEN';
+        }
+        const nextCount = Number(row.occurrence_count || 1) + 1;
+        await p.$executeRawUnsafe(
+          `UPDATE correlated_alerts
+           SET severity = ?, title = ?, description = ?, target = ?, source = ?, status = ?,
+               occurrence_count = ?, metadata_json = ?, last_seen_at = ?, updated_at = ?
+           WHERE id = ?`,
+          String(alert.severity || 'MEDIUM'),
+          String(alert.title || ''),
+          String(alert.description || ''),
+          alert.target ? String(alert.target) : null,
+          String(alert.source || 'alert-engine'),
+          nextStatus,
+          nextCount,
+          metadataJson,
+          now,
+          now,
+          row.id
+        );
+        return {
+          id: row.id,
+          isNew: false,
+          status: nextStatus,
+          occurrenceCount: nextCount,
+          snoozedUntil: row.snoozed_until || null,
+        };
       }
-      const nextCount = Number(row.occurrence_count || 1) + 1;
+
+      const id = String(alert.id || `calert-${crypto.randomUUID()}`);
       await p.$executeRawUnsafe(
-        `UPDATE correlated_alerts
-         SET severity = ?, title = ?, description = ?, target = ?, source = ?, status = ?,
-             occurrence_count = ?, metadata_json = ?, last_seen_at = ?, updated_at = ?
-         WHERE id = ?`,
+        `INSERT INTO correlated_alerts (
+          id, rule_id, dedupe_key, severity, title, description, target, source,
+          status, snoozed_until, occurrence_count, metadata_json, first_seen_at, last_seen_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, 1, ?, ?, ?, ?)`,
+        id,
+        String(alert.ruleId || 'CUSTOM'),
+        cleanDedupe,
         String(alert.severity || 'MEDIUM'),
         String(alert.title || ''),
         String(alert.description || ''),
         alert.target ? String(alert.target) : null,
         String(alert.source || 'alert-engine'),
-        nextStatus,
-        nextCount,
         metadataJson,
         now,
         now,
-        row.id
+        now
       );
-      return {
-        id: row.id,
-        isNew: false,
-        status: nextStatus,
-        occurrenceCount: nextCount,
-        snoozedUntil: row.snoozed_until || null,
-      };
-    }
-
-    const id = String(alert.id || `calert-${crypto.randomUUID()}`);
-    await p.$executeRawUnsafe(
-      `INSERT INTO correlated_alerts (
-        id, rule_id, dedupe_key, severity, title, description, target, source,
-        status, snoozed_until, occurrence_count, metadata_json, first_seen_at, last_seen_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', NULL, 1, ?, ?, ?, ?)`,
-      id,
-      String(alert.ruleId || 'CUSTOM'),
-      cleanDedupe,
-      String(alert.severity || 'MEDIUM'),
-      String(alert.title || ''),
-      String(alert.description || ''),
-      alert.target ? String(alert.target) : null,
-      String(alert.source || 'alert-engine'),
-      metadataJson,
-      now,
-      now,
-      now
-    );
-    return { id, isNew: true, status: 'OPEN', occurrenceCount: 1, snoozedUntil: null };
+      return { id, isNew: true, status: 'OPEN', occurrenceCount: 1, snoozedUntil: null };
+    });
   }
 
   async listCorrelatedAlerts({ limit = 150, status = null } = {}) {

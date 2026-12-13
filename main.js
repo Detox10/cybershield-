@@ -77,6 +77,7 @@ const {
   supportStopSessionSchema,
   supportCreateInviteSchema,
   supportApproveSessionSchema,
+  retentionPruneSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const crypto = require('crypto');
@@ -1570,7 +1571,9 @@ elseif ($k -eq 'key') { $v = [byte][int]$env:CS_INP_VK; [CSInput]::keybd_event($
 
   ipcMain.handle('scheduler:runRetentionNow', async (event, payload) => {
     validateSender(event);
-    return await schedulerManager.runRetentionNow(payload || {});
+    const v = validateIpcPayload(retentionPruneSchema, payload || {});
+    if (!v.ok) return { ok: false, error: v.error };
+    return await schedulerManager.runRetentionNow(v.data);
   });
 
   ipcMain.handle('scheduler:getRetentionHistory', async (event, limit) => {
@@ -1874,6 +1877,14 @@ app.whenReady().then(async () => {
   schedulerManager.setHooks({
     validatePathFn: validateReadableUserFile,
     getRetentionDaysFn: () => securityStore.getSettings().retentionDays || 30,
+    isSupportSessionActive: () => remoteSupportManager.hasActiveSession(),
+    getSystemIdleTime: () => {
+      try {
+        return powerMonitor.getSystemIdleTime();
+      } catch (_) {
+        return 0;
+      }
+    },
     onWeeklyReportFn: async () => {
       const settings = securityStore.getSettings();
       if (!settings.weeklyReportEnabled) return false;
