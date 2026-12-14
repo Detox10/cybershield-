@@ -4,6 +4,30 @@ All notable changes to CyberShield are documented in this file following [Keep a
 
 ---
 
+## [1.1.0] - 2026-12-15
+
+### Added
+- **Cross-Network Attended Remote Support (`relay/`, `backend/supportSignaling.js`, `backend/inviteToken.js`, `backend/supportChannelBinding.js`, `backend/supportNetworkPolicy.js`)**:
+  - Added stateless Cloudflare Worker + Durable Object WebSocket Hibernation signaling relay (`relay/worker.ts`, `relay/room.ts`, `relay/wrangler.toml`) and identical Node.js `ws` relay adapter (`relay/node-server.js`, `docs/RELAY_DEPLOY.md`) with bounded 10-minute room TTL, burn-after-3 failed joins, `16 KB` frame cap, and membership-gated TURN credential brokering.
+  - Added compact RFC 4648 Base32 invite tokens (`cybershield://join#<token>` keeping secret `k` strictly in the URL fragment, plus offline ISO/IEC 18004 SVG QR codes via `src/lib/qrCodeSvg.ts` and 9-digit voice-dictation room codes).
+  - Implemented ephemeral Ed25519 + DTLS-fingerprint channel binding (`HELLO` / `HELLO_AUTH` over pre-approval data-only DTLS) with 20-bit 6-digit SAS derivation, scam safety interstitial + `"Self-reported name — not verified"` identity warnings, and negotiated DataChannel topology (`0:ctl`, `1:ptr`, `2:inp`, `3+:xfer-*`).
+  - Added WebRTC IP leak protection (`default_public_interface_only` / `disable_non_proxied_udp`), persistent Relay Kill Switch / BYO Relay / Privacy Mode Settings (`supportNetworkPolicy.js`), and plain-language ICE connection path classifier.
+- **Native-Free Low-Latency Windows Input (`native/input-helper/`, `backend/inputBridge.js`, `src/lib/supportInputProtocol.ts`)**:
+  - Replaced legacy per-event PowerShell `SendInput` spawns with a persistent stdio C# .NET Framework helper (`cs-input-helper.exe`, built cleanly via built-in `csc.exe` with `PerMonitorV2` DPI manifest, zero MSVC/`node-gyp`), fail-closed SHA-256 verification (`out/cs-input-helper.hash.json`), `60 Hz` mouse coalescing, `500 ms` heartbeat watchdog, rolling rate-cap auto-revoke, and `C1`/`C5` defenses (`inputLock`, CyberShield window target blocking, `--exclude-pid`, monotonic `controlEpoch`, synchronous `relall` flush, and live UIPI / secure-desktop pause banners).
+- **Resilient Support UX & Collaboration (`src/lib/supportStreamController.ts`, `src/lib/supportReconnectController.ts`, `backend/recipientPillManager.js`, `src/lib/supportCollabTools.ts`)**:
+  - Added `contentHint="detail"` video presets (`Sharp Text`, `Balanced`, `Smooth Motion`) with real `getStats()` hysteresis adaptation.
+  - Added automatic ICE restart + bounded `resumeToken` signaling recovery with DTLS fingerprint continuity guard.
+  - Added hardened always-on-top floating Recipient Control Pill (`BrowserWindow` with `setContentProtection(true)`, `sandbox: true`, isolated `preload_pill.js`, `C1` click exclusion, one-click Pause/Stop).
+  - Added explicit one-way **Send Clipboard** (`<= 16,384` chars over `0:ctl`, confirmation banner before write, redacted SHA-256 prefix audit) and View-Only **Helper Laser Pointer** over `1:ptr` (`<= 30 Hz`, `1500 ms` auto-fade).
+- **Peer Cross-Witness Audit Digests & Packaging Gate (`phase5.1`, `scripts/release_verify.js`)**:
+  - Added Ed25519 `AUDIT_WITNESS` signing & verification against channel-bound `session.peerPub`, logged to anchored `remote_support_audit`, displayed via **"Cross-Witnessed"** badges, and embedded in exported JSON/PDF session receipts (`backend/reportGenerator.js`).
+  - Added `@electron/fuses` `afterPack` hardening, `safer` `scrypt` (`N=131072`) `.csbackup v2`, `safeStorage`-encrypted `lan-key.enc` and `audit_anchor.enc` tail-truncation detection, `cybershield://` single-instance deep-link handler, Public Wi-Fi refusal + RFC 1918 LAN Fleet binding, Labs gate for Compute Pool, GitHub Actions CI (`windows-latest`), and `node scripts/release_verify.js --packaged`.
+
+### Notes on Physical Manual QA
+- Physical 2-PC cross-network/TURN, mixed-DPI multi-monitor UAC/SendInput, and Phase 4–5 desktop checklists are documented in [docs/MULTI_PC_TEST.md](docs/MULTI_PC_TEST.md), [docs/INPUT_QA_GUIDE.md](docs/INPUT_QA_GUIDE.md), and [docs/PHASE4_QA_GUIDE.md](docs/PHASE4_QA_GUIDE.md) (`PENDING MANUAL VERIFICATION` until executed on physical hardware).
+
+---
+
 ## [1.0.0] - 2026-12-12
 
 ### Added

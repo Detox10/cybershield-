@@ -1,15 +1,15 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:1c73ce6f-3bde-46d2-9dd4-803a34696e4c",
+  "serialNumber": "urn:uuid:1ad7a148-5118-45d9-906a-c1c2f7eebcf7",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-12-13T15:00:24.175Z",
+    "timestamp": "2026-12-14T19:04:11.531Z",
     "component": {
       "type": "application",
-      "bom-ref": "pkg:npm/cybershield@1.0.0",
+      "bom-ref": "pkg:npm/cybershield@1.1.0",
       "name": "cybershield",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "CyberShield Desktop Security & Fleet Intelligence Suite"
     }
   },
