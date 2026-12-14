@@ -502,3 +502,22 @@ export interface SupportReconnectState {
   nextDelayMs: number | null;
   lastReason: string | null;
 }
+
+export interface PendingClipboardOffer {
+  id: string;
+  senderRole: "helper" | "recipient";
+  text: string;
+  preview: string;
+  charCount: number;
+  truncated: boolean;
+  receivedAt: string;
+}
+
+export interface LaserPointerState {
+  x: number;
+  y: number;
+  pulse: boolean;
+  displayId?: string | null;
+  seq: number;
+  updatedAt: number;
+}

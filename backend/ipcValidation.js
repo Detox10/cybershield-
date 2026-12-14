@@ -617,6 +617,31 @@ const supportSyncPillSchema = z.object({
   displayId: z.string().trim().max(64).optional(),
 });
 
+const supportClipboardReadSchema = z.object({}).strict().optional().default({});
+
+const supportClipboardWriteSchema = z
+  .object({
+    text: z
+      .string()
+      .min(1, 'Clipboard text is empty')
+      .max(16384, 'Clipboard text exceeds 16,384 character cap')
+      .refine((v) => v.trim().length > 0, 'Clipboard text cannot be whitespace only'),
+  })
+  .strict();
+
+const supportClipboardAuditSchema = z
+  .object({
+    sessionId: nonEmptySafeStr(128),
+    direction: z.enum(['sent', 'accepted']),
+    charCount: z.number().int().min(1).max(16384),
+    sha256Prefix: z
+      .string()
+      .trim()
+      .regex(/^[a-f0-9]{8,16}$/i, 'Invalid sha256Prefix')
+      .optional(),
+  })
+  .strict();
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -682,5 +707,8 @@ module.exports = {
   supportReleaseAllInputSchema,
   supportReconnectEventSchema,
   supportSyncPillSchema,
+  supportClipboardReadSchema,
+  supportClipboardWriteSchema,
+  supportClipboardAuditSchema,
   validateIpcPayload,
 };

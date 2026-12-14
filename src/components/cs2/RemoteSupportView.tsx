@@ -31,11 +31,15 @@ import {
   Wifi,
   Globe,
   Lock,
+  Clipboard,
+  Crosshair,
 } from "lucide-react";
 import {
   CaptureSourceItem,
   FleetListenerStatus,
+  LaserPointerState,
   LiveStreamMetrics,
+  PendingClipboardOffer,
   StreamAdaptationState,
   SupportAuditEntry,
   SupportChannelBindingState,
@@ -99,6 +103,19 @@ import {
   advanceReconnectTimer,
   formatReconnectBanner,
 } from "@/lib/supportReconnectController";
+import {
+  LASER_FADE_MS,
+  LASER_THROTTLE_MS,
+  SupportLaserOp,
+  prepareClipboardPushPayload,
+  parseIncomingClipboardOffer,
+  buildRedactedClipboardAudit,
+  computeUtf8Sha256PrefixBrowser,
+  buildLaserPointerOp,
+  isValidLaserPointerOp,
+  createLaserThrottle,
+  createLaserSeqFilter,
+} from "@/lib/supportCollabTools";
 
 type SupportTabMode = "recipient" | "helper";
 
@@ -386,6 +403,12 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     createInitialReconnectState()
   );
   const [reconnectExhaustedNotice, setReconnectExhaustedNotice] = useState<string | null>(null);
+  const [pendingClipboardOffer, setPendingClipboardOffer] = useState<PendingClipboardOffer | null>(null);
+  const [clipboardNotice, setClipboardNotice] = useState<{ kind: "info" | "success" | "error"; message: string } | null>(null);
+  const [isSendingClipboard, setIsSendingClipboard] = useState<boolean>(false);
+  const [helperLaserEnabled, setHelperLaserEnabled] = useState<boolean>(false);
+  const [recipientLaser, setRecipientLaser] = useState<LaserPointerState | null>(null);
+  const [helperLaserPreview, setHelperLaserPreview] = useState<LaserPointerState | null>(null);
 
   // WebRTC / Channel Refs
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -418,7 +441,11 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   const nextXferIndexRef = useRef<number>(0);
   const ptrSeqOutRef = useRef<number>(1);
   const inpSeqOutRef = useRef<number>(1);
+  const laserSeqOutRef = useRef<number>(1);
   const ptrSeqFilterRef = useRef(createPointerSeqFilter());
+  const laserSeqFilterRef = useRef(createLaserSeqFilter());
+  const laserThrottleRef = useRef(createLaserThrottle(LASER_THROTTLE_MS));
+  const clipboardNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heldInputTrackerRef = useRef(createHeldInputTracker());
   const activeSharedDisplayRef = useRef<{
     displayId: string | null;
@@ -552,7 +579,10 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     nextXferIndexRef.current = 0;
     ptrSeqOutRef.current = 1;
     inpSeqOutRef.current = 1;
+    laserSeqOutRef.current = 1;
     ptrSeqFilterRef.current.reset(0);
+    laserSeqFilterRef.current.reset();
+    laserThrottleRef.current.reset();
     heldInputTrackerRef.current.clear();
   }, []);
 
@@ -588,6 +618,11 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     reconnectStateRef.current = resetReconn;
     setReconnectState(resetReconn);
     lastSyncedIcePathRef.current = null;
+    setHelperLaserEnabled(false);
+    setHelperLaserPreview(null);
+    setPendingClipboardOffer(null);
+    setClipboardNotice(null);
+    setIsSendingClipboard(false);
   }, [resetDataChannelRefs]);
 
   const cleanupRecipientMedia = useCallback(() => {
@@ -643,7 +678,36 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     reconnectStateRef.current = resetReconn;
     setReconnectState(resetReconn);
     lastSyncedIcePathRef.current = null;
+    setRecipientLaser(null);
+    setPendingClipboardOffer(null);
+    setClipboardNotice(null);
+    setIsSendingClipboard(false);
   }, [resetDataChannelRefs]);
+
+  useEffect(() => {
+    if (!recipientLaser) return;
+    const t = setTimeout(() => {
+      setRecipientLaser(null);
+    }, LASER_FADE_MS);
+    return () => clearTimeout(t);
+  }, [recipientLaser]);
+
+  useEffect(() => {
+    if (!helperLaserPreview) return;
+    const t = setTimeout(() => {
+      setHelperLaserPreview(null);
+    }, LASER_FADE_MS);
+    return () => clearTimeout(t);
+  }, [helperLaserPreview]);
+
+  useEffect(() => {
+    return () => {
+      if (clipboardNoticeTimerRef.current) {
+        clearTimeout(clipboardNoticeTimerRef.current);
+        clipboardNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     loadHostContext();
@@ -759,6 +823,22 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     const seq = inpSeqOutRef.current;
     inpSeqOutRef.current += 1;
     return seq;
+  }, []);
+
+  const nextLaserSeq = useCallback(() => {
+    const seq = laserSeqOutRef.current;
+    laserSeqOutRef.current += 1;
+    return seq;
+  }, []);
+
+  const sendLaserOp = useCallback((op: SupportLaserOp) => {
+    const dc =
+      ptrChannelRef.current && ptrChannelRef.current.readyState === "open"
+        ? ptrChannelRef.current
+        : null;
+    if (dc) {
+      dc.send(JSON.stringify(op));
+    }
   }, []);
 
   const getOrCreateTransferChannel = useCallback(
@@ -997,6 +1077,30 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
           reason: msg.reason ? String(msg.reason) : null,
           message: msg.message ? String(msg.message) : paused ? CONTROL_PAUSE_BANNER : null,
         });
+      } else if (msg.op === "laser" && role === "recipient") {
+        if (!recipientSessionRef.current || recipientSessionRef.current.state !== "ACTIVE_VIEW_ONLY") {
+          return;
+        }
+        if (!isValidLaserPointerOp(msg)) return;
+        if (!laserSeqFilterRef.current.accept(msg.s)) return;
+        setRecipientLaser({
+          x: msg.x,
+          y: msg.y,
+          pulse: Boolean(msg.pulse),
+          displayId: msg.d || activeSharedDisplayRef.current?.displayId || null,
+          seq: msg.s,
+          updatedAt: Date.now(),
+        });
+      } else if (msg.kind === "clipboard-push" || msg.type === "clipboard-push") {
+        const hasActiveSession =
+          role === "recipient"
+            ? recipientSessionRef.current?.state === "ACTIVE_VIEW_ONLY"
+            : helperSessionRef.current?.state === "ACTIVE_VIEW_ONLY";
+        if (!hasActiveSession) return;
+        const offer = parseIncomingClipboardOffer(msg, role === "recipient" ? "helper" : "recipient");
+        if (offer) {
+          setPendingClipboardOffer(offer);
+        }
       } else if (
         role === "recipient" &&
         (msg.op === "mv" || msg.op === "btn" || msg.op === "wh" || msg.op === "key" || msg.op === "txt")
@@ -2682,6 +2786,110 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   };
   endHelperSessionRef.current = handleEndHelperSession;
 
+  const showClipboardNotice = useCallback((kind: "info" | "success" | "error", message: string) => {
+    if (clipboardNoticeTimerRef.current) {
+      clearTimeout(clipboardNoticeTimerRef.current);
+    }
+    setClipboardNotice({ kind, message });
+    clipboardNoticeTimerRef.current = setTimeout(() => {
+      setClipboardNotice(null);
+      clipboardNoticeTimerRef.current = null;
+    }, 3500);
+  }, []);
+
+  const handleSendClipboard = async (role: SupportTabMode) => {
+    const activeSid =
+      role === "recipient" ? recipientSessionRef.current?.sessionId : helperSessionRef.current?.sessionId;
+    if (!activeSid) return;
+    setIsSendingClipboard(true);
+    try {
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (!cy?.readSupportClipboardText) {
+        showClipboardNotice("error", "Clipboard push requires the CyberShield desktop app.");
+        return;
+      }
+      const readRes = await cy.readSupportClipboardText({});
+      if (!readRes?.ok) {
+        showClipboardNotice("error", readRes?.error || "Unable to read your clipboard.");
+        return;
+      }
+      const prepared = prepareClipboardPushPayload(readRes.text || "");
+      if (!prepared.ok) {
+        showClipboardNotice("info", "Your clipboard is empty — copy some text first.");
+        return;
+      }
+      sendCtlJson({
+        kind: "clipboard-push",
+        type: "clipboard-push",
+        text: prepared.text,
+        charCount: prepared.charCount,
+        truncated: prepared.truncated,
+        sentAt: prepared.sentAt,
+      });
+      const prefix =
+        typeof readRes.sha256Prefix === "string" && readRes.sha256Prefix
+          ? readRes.sha256Prefix
+          : await computeUtf8Sha256PrefixBrowser(prepared.text);
+      const redacted = buildRedactedClipboardAudit({
+        direction: "sent",
+        charCount: prepared.charCount,
+        sha256Prefix: prefix,
+      });
+      await cy.recordSupportClipboardAudit?.({
+        sessionId: activeSid,
+        ...redacted,
+      }).catch(() => {});
+      showClipboardNotice(
+        "success",
+        prepared.truncated
+          ? `Clipboard sent (${prepared.charCount.toLocaleString()} chars — trimmed to 16,384 chars).`
+          : `Clipboard sent (${prepared.charCount.toLocaleString()} chars).`
+      );
+      loadHostContext();
+    } finally {
+      setIsSendingClipboard(false);
+    }
+  };
+
+  const handleRespondClipboardOffer = async (accept: boolean) => {
+    const offer = pendingClipboardOffer;
+    if (!offer) return;
+    if (!accept) {
+      setPendingClipboardOffer(null);
+      return;
+    }
+    const activeSid =
+      recipientSessionRef.current?.sessionId || helperSessionRef.current?.sessionId || null;
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (!cy?.writeSupportClipboardText) {
+      showClipboardNotice("error", "Clipboard write requires the CyberShield desktop app.");
+      return;
+    }
+    const writeRes = await cy.writeSupportClipboardText({ text: offer.text });
+    if (!writeRes?.ok) {
+      showClipboardNotice("error", writeRes?.error || "Unable to copy text to your clipboard.");
+      return;
+    }
+    if (activeSid) {
+      const prefix =
+        typeof writeRes.sha256Prefix === "string" && writeRes.sha256Prefix
+          ? writeRes.sha256Prefix
+          : await computeUtf8Sha256PrefixBrowser(offer.text);
+      const redacted = buildRedactedClipboardAudit({
+        direction: "accepted",
+        charCount: offer.charCount,
+        sha256Prefix: prefix,
+      });
+      await cy.recordSupportClipboardAudit?.({
+        sessionId: activeSid,
+        ...redacted,
+      }).catch(() => {});
+    }
+    setPendingClipboardOffer(null);
+    showClipboardNotice("success", `Copied to clipboard (${offer.charCount.toLocaleString()} chars).`);
+    loadHostContext();
+  };
+
   // --- Shared Chat & File Transfer Handlers ---
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
@@ -2812,12 +3020,39 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   };
 
   const handleVideoMouseMove = (e: React.MouseEvent<HTMLVideoElement>) => {
-    if (
-      !helperSession?.remoteControlAllowed ||
-      !helperVideoConnected ||
-      controlPauseState.paused ||
-      reconnectState.status === "reconnecting"
-    ) {
+    if (!helperVideoConnected || reconnectState.status === "reconnecting") {
+      return;
+    }
+    if (helperLaserEnabled) {
+      const norm = computeVideoContentNormalizedPoint({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        rect: e.currentTarget.getBoundingClientRect(),
+        videoWidth: e.currentTarget.videoWidth,
+        videoHeight: e.currentTarget.videoHeight,
+      });
+      if (!norm.valid || !norm.insideContent) return;
+      const now = Date.now();
+      if (!laserThrottleRef.current.shouldSend(now)) return;
+      const laserOp = buildLaserPointerOp({
+        displayId: helperSharedDisplayRef.current?.displayId,
+        x: norm.x,
+        y: norm.y,
+        pulse: false,
+        seq: nextLaserSeq(),
+      });
+      sendLaserOp(laserOp);
+      setHelperLaserPreview({
+        x: laserOp.x,
+        y: laserOp.y,
+        pulse: false,
+        displayId: laserOp.d || null,
+        seq: laserOp.s,
+        updatedAt: now,
+      });
+      return;
+    }
+    if (!helperSession?.remoteControlAllowed || controlPauseState.paused) {
       return;
     }
     const norm = computeVideoContentNormalizedPoint({
@@ -2840,12 +3075,40 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   };
 
   const handleVideoMouseDown = (e: React.MouseEvent<HTMLVideoElement>) => {
-    if (
-      !helperSession?.remoteControlAllowed ||
-      !helperVideoConnected ||
-      controlPauseState.paused ||
-      reconnectState.status === "reconnecting"
-    ) {
+    if (!helperVideoConnected || reconnectState.status === "reconnecting") {
+      return;
+    }
+    if (helperLaserEnabled) {
+      e.currentTarget.focus();
+      const norm = computeVideoContentNormalizedPoint({
+        clientX: e.clientX,
+        clientY: e.clientY,
+        rect: e.currentTarget.getBoundingClientRect(),
+        videoWidth: e.currentTarget.videoWidth,
+        videoHeight: e.currentTarget.videoHeight,
+      });
+      if (!norm.valid || !norm.insideContent) return;
+      const now = Date.now();
+      laserThrottleRef.current.shouldSend(now, true);
+      const laserOp = buildLaserPointerOp({
+        displayId: helperSharedDisplayRef.current?.displayId,
+        x: norm.x,
+        y: norm.y,
+        pulse: true,
+        seq: nextLaserSeq(),
+      });
+      sendLaserOp(laserOp);
+      setHelperLaserPreview({
+        x: laserOp.x,
+        y: laserOp.y,
+        pulse: true,
+        displayId: laserOp.d || null,
+        seq: laserOp.s,
+        updatedAt: now,
+      });
+      return;
+    }
+    if (!helperSession?.remoteControlAllowed || controlPauseState.paused) {
       return;
     }
     e.currentTarget.focus();
@@ -3107,12 +3370,89 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       <div className="flex items-center justify-between gap-2 pb-2 border-b" style={{ borderColor: "var(--cs-border)" }}>
         <span className="text-xs font-bold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
           <MessageSquare className="w-3.5 h-3.5 text-[#2F5BFF]" />
-          <span>Encrypted Chat &amp; File Transfer</span>
+          <span>Encrypted Chat, Clipboard &amp; Files</span>
         </span>
-        <span className="text-[10px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
-          Max {maxTransferMb} MB
-        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleSendClipboard(role)}
+            disabled={isSendingClipboard}
+            data-testid="support-send-clipboard-btn"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium hover:bg-slate-500/10 disabled:opacity-50 cursor-pointer"
+            style={{ borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
+            title="Send your current copied text once (never automatic)"
+          >
+            {isSendingClipboard ? <Loader2 className="w-3 h-3 animate-spin" /> : <Clipboard className="w-3 h-3 text-[#2F5BFF]" />}
+            <span>Send Clipboard</span>
+          </button>
+          <span className="text-[10px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
+            Max {maxTransferMb} MB
+          </span>
+        </div>
       </div>
+
+      {clipboardNotice && (
+        <div
+          role="status"
+          data-testid="support-clipboard-notice"
+          className={`p-2 rounded-xl border text-[11px] font-medium ${
+            clipboardNotice.kind === "error"
+              ? "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+              : clipboardNotice.kind === "success"
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                : "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300"
+          }`}
+        >
+          {clipboardNotice.message}
+        </div>
+      )}
+
+      {pendingClipboardOffer && (
+        <div
+          role="region"
+          aria-label="Incoming Clipboard Offer"
+          data-testid="support-incoming-clipboard-banner"
+          className="p-3 rounded-xl border border-[#2F5BFF]/40 bg-[#2F5BFF]/10 space-y-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-bold flex items-center gap-1.5" style={{ color: "var(--cs-text-primary)" }}>
+              <Clipboard className="w-3.5 h-3.5 text-[#2F5BFF] shrink-0" />
+              <span>
+                Clipboard from {pendingClipboardOffer.senderRole === "helper" ? "Remote Helper" : "Remote Computer"}
+              </span>
+            </span>
+            <span className="text-[10px] font-mono" style={{ color: "var(--cs-text-secondary)" }}>
+              {pendingClipboardOffer.charCount.toLocaleString()} chars
+              {pendingClipboardOffer.truncated ? " (trimmed to 16,384)" : ""}
+            </span>
+          </div>
+          <div
+            className="p-2 rounded-lg border font-mono text-[11px] break-all"
+            style={{ backgroundColor: "var(--cs-glass-elevated)", borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" }}
+          >
+            {pendingClipboardOffer.preview}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => handleRespondClipboardOffer(true)}
+              data-testid="support-accept-clipboard-btn"
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              Copy to My Clipboard
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRespondClipboardOffer(false)}
+              data-testid="support-dismiss-clipboard-btn"
+              className="px-3 py-1.5 rounded-lg border text-[11px] font-medium hover:bg-slate-500/10 cursor-pointer"
+              style={{ borderColor: "var(--cs-border)", color: "var(--cs-text-secondary)" }}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {pendingOffer && (
         <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2 text-xs">
@@ -3469,6 +3809,15 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                 <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border" style={{ backgroundColor: "var(--cs-glass-subtle)", borderColor: "var(--cs-border)" }}>
                   <span className="text-xs font-semibold">Live Outgoing Screen (&quot;What Helper Sees&quot;)</span>
                   <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    {recipientLaser && (
+                      <span
+                        data-testid="support-recipient-pointing-indicator"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/35 font-semibold"
+                      >
+                        <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                        <span>Helper is pointing</span>
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => setPrivacyMaskEnabled((p) => !p)}
@@ -3487,8 +3836,25 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                     )}
                   </div>
                 </div>
-                <div className="rounded-2xl overflow-hidden border bg-slate-950 aspect-video" style={{ borderColor: "var(--cs-border)" }}>
+                <div className="relative rounded-2xl overflow-hidden border bg-slate-950 aspect-video" style={{ borderColor: "var(--cs-border)" }}>
                   <video ref={recipientPreviewRef} autoPlay playsInline muted className="w-full h-full object-contain" />
+                  {recipientLaser && (
+                    <div
+                      data-testid="support-recipient-laser-dot"
+                      className="absolute pointer-events-none -translate-x-1/2 -translate-y-1/2"
+                      style={{
+                        left: `${(recipientLaser.x * 100).toFixed(2)}%`,
+                        top: `${(recipientLaser.y * 100).toFixed(2)}%`,
+                      }}
+                    >
+                      <span
+                        className={`block w-8 h-8 rounded-full border-2 border-rose-400/80 bg-rose-500/20 ${
+                          recipientLaser.pulse ? "animate-ping" : ""
+                        }`}
+                      />
+                      <span className="absolute left-1/2 top-1/2 w-3.5 h-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.95)] ring-2 ring-white/90" />
+                    </div>
+                  )}
                 </div>
                 {renderStreamQualityToolbar()}
               </div>
@@ -4107,8 +4473,23 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {renderConnectionPathBadge()}
+                  <button
+                    type="button"
+                    onClick={() => setHelperLaserEnabled((prev) => !prev)}
+                    data-testid="support-helper-laser-toggle"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition-colors ${
+                      helperLaserEnabled
+                        ? "bg-rose-600 text-white border-rose-500 shadow-sm"
+                        : "hover:bg-slate-500/10"
+                    }`}
+                    style={!helperLaserEnabled ? { borderColor: "var(--cs-border)", color: "var(--cs-text-primary)" } : undefined}
+                    title="Point on their screen without clicking or controlling"
+                  >
+                    <Crosshair className="w-3.5 h-3.5" />
+                    <span>{helperLaserEnabled ? "Laser Pointer: ON" : "Laser Pointer"}</span>
+                  </button>
                   <span
                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
                       helperSession.remoteControlAllowed
@@ -4153,8 +4534,26 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                       onKeyDown={(e) => handleVideoKey(true, e)}
                       onKeyUp={(e) => handleVideoKey(false, e)}
                       onBlur={() => releaseHeldHelperInputs(helperSession.controlEpoch, true)}
-                      className={`w-full h-full object-contain outline-none ${helperSession.remoteControlAllowed ? "cursor-crosshair" : "cursor-default"}`}
+                      className={`w-full h-full object-contain outline-none ${
+                        helperLaserEnabled || helperSession.remoteControlAllowed ? "cursor-crosshair" : "cursor-default"
+                      }`}
                     />
+                    {helperLaserEnabled && helperLaserPreview && (
+                      <div
+                        className="absolute pointer-events-none -translate-x-1/2 -translate-y-1/2"
+                        style={{
+                          left: `${(helperLaserPreview.x * 100).toFixed(2)}%`,
+                          top: `${(helperLaserPreview.y * 100).toFixed(2)}%`,
+                        }}
+                      >
+                        <span
+                          className={`block w-7 h-7 rounded-full border-2 border-rose-400/75 bg-rose-500/15 ${
+                            helperLaserPreview.pulse ? "animate-ping" : ""
+                          }`}
+                        />
+                        <span className="absolute left-1/2 top-1/2 w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-rose-500 ring-2 ring-white/80" />
+                      </div>
+                    )}
                     {!helperVideoConnected && (
                       <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-slate-300 text-xs">
                         <Loader2 className="w-5 h-5 animate-spin text-[#2F5BFF]" />

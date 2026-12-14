@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session, shell, screen, powerMonitor, Notification, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, net, desktopCapturer, session, shell, screen, powerMonitor, Notification, safeStorage, clipboard } = require('electron');
 const tls = require('tls');
 const { execFile } = require('child_process');
 
@@ -113,6 +113,9 @@ const {
   supportReleaseAllInputSchema,
   supportReconnectEventSchema,
   supportSyncPillSchema,
+  supportClipboardReadSchema,
+  supportClipboardWriteSchema,
+  supportClipboardAuditSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const {
@@ -2015,6 +2018,50 @@ function setupIpc() {
     const v = validateIpcPayload(supportReconnectEventSchema, payload);
     if (!v.ok) return { ...v, status: 400 };
     return remoteSupportManager.recordReconnectOutcome(v.data);
+  });
+
+  ipcMain.handle('support:readClipboardText', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportClipboardReadSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    const raw = typeof clipboard?.readText === 'function' ? String(clipboard.readText() || '') : '';
+    if (raw.trim().length === 0) {
+      return { ok: true, empty: true, text: '', charCount: 0, truncated: false, sha256Prefix: null };
+    }
+    const truncated = raw.length > 16384;
+    const text = truncated ? raw.slice(0, 16384) : raw;
+    const sha256Prefix = sha256HexBuffer(Buffer.from(text, 'utf8')).slice(0, 12);
+    return {
+      ok: true,
+      empty: false,
+      text,
+      charCount: text.length,
+      truncated,
+      sha256Prefix,
+    };
+  });
+
+  ipcMain.handle('support:writeClipboardText', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportClipboardWriteSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    if (typeof clipboard?.writeText !== 'function') {
+      return { ok: false, status: 503, error: 'System clipboard unavailable' };
+    }
+    clipboard.writeText(v.data.text);
+    const sha256Prefix = sha256HexBuffer(Buffer.from(v.data.text, 'utf8')).slice(0, 12);
+    return {
+      ok: true,
+      charCount: v.data.text.length,
+      sha256Prefix,
+    };
+  });
+
+  ipcMain.handle('support:recordClipboardAudit', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportClipboardAuditSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.recordClipboardAudit(v.data);
   });
 
   ipcMain.handle('support:getNetworkSettings', async (event) => {

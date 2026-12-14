@@ -2418,6 +2418,32 @@ class RemoteSupportManager {
     this.recordAudit(eventName, session, { reason: cleanReason });
     return { ok: true, status: 200, event: eventName };
   }
+
+  recordClipboardAudit({ sessionId, direction, charCount, sha256Prefix } = {}) {
+    const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const session = cleanId ? this.sessions.get(cleanId) : null;
+    if (!session) {
+      return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', error: 'Support session not found' };
+    }
+    const safeDir = direction === 'accepted' ? 'accepted' : direction === 'sent' ? 'sent' : null;
+    if (!safeDir) {
+      return { ok: false, status: 400, error: 'Invalid clipboard audit direction' };
+    }
+    const safeCount = Math.max(1, Math.min(16384, Math.floor(Number(charCount) || 0)));
+    const trimmedPrefix = typeof sha256Prefix === 'string' ? sha256Prefix.trim().toLowerCase() : '';
+    const safePrefix = /^[a-f0-9]{8,16}$/.test(trimmedPrefix) ? trimmedPrefix : 'unavailable';
+    const eventName = safeDir === 'sent' ? 'CLIPBOARD_PUSH_SENT' : 'CLIPBOARD_PUSH_ACCEPTED';
+    const reason = `direction=${safeDir}; charCount=${safeCount}; sha256Prefix=${safePrefix}`;
+    this.recordAudit(eventName, session, { reason });
+    return {
+      ok: true,
+      status: 200,
+      event: eventName,
+      direction: safeDir,
+      charCount: safeCount,
+      sha256Prefix: safePrefix,
+    };
+  }
 }
 
 const remoteSupportManager = new RemoteSupportManager();

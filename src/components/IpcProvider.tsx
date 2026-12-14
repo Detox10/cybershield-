@@ -127,6 +127,9 @@ export function IpcProvider({ children }: { children: React.ReactNode }) {
             else if (url === "/api/support/v2/resume" && method === "POST") data = await cy.resumeV2Signaling(body);
             else if (url === "/api/support/release-all-input" && method === "POST") data = await cy.releaseAllSupportInput(body);
             else if (url === "/api/support/reconnect-event" && method === "POST") data = await cy.recordSupportReconnectEvent(body);
+            else if (url === "/api/support/clipboard/read" && method === "POST") data = await cy.readSupportClipboardText(body);
+            else if (url === "/api/support/clipboard/write" && method === "POST") data = await cy.writeSupportClipboardText(body);
+            else if (url === "/api/support/clipboard/audit" && method === "POST") data = await cy.recordSupportClipboardAudit(body);
             else if (url === "/api/support/pill-sync" && method === "POST") data = await cy.syncRecipientPill(body);
             else if (url === "/api/support/remote-request" && method === "POST") data = await cy.remoteSupportRequest(body);
             else if (url === "/api/support/control" && method === "POST") data = await cy.setSupportControlConsent(body);

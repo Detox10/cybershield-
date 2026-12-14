@@ -1,0 +1,24 @@
+# CyberShield Phase 4 Physical Remote Support Collaboration & Resilience QA Guide
+
+This guide covers real-OS physical verification for CyberShield Phase 4 (`v1.1.0-rc4`) on Windows desktops: adaptive `contentHint="detail"` video presets, transient Wi-Fi ICE restart + `resumeToken` signaling recovery, the hardened always-on-top Recipient Control Pill, explicit one-way Send Clipboard, and the View-Only Helper Laser Pointer over `1: ptr`.
+
+Because automated unit and Electron CI suites mock physical packet throttling, OS clipboard sharing across two hosts, fullscreen z-order layering, and live WebRTC media hardware, **all cases below are marked `PENDING MANUAL VERIFICATION`** until executed on physical Windows PCs.
+
+---
+
+## Preconditions
+
+1. Build the latest Electron bundle (`npm run build`) on both test machines (PC A as **Recipient / Get Help**, PC B as **Helper / Help Someone**).
+2. Establish an approved WebRTC Remote Support session (starting **View-Only** by default) over LAN or the cross-network relay.
+
+---
+
+## Physical Test Matrix
+
+| QA ID | Scenario | Exact Physical Steps | Expected Observed Result | Status |
+| :--- | :--- | :--- | :--- | :--- |
+| **P4-01** | **Adaptive Video Presets (`Sharp Text` / `Balanced` / `Smooth`) & Throttling** | Share a screen showing small code/terminal text and switch presets (`Sharp Text`, `Balanced`, `Smooth Motion`). Next, throttle PC B or PC A's Wi-Fi uplink (e.g. hotspot / Clumsy / Chrome DevTools-style 5% loss or 400 ms RTT). After restoring clean bandwidth, observe for ~20 s. | `Sharp Text` preserves crisp text resolution (`contentHint="detail"`, `maintain-resolution`); sustained packet loss/RTT steps bitrate down gracefully and displays `"Auto-adjusted for connection"` plus updated live `FPS / RTT / Resolution / Grade` metrics; clean link recovery restores target parameters after cooldown. | `PENDING MANUAL VERIFICATION` |
+| **P4-02** | **Wi-Fi Hiccup ICE Restart & Relay `resumeToken` Recovery** | During an active relay session with remote control ON, briefly disconnect PC A's Wi-Fi (or switch from Wi-Fi to mobile hotspot) for ~3–5 s while holding `Shift`, then reconnect. Repeat with a complete network disconnect past max retries. | On disconnect past 2 s grace period: banner appears on both peers, `inputLock` engages, `relall` clears held keys immediately, and session auto-recovers via bounded `resumeToken` + DTLS-continuity-checked ICE restart without re-entering codes. On full exhaustion past retry budget: session terminates cleanly with an honest notice and `SESSION_RECONNECT_FAILED` audit entry. | `PENDING MANUAL VERIFICATION` |
+| **P4-03** | **Minimized-Window Always-On-Top Floating Recipient Pill** | On PC A, minimize the main CyberShield window and open a fullscreen browser/editor. Inspect PC B's screen view, attempt to click inside the pill while PC B has input control enabled, and on PC A click **Pause Control**, **Show**, and **Stop Sharing** directly on the pill. | Floating pill remains cleanly above fullscreen/foreground apps, is hidden/excluded from PC B's captured video (`setContentProtection(true)`), drops helper pointer clicks targeting pill bounds (`C1` defense), and immediately pauses control / focuses main CyberShield / terminates sharing on first user click. | `PENDING MANUAL VERIFICATION` |
+| **P4-04** | **Explicit One-Way "Send Clipboard" & Redacted Audit** | Copy multi-line secret text on PC A (`<= 16,384` chars), inspect PC B's clipboard (must NOT change automatically), then click **Send Clipboard** on PC A. Inspect PC B's incoming banner, test **Dismiss**, repeat and click **Copy to My Clipboard**. Inspect SQLite `remote_support_audit` / Activity Log. | Receiving peer NEVER overwrites OS clipboard silently on arrival; banner shows sender role, exact char count, and safe plain-text single-line preview (`textContent` only); **Copy to My Clipboard** writes the exact text cleanly; `CLIPBOARD_PUSH_SENT` / `CLIPBOARD_PUSH_ACCEPTED` audit records log `direction`, `charCount`, and `sha256Prefix` ONLY — zero raw clipboard text persisted anywhere. | `PENDING MANUAL VERIFICATION` |
+| **P4-05** | **View-Only Helper Laser Pointer Over `1: ptr`** | Keep session strictly in **View-Only** mode (`Revoke Control` / `remoteControlAllowed = false`). On PC B, toggle **Laser Pointer: ON**, move mouse across the shared video, and click to pulse. Stop moving mouse for >1.5 s. Confirm PC A receives zero OS clicks (`SendInput` / Notepad focus unchanged). | Glowing red laser dot + click ripple ring appear live on PC A's outgoing preview alongside `"Helper is pointing"`, working seamlessly over `1: ptr` without requiring remote control; moving/clicking never triggers OS clicks on PC A; dot automatically fades out after `1500 ms` of inactivity and clears immediately on End Session / Stop Sharing. | `PENDING MANUAL VERIFICATION` |
