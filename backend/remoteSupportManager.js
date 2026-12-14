@@ -15,6 +15,8 @@ const {
   createHelloMessage,
   createHelloAuthMessage,
   verifyPeerHelloAuth,
+  createAuditWitnessMessage,
+  verifyAuditWitnessMessage,
 } = require('./supportChannelBinding');
 const {
   SupportSignalingClient,
@@ -732,7 +734,8 @@ class RemoteSupportManager {
         remoteControlAllowed: false,
         controlEpoch: Number(session.controlEpoch || 0),
         endedAt: session.endedAt,
-        endReason: session.endReason
+        endReason: session.endReason,
+        peerWitness: session.peerWitness || null,
       };
     }
 
@@ -751,7 +754,8 @@ class RemoteSupportManager {
       controlEpoch: Number(session.controlEpoch || 0),
       approvedAt: session.approvedAt,
       endedAt: session.endedAt,
-      endReason: session.endReason
+      endReason: session.endReason,
+      peerWitness: session.peerWitness || null,
     };
   }
 
@@ -1760,6 +1764,8 @@ class RemoteSupportManager {
       requiresSasConfirmation: false,
       icePath: null,
       peerPub: null,
+      peerWitness: null,
+      lastSentWitness: null,
       localIdentity: hostIdentity,
       inviteSecretK: secretK,
       hostCap,
@@ -1950,6 +1956,8 @@ class RemoteSupportManager {
       requiresSasConfirmation: !parsed.hasSecretK,
       icePath: null,
       peerPub: null,
+      peerWitness: null,
+      lastSentWitness: null,
       localIdentity: helperIdentity,
       inviteSecretK: parsed.payload?.k || null,
       hasSecretK: Boolean(parsed.hasSecretK),
@@ -2442,6 +2450,186 @@ class RemoteSupportManager {
       direction: safeDir,
       charCount: safeCount,
       sha256Prefix: safePrefix,
+    };
+  }
+
+  async createAuditWitnessReceipt(sessionIdOrPayload) {
+    const rawId =
+      typeof sessionIdOrPayload === 'string'
+        ? sessionIdOrPayload
+        : sessionIdOrPayload && typeof sessionIdOrPayload.sessionId === 'string'
+          ? sessionIdOrPayload.sessionId
+          : '';
+    const cleanId = rawId.trim();
+    const session = cleanId ? this.sessions.get(cleanId) : null;
+    if (!session) {
+      return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', error: 'Support session not found' };
+    }
+    if (!session.localIdentity || !session.localIdentity.privateKey || !session.localIdentity.publicKeyDerB64Url) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'NO_EPHEMERAL_IDENTITY',
+        error: 'Session has no ephemeral Ed25519 identity for audit witness signing',
+      };
+    }
+
+    let head = { headSeq: 0, headHash: 'GENESIS', eventCount: 0 };
+    if (this.persistence && typeof this.persistence.isReady === 'function' && this.persistence.isReady()) {
+      if (typeof this.persistence.getRemoteSupportAuditHead === 'function') {
+        head = await this.persistence.getRemoteSupportAuditHead();
+      }
+    } else if (this.auditLog.length > 0) {
+      head = {
+        headSeq: this.auditLog.length,
+        headHash: crypto.createHash('sha256').update(JSON.stringify(this.auditLog[0])).digest('hex'),
+        eventCount: this.auditLog.length,
+      };
+    }
+
+    const timestamp = new Date().toISOString();
+    const receipt = createAuditWitnessMessage({
+      sessionId: session.sessionId,
+      role: session.v2Role === 'helper' ? 'helper' : 'host',
+      headSeq: head.headSeq,
+      headHash: head.headHash,
+      eventCount: head.eventCount,
+      timestamp,
+      identity: session.localIdentity,
+    });
+    session.lastSentWitness = {
+      headSeq: receipt.headSeq,
+      headHash: receipt.headHash,
+      eventCount: receipt.eventCount,
+      timestamp: receipt.timestamp,
+      role: receipt.role,
+    };
+    return {
+      ok: true,
+      status: 200,
+      receipt,
+    };
+  }
+
+  async verifyAndRecordPeerWitness(sessionIdOrPayload, receiptArg) {
+    const cleanId =
+      typeof sessionIdOrPayload === 'string'
+        ? sessionIdOrPayload.trim()
+        : sessionIdOrPayload && typeof sessionIdOrPayload.sessionId === 'string'
+          ? sessionIdOrPayload.sessionId.trim()
+          : '';
+    const receipt =
+      receiptArg !== undefined
+        ? receiptArg
+        : sessionIdOrPayload && typeof sessionIdOrPayload === 'object'
+          ? sessionIdOrPayload.receipt
+          : null;
+
+    const session = cleanId ? this.sessions.get(cleanId) : null;
+    if (!session) {
+      return { ok: false, status: 404, code: 'SESSION_NOT_FOUND', error: 'Support session not found' };
+    }
+    if (!session.channelBindingVerified || !session.peerPub) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'CHANNEL_NOT_VERIFIED',
+        error: 'Cannot verify peer audit witness before Ed25519 channel binding succeeds',
+      };
+    }
+
+    const verifiedRes = verifyAuditWitnessMessage({
+      receipt,
+      expectedPeerPub: session.peerPub,
+    });
+    if (!verifiedRes.ok) {
+      this.recordAudit('PEER_AUDIT_WITNESS_INVALID', session, {
+        reason: `${verifiedRes.code}: ${verifiedRes.error}`,
+      });
+      if (
+        this.persistence &&
+        typeof this.persistence.isReady === 'function' &&
+        this.persistence.isReady() &&
+        typeof this.persistence.getRemoteSupportAuditHead === 'function'
+      ) {
+        await this.persistence.getRemoteSupportAuditHead().catch(() => {});
+      }
+      return {
+        ok: false,
+        status: 403,
+        code: verifiedRes.code,
+        error: verifiedRes.error,
+      };
+    }
+
+    const digest = {
+      peerSessionId: verifiedRes.sessionId,
+      role: verifiedRes.role,
+      headSeq: verifiedRes.headSeq,
+      headHash: verifiedRes.headHash,
+      eventCount: verifiedRes.eventCount,
+      timestamp: verifiedRes.timestamp,
+      peerPubFp: verifiedRes.peerPubFp,
+      verified: true,
+      verifiedAt: new Date().toISOString(),
+    };
+    session.peerWitness = digest;
+    this._persistSession(session);
+    this.recordAudit('PEER_AUDIT_WITNESS_VERIFIED', session, {
+      reason: `role=${digest.role}; headSeq=${digest.headSeq}; headHash=${digest.headHash}; eventCount=${digest.eventCount}; peerPubFp=${digest.peerPubFp}; verified=true`,
+    });
+    if (
+      this.persistence &&
+      typeof this.persistence.isReady === 'function' &&
+      this.persistence.isReady() &&
+      typeof this.persistence.getRemoteSupportAuditHead === 'function'
+    ) {
+      await this.persistence.getRemoteSupportAuditHead().catch(() => {});
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      sessionId: session.sessionId,
+      peerWitness: digest,
+    };
+  }
+
+  exportSessionAudit(sessionId) {
+    const cleanId = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const session = cleanId ? this.sessions.get(cleanId) : null;
+    const entries = cleanId
+      ? this.auditLog.filter((e) => e.sessionId === cleanId).map((e) => ({ ...e }))
+      : this.getAuditHistory();
+    let peerPubFp = null;
+    if (session?.peerPub) {
+      try {
+        peerPubFp = crypto
+          .createHash('sha256')
+          .update(Buffer.from(String(session.peerPub), 'base64url'))
+          .digest('hex')
+          .slice(0, 16);
+      } catch (_) {}
+    }
+    return {
+      ok: true,
+      exportedAt: new Date().toISOString(),
+      session: session
+        ? {
+            sessionId: session.sessionId,
+            roomId: session.roomId || null,
+            operatorName: session.operatorName,
+            targetName: session.targetName || null,
+            state: session.state,
+            transport: session.transport || 'lan',
+            sasVerified: Boolean(session.sasVerified),
+            peerPubFp,
+            peerWitness: session.peerWitness || null,
+            lastSentWitness: session.lastSentWitness || null,
+          }
+        : null,
+      peerWitness: session?.peerWitness || null,
+      auditEntries: entries,
     };
   }
 }

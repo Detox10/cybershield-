@@ -255,7 +255,121 @@ async function generateWeeklyReport({
   };
 }
 
+function parsePeerWitnessReason(reasonText) {
+  const out = {};
+  const str = String(reasonText || '');
+  for (const part of str.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    if (k && v) out[k] = v;
+  }
+  return out;
+}
+
+function extractVerifiedPeerWitnesses(auditRows = [], sessions = []) {
+  const bySession = new Map();
+  for (const s of sessions || []) {
+    if (s && s.peerWitness && s.peerWitness.verified) {
+      bySession.set(String(s.sessionId), {
+        sessionId: String(s.sessionId),
+        role: s.peerWitness.role || 'peer',
+        headSeq: Number(s.peerWitness.headSeq || 0),
+        headHash: String(s.peerWitness.headHash || ''),
+        eventCount: Number(s.peerWitness.eventCount || 0),
+        peerPubFp: String(s.peerWitness.peerPubFp || ''),
+        verified: true,
+        timestamp: s.peerWitness.timestamp || s.peerWitness.verifiedAt || '',
+      });
+    }
+  }
+  for (const row of auditRows || []) {
+    if (!row || row.event !== 'PEER_AUDIT_WITNESS_VERIFIED') continue;
+    const parsed = parsePeerWitnessReason(row.reason);
+    const sid = String(row.sessionId || '');
+    if (!sid) continue;
+    const candidate = {
+      sessionId: sid,
+      role: parsed.role || 'peer',
+      headSeq: Number(parsed.headSeq || 0),
+      headHash: String(parsed.headHash || ''),
+      eventCount: Number(parsed.eventCount || 0),
+      peerPubFp: String(parsed.peerPubFp || ''),
+      verified: true,
+      timestamp: row.timestamp || '',
+    };
+    const prev = bySession.get(sid);
+    if (!prev || candidate.headSeq >= prev.headSeq) {
+      bySession.set(sid, candidate);
+    }
+  }
+  return Array.from(bySession.values());
+}
+
+function renderSupportSessionReportHtml({
+  generatedAt = new Date().toISOString(),
+  sessions = [],
+  auditRows = [],
+  integrity = { valid: false },
+} = {}) {
+  const peerWitnesses = extractVerifiedPeerWitnesses(auditRows, sessions);
+  const witnessIds = new Set(peerWitnesses.map((w) => w.sessionId));
+
+  const sessionRowsHtml = (sessions || [])
+    .map((s) => {
+      const cwBadge = witnessIds.has(String(s.sessionId))
+        ? ' <span class="cw">Cross-Witnessed</span>'
+        : '';
+      return `<tr><td><code>${escapeHtml(String(s.sessionId || '').slice(0, 12))}</code>${cwBadge}</td><td>${escapeHtml(s.operatorName)}</td><td>${escapeHtml(s.targetName || '—')}</td><td>${escapeHtml(s.state)}</td><td>${s.remoteControlAllowed ? 'View + Input' : 'View-Only'}</td><td>${escapeHtml(s.createdAt)}</td></tr>`;
+    })
+    .join('');
+
+  const witnessSectionHtml =
+    peerWitnesses.length > 0
+      ? `<h2>Verified Peer Cross-Witness Digests (${peerWitnesses.length})</h2>
+      <table><thead><tr><th>Session</th><th>Peer Role</th><th>Head Seq</th><th>Events</th><th>Peer Key FP</th><th>Signed Audit Head SHA-256</th><th>Status</th></tr></thead><tbody>
+      ${peerWitnesses
+        .map(
+          (w) =>
+            `<tr><td><code>${escapeHtml(w.sessionId.slice(0, 12))}</code></td><td>${escapeHtml(w.role)}</td><td>${escapeHtml(w.headSeq)}</td><td>${escapeHtml(w.eventCount)}</td><td><code>${escapeHtml(w.peerPubFp || '—')}</code></td><td><code>${escapeHtml(w.headHash)}</code></td><td><strong>VERIFIED</strong></td></tr>`
+        )
+        .join('')}
+      </tbody></table>`
+      : '';
+
+  const auditRowsHtml = (auditRows || [])
+    .map(
+      (a) =>
+        `<tr><td>${escapeHtml(a.seq)}</td><td>${escapeHtml(a.event)}</td><td><code>${escapeHtml(String(a.sessionId || '').slice(0, 10))}</code></td><td>${escapeHtml(a.timestamp)}</td><td><code>${escapeHtml(a.rowHash)}</code></td></tr>`
+    )
+    .join('');
+
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+      body{font-family:Segoe UI,sans-serif;padding:28px;color:#0f172a;font-size:12px}
+      h1{font-size:18px;margin-bottom:4px} h2{font-size:13px;margin:16px 0 6px} .meta{color:#475569;margin-bottom:16px}
+      table{width:100%;border-collapse:collapse;margin-top:8px} th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;font-size:10px}
+      th{background:#f1f5f9} code{font-family:Consolas,monospace;font-size:9px}
+      .cw{display:inline-block;padding:1px 5px;border-radius:999px;background:#d1fae5;color:#065f46;font-size:9px;font-weight:700}
+    </style></head><body>
+      <h1>CyberShield Remote Support Session &amp; Audit Report</h1>
+      <div class="meta">Generated: ${escapeHtml(generatedAt)} &middot; Sessions: ${sessions.length} &middot; Peer Cross-Witnessed: ${peerWitnesses.length} &middot; Audit Hash Chain Valid: <strong>${integrity && integrity.valid ? 'VERIFIED' : 'TAMPER DETECTED'}</strong></div>
+      <h2>Sessions (${sessions.length})</h2>
+      <table><thead><tr><th>Session</th><th>Operator</th><th>Target</th><th>State</th><th>Scope</th><th>Created</th></tr></thead><tbody>
+      ${sessionRowsHtml}
+      </tbody></table>
+      ${witnessSectionHtml}
+      <h2>Tamper-Evident Audit Chain (${auditRows.length} entries)</h2>
+      <table><thead><tr><th>Seq</th><th>Event</th><th>Session</th><th>Time</th><th>Row SHA-256 Hash</th></tr></thead><tbody>
+      ${auditRowsHtml}
+      </tbody></table>
+    </body></html>`;
+}
+
 module.exports = {
   renderWeeklyReportHtml,
   generateWeeklyReport,
+  parsePeerWitnessReason,
+  extractVerifiedPeerWitnesses,
+  renderSupportSessionReportHtml,
 };

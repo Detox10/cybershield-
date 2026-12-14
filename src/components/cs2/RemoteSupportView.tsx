@@ -841,6 +841,28 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
     }
   }, []);
 
+  const sendLocalAuditWitness = useCallback(
+    async (sessionId: string, timeoutMs = 250) => {
+      if (!sessionId) return false;
+      const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+      if (!cy?.createSupportAuditWitness) return false;
+      const dc = ctlChannelRef.current;
+      if (!dc || dc.readyState !== "open") return false;
+      try {
+        const res = await Promise.race([
+          cy.createSupportAuditWitness({ sessionId }),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+        ]);
+        if (res?.ok && res.receipt && ctlChannelRef.current?.readyState === "open") {
+          ctlChannelRef.current.send(JSON.stringify(res.receipt));
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    },
+    []
+  );
+
   const getOrCreateTransferChannel = useCallback(
     (pc: RTCPeerConnection | null, xferIndex: number): RTCDataChannel | null => {
       const existing = xferChannelsRef.current.get(xferIndex);
@@ -1101,6 +1123,20 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         if (offer) {
           setPendingClipboardOffer(offer);
         }
+      } else if (msg.type === "AUDIT_WITNESS") {
+        const activeSid =
+          role === "recipient" ? recipientSessionRef.current?.sessionId : helperSessionRef.current?.sessionId;
+        if (!activeSid) return;
+        const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+        if (cy?.recordSupportPeerAuditWitness) {
+          const wRes = await cy.recordSupportPeerAuditWitness({
+            sessionId: activeSid,
+            receipt: msg,
+          }).catch(() => null);
+          if (wRes?.ok) {
+            loadHostContext();
+          }
+        }
       } else if (
         role === "recipient" &&
         (msg.op === "mv" || msg.op === "btn" || msg.op === "wh" || msg.op === "key" || msg.op === "txt")
@@ -1239,7 +1275,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
         await finalizeIncomingAssembly();
       }
     },
-    [attachTransferChannelHandlers, finalizeIncomingAssembly, getOrCreateTransferChannel, pumpOutgoingChunks, sendCtlJson]
+    [attachTransferChannelHandlers, finalizeIncomingAssembly, getOrCreateTransferChannel, loadHostContext, pumpOutgoingChunks, sendCtlJson]
   );
 
   const attachNegotiatedChannels = useCallback(
@@ -1263,6 +1299,13 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       });
 
       ctl.onopen = () => {
+        if (role === "helper") {
+          const activeHelp = helperSessionRef.current;
+          if (activeHelp?.sessionId) {
+            sendLocalAuditWitness(activeHelp.sessionId, 250).catch(() => {});
+          }
+          return;
+        }
         if (role !== "recipient") return;
         const activeRec = recipientSessionRef.current;
         const disp = activeSharedDisplayRef.current;
@@ -1301,6 +1344,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
               })
             );
           }
+          sendLocalAuditWitness(activeRec.sessionId, 250).catch(() => {});
         }
       };
 
@@ -1309,7 +1353,7 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
       inpChannelRef.current = inp;
       return { ctl, ptr, inp };
     },
-    [handleControlChannelJson, handleIncomingBinaryChunk]
+    [handleControlChannelJson, handleIncomingBinaryChunk, sendLocalAuditWitness]
   );
 
   const attachLegacyDataChannel = useCallback(
@@ -2380,6 +2424,9 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
 
   const handleStopRecipientSharing = async (reason = "Stopped immediately by recipient") => {
     const active = recipientSession || recipientSessionRef.current;
+    if (active?.sessionId && !active.isLegacy) {
+      await sendLocalAuditWitness(active.sessionId, 250).catch(() => {});
+    }
     cleanupRecipientMedia();
     setApprovalScamAck(false);
     setSasConfirmed(false);
@@ -2774,6 +2821,9 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
 
   const handleEndHelperSession = async () => {
     const active = helperSession || helperSessionRef.current;
+    if (active?.sessionId) {
+      await sendLocalAuditWitness(active.sessionId, 250).catch(() => {});
+    }
     cleanupHelperPeer();
     setV2JoinInfo(null);
     setHelperBinding({ status: "idle" });
@@ -3250,7 +3300,15 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
   };
 
   const handleExportAuditJson = () => {
-    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), auditHistory }, null, 2)], {
+    const peerWitnesses = auditHistory
+      .filter((entry) => entry.event === "PEER_AUDIT_WITNESS_VERIFIED")
+      .map((entry) => ({
+        sessionId: entry.sessionId,
+        reason: entry.reason || "",
+        timestamp: entry.timestamp,
+        verified: true,
+      }));
+    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), peerWitnesses, auditHistory }, null, 2)], {
       type: "application/json",
     });
     const url = URL.createObjectURL(blob);
@@ -4640,32 +4698,49 @@ export const RemoteSupportView: React.FC<RemoteSupportViewProps> = ({ prefillJoi
                 </tr>
               </thead>
               <tbody>
-                {auditHistory.map((entry) => (
-                  <tr key={entry.id} className="border-b last:border-b-0" style={{ borderColor: "var(--cs-border)" }}>
-                    <td className="py-2.5 pr-3 font-mono text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
-                      {entry.sessionId.slice(0, 8)}...
-                    </td>
-                    <td className="py-2.5 px-3 font-medium">{entry.event}</td>
-                    <td className="py-2.5 px-3" style={{ color: "var(--cs-text-secondary)" }}>{entry.operatorName}</td>
-                    <td className="py-2.5 px-3" style={{ color: "var(--cs-text-secondary)" }}>{entry.targetName || "—"}</td>
-                    <td className="py-2.5 px-3">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                          entry.state === "ACTIVE_VIEW_ONLY"
-                            ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                            : entry.state === "AWAITING_APPROVAL"
-                              ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
-                              : "bg-slate-500/10 text-slate-500"
-                        }`}
-                      >
-                        {entry.state}
-                      </span>
-                    </td>
-                    <td className="py-2.5 pl-3 text-right text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
-                      {new Date(entry.timestamp).toLocaleString()}
-                    </td>
-                  </tr>
-                ))}
+                {(() => {
+                  const crossWitnessedSessionIds = new Set(
+                    auditHistory
+                      .filter((item) => item.event === "PEER_AUDIT_WITNESS_VERIFIED")
+                      .map((item) => item.sessionId)
+                  );
+                  return auditHistory.map((entry) => (
+                    <tr key={entry.id} className="border-b last:border-b-0" style={{ borderColor: "var(--cs-border)" }}>
+                      <td className="py-2.5 pr-3 font-mono text-[11px]" style={{ color: "var(--cs-text-secondary)" }}>
+                        {entry.sessionId.slice(0, 8)}...
+                      </td>
+                      <td className="py-2.5 px-3 font-medium">
+                        <span>{entry.event}</span>
+                        {crossWitnessedSessionIds.has(entry.sessionId) && (
+                          <span
+                            data-testid="support-cross-witnessed-badge"
+                            className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30"
+                          >
+                            Cross-Witnessed
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3" style={{ color: "var(--cs-text-secondary)" }}>{entry.operatorName}</td>
+                      <td className="py-2.5 px-3" style={{ color: "var(--cs-text-secondary)" }}>{entry.targetName || "—"}</td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                            entry.state === "ACTIVE_VIEW_ONLY"
+                              ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                              : entry.state === "AWAITING_APPROVAL"
+                                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                                : "bg-slate-500/10 text-slate-500"
+                          }`}
+                        >
+                          {entry.state}
+                        </span>
+                      </td>
+                      <td className="py-2.5 pl-3 text-right text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                        {new Date(entry.timestamp).toLocaleString()}
+                      </td>
+                    </tr>
+                  ));
+                })()}
               </tbody>
             </table>
           </div>

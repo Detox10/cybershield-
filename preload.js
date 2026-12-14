@@ -128,6 +128,8 @@ contextBridge.exposeInMainWorld('cybershield', {
   readSupportClipboardText: (payload) => ipcRenderer.invoke('support:readClipboardText', payload),
   writeSupportClipboardText: (payload) => ipcRenderer.invoke('support:writeClipboardText', payload),
   recordSupportClipboardAudit: (payload) => ipcRenderer.invoke('support:recordClipboardAudit', payload),
+  createSupportAuditWitness: (payload) => ipcRenderer.invoke('support:createAuditWitness', payload),
+  recordSupportPeerAuditWitness: (payload) => ipcRenderer.invoke('support:recordPeerAuditWitness', payload),
   syncRecipientPill: (payload) => ipcRenderer.invoke('support:syncRecipientPill', payload),
   onSupportPillAction: (cb) => {
     if (typeof cb !== 'function') return () => {};

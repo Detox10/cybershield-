@@ -1066,6 +1066,25 @@ class PersistenceStore {
     }));
   }
 
+  async getRemoteSupportAuditHead() {
+    if (!this.isReady()) {
+      return { headSeq: 0, headHash: 'GENESIS', eventCount: 0 };
+    }
+    return this._enqueueAuditWrite(async () => {
+      const p = this._requireClient();
+      const [headRows, countRows] = await Promise.all([
+        p.$queryRawUnsafe(`SELECT seq, row_hash FROM remote_support_audit ORDER BY seq DESC LIMIT 1`),
+        p.$queryRawUnsafe(`SELECT COUNT(*) AS cnt FROM remote_support_audit`),
+      ]);
+      const headRow = headRows && headRows[0];
+      return {
+        headSeq: headRow ? Number(headRow.seq) : 0,
+        headHash: headRow ? String(headRow.row_hash) : 'GENESIS',
+        eventCount: Number(countRows?.[0]?.cnt || 0),
+      };
+    });
+  }
+
   // --- Tamper-Evident Policy Audit ---
   async appendPolicyAudit({ id, itemId, status, actionLabel, actor = 'local-owner', details = {}, timestamp }) {
     if (!this.isReady()) return null;

@@ -642,6 +642,26 @@ const supportClipboardAuditSchema = z
   })
   .strict();
 
+const supportPeerAuditWitnessSchema = z
+  .object({
+    sessionId: nonEmptySafeStr(128),
+    receipt: z
+      .object({
+        type: z.literal('AUDIT_WITNESS'),
+        v: z.literal(1),
+        sessionId: nonEmptySafeStr(128),
+        role: z.enum(['host', 'helper']),
+        headSeq: z.number().int().min(0).max(100000000),
+        headHash: z.string().trim().regex(/^([a-f0-9]{64}|GENESIS)$/i, 'Invalid audit headHash'),
+        eventCount: z.number().int().min(0).max(100000000),
+        timestamp: z.string().trim().min(1).max(64),
+        pub: z.string().trim().min(16).max(256),
+        sig: z.string().trim().min(16).max(256),
+      })
+      .strict(),
+  })
+  .strict();
+
 function validateIpcPayload(schema, payload) {
   const parsed = schema.safeParse(payload);
   if (!parsed.success) {
@@ -710,5 +730,6 @@ module.exports = {
   supportClipboardReadSchema,
   supportClipboardWriteSchema,
   supportClipboardAuditSchema,
+  supportPeerAuditWitnessSchema,
   validateIpcPayload,
 };

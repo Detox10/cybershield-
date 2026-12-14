@@ -51,7 +51,7 @@ const {
   checkWingetUpdates,
   runWingetUpgrade,
 } = require('./backend/systemAdminTools');
-const { generateWeeklyReport } = require('./backend/reportGenerator');
+const { generateWeeklyReport, renderSupportSessionReportHtml } = require('./backend/reportGenerator');
 const { applyWindowContentProtection, getWindowSecurityStatus, isInputTargetingCyberShield } = require('./backend/windowSecurity');
 const { RecipientPillManager } = require('./backend/recipientPillManager');
 const {
@@ -116,6 +116,7 @@ const {
   supportClipboardReadSchema,
   supportClipboardWriteSchema,
   supportClipboardAuditSchema,
+  supportPeerAuditWitnessSchema,
   validateIpcPayload,
 } = require('./backend/ipcValidation');
 const {
@@ -1795,24 +1796,12 @@ function setupIpc() {
     });
     if (pick.canceled || !pick.filePath) return { ok: false, canceled: true };
 
-    const esc = (s) => String(s ?? '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
-    const html = `<!doctype html><html><head><meta charset="utf-8"><style>
-      body{font-family:Segoe UI,sans-serif;padding:28px;color:#0f172a;font-size:12px}
-      h1{font-size:18px;margin-bottom:4px} .meta{color:#475569;margin-bottom:16px}
-      table{width:100%;border-collapse:collapse;margin-top:12px} th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;font-size:10px}
-      th{background:#f1f5f9} code{font-family:Consolas,monospace;font-size:9px}
-    </style></head><body>
-      <h1>CyberShield Remote Support Session & Audit Report</h1>
-      <div class="meta">Generated: ${esc(new Date().toISOString())} · Sessions: ${sessions.length} · Audit Hash Chain Valid: <strong>${integrity.valid ? 'VERIFIED' : 'TAMPER DETECTED'}</strong></div>
-      <h2>Sessions (${sessions.length})</h2>
-      <table><thead><tr><th>Session</th><th>Operator</th><th>Target</th><th>State</th><th>Scope</th><th>Created</th></tr></thead><tbody>
-      ${sessions.map((s) => `<tr><td><code>${esc(s.sessionId.slice(0, 12))}</code></td><td>${esc(s.operatorName)}</td><td>${esc(s.targetName || '—')}</td><td>${esc(s.state)}</td><td>${s.remoteControlAllowed ? 'View + Input' : 'View-Only'}</td><td>${esc(s.createdAt)}</td></tr>`).join('')}
-      </tbody></table>
-      <h2>Tamper-Evident Audit Chain (${auditRows.length} entries)</h2>
-      <table><thead><tr><th>Seq</th><th>Event</th><th>Session</th><th>Time</th><th>Row SHA-256 Hash</th></tr></thead><tbody>
-      ${auditRows.map((a) => `<tr><td>${a.seq}</td><td>${esc(a.event)}</td><td><code>${esc(a.sessionId.slice(0, 10))}</code></td><td>${esc(a.timestamp)}</td><td><code>${esc(a.rowHash)}</code></td></tr>`).join('')}
-      </tbody></table>
-    </body></html>`;
+    const html = renderSupportSessionReportHtml({
+      generatedAt: new Date().toISOString(),
+      sessions,
+      auditRows,
+      integrity,
+    });
 
     const pdfWin = new BrowserWindow({
       show: false,
@@ -2062,6 +2051,20 @@ function setupIpc() {
     const v = validateIpcPayload(supportClipboardAuditSchema, payload);
     if (!v.ok) return { ...v, status: 400 };
     return remoteSupportManager.recordClipboardAudit(v.data);
+  });
+
+  ipcMain.handle('support:createAuditWitness', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportSessionIdOnlySchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.createAuditWitnessReceipt(v.data.sessionId);
+  });
+
+  ipcMain.handle('support:recordPeerAuditWitness', async (event, payload) => {
+    validateSender(event);
+    const v = validateIpcPayload(supportPeerAuditWitnessSchema, payload);
+    if (!v.ok) return { ...v, status: 400 };
+    return remoteSupportManager.verifyAndRecordPeerWitness(v.data.sessionId, v.data.receipt);
   });
 
   ipcMain.handle('support:getNetworkSettings', async (event) => {
