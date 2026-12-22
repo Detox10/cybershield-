@@ -11,9 +11,11 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
 ![Tests](https://img.shields.io/badge/unit%20tests-44%2F44%20passing-10B981?style=for-the-badge)
 
+[![Download CyberShield for Windows](https://img.shields.io/badge/Download%20Installer-v1.1.0--rc5%20(Windows%20x64)-10B981?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Detox10/cybershield-/releases/tag/v1.1.0-rc5)
+
 *Built for transparency, local control, and real OS telemetry — zero simulated data, zero cloud lock-in, zero native `node-gyp` build dependencies.*
 
-[Features](#-feature-overview) • [Architecture](#-architecture) • [Quick Start](#-quick-start) • [Security Model](#-security-model) • [Remote Support](#-cross-network-remote-support) • [Docs](#-documentation)
+[Download](#-quick-start) • [Features](#-feature-overview) • [Architecture](#-architecture) • [Security Model](#-security-model) • [Remote Support](#-cross-network-remote-support) • [Docs](#-documentation)
 
 </div>
 
@@ -81,14 +83,19 @@ flowchart LR
 
 ## Quick Start
 
-### Option A — Use the Desktop App
+### Option A — Download & Install (Recommended for Users)
 
-1. Launch the packaged binary (after building or downloading a release):
+1. Open the [GitHub Releases page (`v1.1.0-rc5`)](https://github.com/Detox10/cybershield-/releases/tag/v1.1.0-rc5) and download:
+   - **`CyberShield Setup 1.1.0.exe`** — Windows 10/11 (x64) desktop installer
+   - **`cybershield-extension.zip`** *(optional)* — Chrome / Edge Manifest V3 webmail phishing extension
+   - **`SHA256SUMS.txt`** — SHA-256 checksums to verify your download
+2. Verify the installer hash in PowerShell (optional but recommended):
    ```powershell
-   Start-Process ".\dist\win-unpacked\CyberShield.exe"
+   Get-FileHash "CyberShield Setup 1.1.0.exe" -Algorithm SHA256
+   Get-Content SHA256SUMS.txt
    ```
-   Or run the Windows NSIS setup installer built via `npm run dist`.
-2. *(Optional)* Load the Manifest V3 browser extension from `extension/` (or extract `dist/cybershield-extension.zip`) in Chrome/Edge **Extensions → Developer Mode → Load unpacked**.
+3. Run `CyberShield Setup 1.1.0.exe` to install and launch. *(Because this release candidate is unsigned, click **More info → Run anyway** if Windows SmartScreen prompts.)*
+4. *(Optional)* Extract `cybershield-extension.zip` and load it in Chrome/Edge **Extensions → Developer Mode → Load unpacked**.
 
 > **Note:** CyberShield requires Electron IPC for telemetry, diagnostics, file scanning, SQLite storage, and Remote Support. Opening `http://localhost:3000` in a standard browser intentionally shows a browser-only notice.
 
