@@ -18,7 +18,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [checking, setChecking] = useState(false);
   const [checked, setChecked] = useState(false);
-  const [governorMode, setGovernorMode] = useState<"BALANCED" | "LOW_POWER" | "PERFORMANCE">("BALANCED");
+  const [governorMode, setGovernorMode] = useState<"LOW_RESOURCE" | "BALANCED" | "NORMAL">("BALANCED");
   const [notifyDesktop, setNotifyDesktop] = useState(true);
   const [weeklyReportEnabled, setWeeklyReportEnabled] = useState(false);
 
@@ -52,10 +52,10 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             </span>
             <div>
               <h2 className="text-sm font-bold" style={{ color: "var(--cs-text-primary)" }}>
-                Welcome to CyberShield 2.0
+                Welcome to CyberShield v1.1
               </h2>
               <p className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
-                Step {step} of 3 &bull; Offline-First Endpoint Security OS
+                Step {step} of 3 &bull; Offline-First Endpoint Defense &amp; Remote Support
               </p>
             </div>
           </div>
@@ -115,7 +115,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               <span>Performance &amp; Alert Preferences (Saved in SQLite)</span>
             </div>
             <div className="grid grid-cols-3 gap-2">
-              {(["LOW_POWER", "BALANCED", "PERFORMANCE"] as const).map((m) => (
+              {(["LOW_RESOURCE", "BALANCED", "NORMAL"] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
@@ -127,10 +127,10 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                   }}
                 >
                   <div className="text-[11px] font-bold" style={{ color: "var(--cs-text-primary)" }}>
-                    {m.replace("_", " ")}
+                    {m === "LOW_RESOURCE" ? "LOW RESOURCE" : m}
                   </div>
                   <div className="text-[10px]" style={{ color: "var(--cs-text-muted)" }}>
-                    {m === "LOW_POWER" ? "Quiet battery mode" : m === "BALANCED" ? "Recommended" : "Fast polling"}
+                    {m === "LOW_RESOURCE" ? "Quiet battery mode" : m === "BALANCED" ? "Recommended" : "Full polling"}
                   </div>
                 </button>
               ))}

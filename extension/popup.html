@@ -155,6 +155,40 @@
       text-align: center;
       margin-top: 8px;
     }
+    .pair-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .pair-input {
+      flex: 1;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 7px;
+      color: #E2E8F0;
+      padding: 6px 8px;
+      font-size: 11px;
+      font-family: monospace;
+      outline: none;
+    }
+    .pair-btn {
+      background: rgba(16, 185, 129, 0.18);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: #34D399;
+      padding: 6px 10px;
+      border-radius: 7px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .pair-btn:hover {
+      background: rgba(16, 185, 129, 0.3);
+    }
+    .pair-note {
+      font-size: 10px;
+      color: #94A3B8;
+      margin-top: 6px;
+    }
   </style>
 </head>
 <body>
@@ -163,10 +197,10 @@
       <div class="shield-badge">CS</div>
       <div class="title">CYBERSHIELD</div>
     </div>
-    <span class="version">V1.0 MV3</span>
+    <span class="version">V1.1 MV3</span>
   </div>
 
-  <!-- Desktop Bridge Connection Card -->
+  <!-- Desktop Bridge Connection & Pairing Card -->
   <div class="card">
     <div class="status-row">
       <span style="font-weight: 600; color: #94A3B8;">Desktop Bridge</span>
@@ -174,6 +208,13 @@
         <span class="indicator-dot dot-offline"></span>
         <span id="bridge-text">Checking...</span>
       </div>
+    </div>
+    <div class="pair-row">
+      <input type="password" id="token-input" class="pair-input" placeholder="Paste desktop pairing token..." autocomplete="off" />
+      <button type="button" id="save-token-btn" class="pair-btn">Pair</button>
+    </div>
+    <div class="pair-note" id="pair-note">
+      Copy token from CyberShield Desktop -&gt; Email Security.
     </div>
   </div>
 

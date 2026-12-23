@@ -656,7 +656,47 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
             title="Safe Endpoint Remediation Actions"
             subtitle="Allowlisted, non-destructive system maintenance & security shortcuts"
           >
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
+              <div className="p-3.5 rounded-2xl cs-glass-subtle flex flex-col justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                    Defender Quick Scan
+                  </div>
+                  <p className="text-[11px] mt-1" style={{ color: "var(--cs-text-muted)" }}>
+                    Triggers a real Microsoft Defender Quick Scan on system memory &amp; startup paths.
+                  </p>
+                </div>
+                <GlassButton
+                  variant="primary"
+                  size="sm"
+                  loading={remediatingAction === "DEFENDER_QUICK_SCAN"}
+                  onClick={() => runRemediation("DEFENDER_QUICK_SCAN", "Defender Quick Scan")}
+                  icon={<ShieldCheck className="w-3 h-3" />}
+                >
+                  Run Quick Scan
+                </GlassButton>
+              </div>
+
+              <div className="p-3.5 rounded-2xl cs-glass-subtle flex flex-col justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold" style={{ color: "var(--cs-text-primary)" }}>
+                    Update Signatures
+                  </div>
+                  <p className="text-[11px] mt-1" style={{ color: "var(--cs-text-muted)" }}>
+                    Pulls latest Microsoft Defender threat definitions via Update-MpSignature.
+                  </p>
+                </div>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  loading={remediatingAction === "DEFENDER_UPDATE_SIGNATURES"}
+                  onClick={() => runRemediation("DEFENDER_UPDATE_SIGNATURES", "Defender Signatures")}
+                  icon={<RefreshCw className="w-3 h-3" />}
+                >
+                  Update Definitions
+                </GlassButton>
+              </div>
+
               <div className="p-3.5 rounded-2xl cs-glass-subtle flex flex-col justify-between gap-3">
                 <div>
                   <div className="text-xs font-bold" style={{ color: "var(--cs-text-primary)" }}>
@@ -667,7 +707,7 @@ export const DeviceDiagnosticsFlow: React.FC = () => {
                   </p>
                 </div>
                 <GlassButton
-                  variant="primary"
+                  variant="secondary"
                   size="sm"
                   loading={remediatingAction === "OPEN_WINDOWS_SECURITY"}
                   onClick={() => runRemediation("OPEN_WINDOWS_SECURITY", "Windows Security")}

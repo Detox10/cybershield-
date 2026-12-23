@@ -227,17 +227,21 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
     }
   };
 
-  const inspectLocalFile = async (file: File) => {
+  const inspectResolvedPath = async (
+    filePath: string | undefined,
+    fileName: string,
+    fileSize: number,
+    fileType: string
+  ) => {
     setIsScanning(true);
     setScanResult(null);
 
     try {
-      const filePath = (file as any).path;
       const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
 
       if (!filePath || !cy?.hashFile) {
         setScanResult({
-          name: file.name,
+          name: fileName,
           hash: "Unavailable outside Electron desktop runtime",
           error: "Local file path unavailable for native PE inspection",
           peInfo: {
@@ -260,7 +264,7 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
 
       if (res.error) {
         setScanResult({
-          name: file.name,
+          name: fileName,
           path: filePath,
           hash: "Error: " + res.error,
           error: res.error,
@@ -269,7 +273,7 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
         });
         glassToast.error("File Inspection Blocked or Failed", res.error);
       } else {
-        setScanResult({ name: file.name, path: filePath, hash: res.hash, peInfo, contentInfo });
+        setScanResult({ name: fileName, path: filePath, hash: res.hash, peInfo, contentInfo });
 
         const maxPeEntropy =
           peInfo?.sections?.reduce(
@@ -293,9 +297,9 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
 
         await cy.addScan({
           id: `scan-${Date.now()}`,
-          name: file.name,
-          size: String(file.size ?? 0),
-          type: file.type || contentInfo?.magicType || "Local File",
+          name: fileName,
+          size: String(fileSize ?? 0),
+          type: fileType || contentInfo?.magicType || "Local File",
           sha256: res.hash,
           entropy: maxEntropy,
           isMalicious: Boolean(isSuspiciousPe),
@@ -308,16 +312,36 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
           timestamp: new Date().toISOString(),
         });
         fetchData();
-        glassToast.success(`Scanned ${file.name}`, verdict);
+        glassToast.success(`Scanned ${fileName}`, verdict);
       }
     } catch (err: any) {
       console.error(err);
-      setScanResult({ name: file.name, hash: "IPC Error: " + String(err), error: String(err) });
+      setScanResult({ name: fileName, hash: "IPC Error: " + String(err), error: String(err) });
       glassToast.error("Scanner IPC Error", String(err));
     } finally {
       setIsScanning(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
+  };
+
+  const inspectLocalFile = async (file: File) => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    const resolvedPath =
+      (typeof cy?.getPathForFile === "function" ? cy.getPathForFile(file) : "") ||
+      (file as any).path ||
+      "";
+    await inspectResolvedPath(resolvedPath || undefined, file.name, file.size, file.type);
+  };
+
+  const handleBrowseLocalFile = async () => {
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (typeof cy?.selectFile === "function") {
+      const picked = await cy.selectFile();
+      if (!picked || picked.canceled || !picked.path) return;
+      await inspectResolvedPath(picked.path, picked.name || "Selected File", Number(picked.size || 0), "Local File");
+      return;
+    }
+    fileInputRef.current?.click();
   };
 
   const runVirusTotalLookup = async () => {
@@ -640,7 +664,7 @@ export const ScanFlow: React.FC<ScanFlowProps> = () => {
                   variant="primary"
                   size="md"
                   loading={isScanning}
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={handleBrowseLocalFile}
                   icon={<FileSearch className="w-3.5 h-3.5" />}
                 >
                   Browse Local Files

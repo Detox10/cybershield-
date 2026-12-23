@@ -91,13 +91,28 @@ class LocalGeoIpIndex {
   constructor() {
     this.loadedPath = null;
     this.loadedAt = null;
+    this.isStarter = false;
     this.entries = [];
   }
 
   clear() {
     this.loadedPath = null;
     this.loadedAt = null;
+    this.isStarter = false;
     this.entries = [];
+  }
+
+  loadStarterDefaults() {
+    const starterPath = path.join(__dirname, 'data', 'starter-geoip.csv');
+    if (!fs.existsSync(starterPath)) {
+      return { ok: false, error: 'Starter GeoIP dataset missing' };
+    }
+    const res = this.loadCsv(starterPath);
+    if (res.ok) {
+      this.isStarter = true;
+      res.isStarter = true;
+    }
+    return res;
   }
 
   loadCsv(csvPath) {
@@ -163,9 +178,11 @@ class LocalGeoIpIndex {
     this.entries = entries;
     this.loadedPath = resolved;
     this.loadedAt = new Date().toISOString();
+    this.isStarter = resolved.endsWith(`${path.sep}starter-geoip.csv`);
     return {
       ok: true,
       loaded: true,
+      isStarter: this.isStarter,
       path: resolved,
       count: entries.length,
       loadedAt: this.loadedAt,
@@ -175,6 +192,7 @@ class LocalGeoIpIndex {
   getStatus() {
     return {
       loaded: Boolean(this.loadedPath && this.entries.length > 0),
+      isStarter: Boolean(this.isStarter),
       path: this.loadedPath,
       count: this.entries.length,
       loadedAt: this.loadedAt,

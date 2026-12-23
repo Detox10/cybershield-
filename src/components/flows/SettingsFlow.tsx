@@ -1158,7 +1158,11 @@ export const SettingsFlow: React.FC = () => {
                     Offline GeoIP CSV Database
                   </div>
                   <div className="text-[11px] font-mono" style={{ color: "var(--cs-text-muted)" }}>
-                    {geoIpStatus?.loaded ? `${geoIpStatus.count.toLocaleString()} prefixes loaded (${geoIpStatus.path})` : "No local GeoIP CSV loaded"}
+                    {geoIpStatus?.loaded
+                      ? geoIpStatus.isStarter
+                        ? `${geoIpStatus.count.toLocaleString()} built-in starter prefixes loaded (import a full GeoIP CSV for global coverage)`
+                        : `${geoIpStatus.count.toLocaleString()} custom prefixes loaded (${geoIpStatus.path})`
+                      : "No local GeoIP CSV loaded"}
                   </div>
                 </div>
                 <GlassButton

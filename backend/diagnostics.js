@@ -313,6 +313,42 @@ async function executeSafeRemediation(actionId) {
     return { ok: false, action, error: 'Windows Security UI is available on Windows hosts only.' };
   }
 
+  if (action === 'DEFENDER_QUICK_SCAN') {
+    if (process.platform !== 'win32') {
+      return { ok: false, action, error: 'Microsoft Defender Quick Scan requires Windows.' };
+    }
+    try {
+      await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', 'Start-MpScan -ScanType QuickScan'],
+        { timeout: 120000 }
+      );
+      psQueue.invalidate('diag:');
+      return { ok: true, action, message: 'Microsoft Defender Quick Scan completed cleanly.' };
+    } catch (e) {
+      const msg = String(e.stderr || e.message || e);
+      return { ok: false, action, error: `Defender Quick Scan failed: ${msg.slice(0, 180)}` };
+    }
+  }
+
+  if (action === 'DEFENDER_UPDATE_SIGNATURES') {
+    if (process.platform !== 'win32') {
+      return { ok: false, action, error: 'Microsoft Defender signature update requires Windows.' };
+    }
+    try {
+      await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', 'Update-MpSignature'],
+        { timeout: 45000 }
+      );
+      psQueue.invalidate('diag:');
+      return { ok: true, action, message: 'Microsoft Defender security intelligence signatures updated.' };
+    } catch (e) {
+      const msg = String(e.stderr || e.message || e);
+      return { ok: false, action, error: `Signature update failed: ${msg.slice(0, 180)}` };
+    }
+  }
+
   return { ok: false, action, error: `Unsupported remediation action '${action}'.` };
 }
 

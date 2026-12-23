@@ -13,6 +13,11 @@ import {
   ShieldCheck,
   AlertTriangle,
   X,
+  Copy,
+  Eye,
+  EyeOff,
+  Check,
+  Puzzle,
 } from "lucide-react";
 import { useTelemetryStore } from "@/store/telemetryStore";
 import { ConsentConfirmDialog } from "@/components/cs2/ConsentConfirmDialog";
@@ -121,6 +126,12 @@ export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProp
   const [configTenantId, setConfigTenantId] = useState("common");
   const [configRefreshToken, setConfigRefreshToken] = useState("");
 
+  // Browser Extension Bridge Pairing
+  const [bridgeToken, setBridgeToken] = useState<string>("");
+  const [bridgePort, setBridgePort] = useState<number>(18492);
+  const [showBridgeToken, setShowBridgeToken] = useState<boolean>(false);
+  const [copiedBridgeToken, setCopiedBridgeToken] = useState<boolean>(false);
+
   const loadPastAnalyses = async () => {
     try {
       const res = await fetch("/api/email/history");
@@ -158,6 +169,15 @@ export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProp
   useEffect(() => {
     loadPastAnalyses();
     loadMailboxes();
+    const cy = typeof window !== "undefined" ? (window as any).cybershield : null;
+    if (cy?.getExtensionToken) {
+      cy.getExtensionToken()
+        .then((res: any) => {
+          if (res?.token) setBridgeToken(String(res.token));
+          if (res?.port) setBridgePort(Number(res.port));
+        })
+        .catch(() => {});
+    }
   }, []);
 
   const analyzeFileObject = async (file: File) => {
@@ -395,6 +415,61 @@ export default function EmailSecurityFlow({ onOpenAlert }: EmailSecurityFlowProp
             { id: "MAILBOXES", label: "Mailbox Sync", badge: mailboxes.length },
           ]}
         />
+      </GlassCard>
+
+      {/* Browser Extension Bridge Pairing */}
+      <GlassCard padding="sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Puzzle className="w-4 h-4 shrink-0" style={{ color: "var(--cs-accent)" }} />
+            <div className="min-w-0">
+              <div className="font-semibold" style={{ color: "var(--cs-text-primary)" }}>
+                Chrome / Edge Webmail Extension Bridge (<span className="font-mono">127.0.0.1:{bridgePort}</span>)
+              </div>
+              <div className="text-[11px]" style={{ color: "var(--cs-text-muted)" }}>
+                Load <span className="font-mono">extension/</span> (or <span className="font-mono">cybershield-extension.zip</span>) in Chrome/Edge and paste this pairing token into the popup.
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <code
+              className="px-2.5 py-1 rounded-lg border font-mono text-[11px]"
+              style={{ borderColor: "var(--cs-border-subtle)", color: "var(--cs-text-primary)" }}
+            >
+              {bridgeToken
+                ? showBridgeToken
+                  ? bridgeToken
+                  : `${bridgeToken.slice(0, 6)}••••••••••••${bridgeToken.slice(-4)}`
+                : "Unavailable outside Desktop"}
+            </code>
+            {bridgeToken && (
+              <>
+                <GlassButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setShowBridgeToken((s) => !s)}
+                  icon={showBridgeToken ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                >
+                  {showBridgeToken ? "Hide" : "Reveal"}
+                </GlassButton>
+                <GlassButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(bridgeToken);
+                    setCopiedBridgeToken(true);
+                    glassToast.success("Pairing Token Copied", "Paste into CyberShield Extension popup -> Pair");
+                    setTimeout(() => setCopiedBridgeToken(false), 1800);
+                  }}
+                  icon={copiedBridgeToken ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                >
+                  {copiedBridgeToken ? "Copied" : "Copy Token"}
+                </GlassButton>
+              </>
+            )}
+          </div>
+        </div>
       </GlassCard>
 
       {/* TAB 1: INSPECT MESSAGE */}

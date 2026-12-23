@@ -22,6 +22,10 @@ All notable changes to CyberShield are documented in this file following [Keep a
 - **Peer Cross-Witness Audit Digests & Packaging Gate (`phase5.1`, `scripts/release_verify.js`)**:
   - Added Ed25519 `AUDIT_WITNESS` signing & verification against channel-bound `session.peerPub`, logged to anchored `remote_support_audit`, displayed via **"Cross-Witnessed"** badges, and embedded in exported JSON/PDF session receipts (`backend/reportGenerator.js`).
   - Added `@electron/fuses` `afterPack` hardening, `safer` `scrypt` (`N=131072`) `.csbackup v2`, `safeStorage`-encrypted `lan-key.enc` and `audit_anchor.enc` tail-truncation detection, `cybershield://` single-instance deep-link handler, Public Wi-Fi refusal + RFC 1918 LAN Fleet binding, Labs gate for Compute Pool, GitHub Actions CI (`windows-latest`), and `node scripts/release_verify.js --packaged`.
+- **Day-to-Day Desktop Usability Fixes**:
+  - Fixed Electron 44 sandboxed File Scanner file picking & drag-and-drop using `webUtils.getPathForFile(file)` (`preload.js`) + native `system:selectFile` dialog (`main.js`, `ScanFlow.tsx`).
+  - Added 1-click Extension Bridge token copy card in `EmailSecurityFlow.tsx` paired with a live Desktop Bridge token input in `extension/popup.html` & `extension/popup.js`.
+  - Fixed `OnboardingWizard.tsx` Resource Governor options (`LOW_RESOURCE` | `BALANCED` | `NORMAL`), added built-in public starter CIDRs (`backend/data/starter-geoip.csv`) loaded when no custom GeoIP CSV is configured, and added allowlisted **Defender Quick Scan** + **Update Definitions** triggers in `backend/diagnostics.js` & `DeviceDiagnosticsFlow.tsx`.
 
 ### Notes on Physical Manual QA
 - Physical 2-PC cross-network/TURN, mixed-DPI multi-monitor UAC/SendInput, and Phase 4–5 desktop checklists are documented in [docs/MULTI_PC_TEST.md](docs/MULTI_PC_TEST.md), [docs/INPUT_QA_GUIDE.md](docs/INPUT_QA_GUIDE.md), and [docs/PHASE4_QA_GUIDE.md](docs/PHASE4_QA_GUIDE.md) (`PENDING MANUAL VERIFICATION` until executed on physical hardware).

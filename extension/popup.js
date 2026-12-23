@@ -5,6 +5,9 @@
 document.addEventListener('DOMContentLoaded', () => {
   const bridgeText = document.getElementById('bridge-text');
   const bridgeDot = document.querySelector('.indicator-dot');
+  const tokenInput = document.getElementById('token-input');
+  const saveTokenBtn = document.getElementById('save-token-btn');
+  const pairNote = document.getElementById('pair-note');
   const verdictTag = document.getElementById('verdict-tag');
   const emailSubject = document.getElementById('email-subject');
   const emailSender = document.getElementById('email-sender');
@@ -17,12 +20,16 @@ document.addEventListener('DOMContentLoaded', () => {
     chrome.runtime.sendMessage({ action: 'GET_STATUS' }, (res) => {
       if (chrome.runtime.lastError || !res || !res.status || !res.status.online) {
         bridgeDot.className = 'indicator-dot dot-offline';
-        bridgeText.innerText = 'Standalone Mode (Offline)';
+        bridgeText.textContent = 'Standalone Mode (Offline)';
         bridgeText.style.color = '#F59E0B';
       } else {
+        const paired = Boolean(res.token);
         bridgeDot.className = 'indicator-dot dot-online';
-        bridgeText.innerText = 'Connected (Desktop Core)';
-        bridgeText.style.color = '#10B981';
+        bridgeText.textContent = paired ? 'Paired (Desktop Core)' : 'Bridge Reachable (Needs Token)';
+        bridgeText.style.color = paired ? '#10B981' : '#F59E0B';
+        if (paired && pairNote) {
+          pairNote.textContent = 'Token saved. Gmail & Outlook messages sync to CyberShield.';
+        }
       }
     });
   }
@@ -94,6 +101,21 @@ document.addEventListener('DOMContentLoaded', () => {
 
   updateBridgeStatus();
   loadLatestAnalysis();
+
+  if (saveTokenBtn && tokenInput) {
+    saveTokenBtn.addEventListener('click', () => {
+      const nextToken = String(tokenInput.value || '').trim();
+      chrome.runtime.sendMessage({ action: 'SET_TOKEN', token: nextToken }, () => {
+        tokenInput.value = '';
+        if (pairNote) {
+          pairNote.textContent = nextToken
+            ? 'Pairing token saved. Verifying desktop bridge...'
+            : 'Token cleared. Running local extension heuristics.';
+        }
+        updateBridgeStatus();
+      });
+    });
+  }
 
   if (refreshBtn) {
     refreshBtn.addEventListener('click', () => {

@@ -1,6 +1,13 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('cybershield', {
+  getPathForFile: (file) => {
+    try {
+      return webUtils && typeof webUtils.getPathForFile === 'function' ? webUtils.getPathForFile(file) : '';
+    } catch (_) {
+      return '';
+    }
+  },
   getStats: () => ipcRenderer.invoke('telemetry:getStats'),
   getScans: () => ipcRenderer.invoke('db:getScans'),
   getTimeline: () => ipcRenderer.invoke('db:getTimeline'),
@@ -12,6 +19,7 @@ contextBridge.exposeInMainWorld('cybershield', {
   diagnoseSystem: () => ipcRenderer.invoke('system:diagnostics'),
   getExtendedInventory: () => ipcRenderer.invoke('system:extendedInventory'),
   remediateSafe: (payload) => ipcRenderer.invoke('system:remediateSafe', payload),
+  selectFile: () => ipcRenderer.invoke('system:selectFile'),
   selectDirectory: () => ipcRenderer.invoke('system:selectDirectory'),
   getSystemHealthMap: () => ipcRenderer.invoke('system:getHealthMap'),
   getUpdateStatus: () => ipcRenderer.invoke('system:getUpdateStatus'),

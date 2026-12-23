@@ -1,0 +1,26 @@
+cidr,country_code,country_name,org
+1.1.1.0/24,AU,Global Anycast,Cloudflare Public DNS
+1.0.0.0/24,AU,Global Anycast,Cloudflare Public DNS
+8.8.8.0/24,US,United States,Google Public DNS
+8.8.4.0/24,US,United States,Google Public DNS
+9.9.9.0/24,CH,Global Anycast,Quad9 DNS
+149.112.112.0/24,CH,Global Anycast,Quad9 DNS
+208.67.220.0/22,US,United States,Cisco OpenDNS
+64.6.64.0/24,US,United States,Vercara UltraDNS
+129.6.15.0/24,US,United States,NIST Internet Time
+140.82.112.0/20,US,United States,GitHub
+192.30.252.0/22,US,United States,GitHub
+185.199.108.0/22,US,United States,GitHub Pages / Fastly
+104.16.0.0/12,US,Global Anycast,Cloudflare CDN
+172.64.0.0/13,US,Global Anycast,Cloudflare Edge
+151.101.0.0/16,US,Global Anycast,Fastly CDN
+23.32.0.0/11,US,Global Anycast,Akamai Technologies
+142.250.0.0/15,US,United States,Google Services
+172.217.0.0/16,US,United States,Google Services
+216.58.192.0/19,US,United States,Google Services
+13.107.42.0/24,US,United States,Microsoft Azure / 365
+20.190.128.0/18,US,United States,Microsoft Entra / Identity
+40.96.0.0/13,US,United States,Microsoft 365
+52.96.0.0/14,US,United States,Microsoft Exchange Online
+52.94.224.0/20,US,United States,Amazon AWS
+54.239.0.0/16,US,United States,Amazon AWS
