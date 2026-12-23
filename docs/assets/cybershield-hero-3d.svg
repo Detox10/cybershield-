@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 380" width="1200" height="380" role="img" aria-label="CyberShield v1.1.0 Animated 3D Hero Banner">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#060B18" />
+      <stop offset="48%" stop-color="#0C1732" />
+      <stop offset="100%" stop-color="#0A1328" />
+    </linearGradient>
+    <radialGradient id="glowBlue" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#2F5BFF" stop-opacity="0.48" />
+      <stop offset="60%" stop-color="#1D4ED8" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#2F5BFF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowEmerald" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="shieldLeft" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#60A5FA" />
+      <stop offset="55%" stop-color="#2F5BFF" />
+      <stop offset="100%" stop-color="#1E3A8A" />
+    </linearGradient>
+    <linearGradient id="shieldRight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" />
+      <stop offset="55%" stop-color="#1D4ED8" />
+      <stop offset="100%" stop-color="#0F172A" />
+    </linearGradient>
+    <linearGradient id="shieldBevel" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E0F2FE" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.2" />
+    </linearGradient>
+    <linearGradient id="glassCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.03" />
+    </linearGradient>
+    <linearGradient id="scanLineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0" />
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0" />
+    </linearGradient>
+    <pattern id="isoGrid" width="48" height="28" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 48 14 L 24 28 L 0 14 Z" fill="none" stroke="#3B82F6" stroke-width="0.6" stroke-opacity="0.14" />
+    </pattern>
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <style>
+      .float-3d {
+        animation: float3d 5.5s ease-in-out infinite;
+        transform-origin: 215px 185px;
+      }
+      .shadow-3d {
+        animation: shadow3d 5.5s ease-in-out infinite;
+        transform-origin: 215px 316px;
+      }
+      .pulse-badge {
+        animation: pulseBadge 3.2s ease-in-out infinite;
+      }
+      @keyframes float3d {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-10px); }
+      }
+      @keyframes shadow3d {
+        0%, 100% { transform: scale(1); opacity: 0.55; }
+        50% { transform: scale(0.86); opacity: 0.30; }
+      }
+      @keyframes pulseBadge {
+        0%, 100% { opacity: 0.78; }
+        50% { opacity: 1; }
+      }
+      .title { font: 800 50px "Segoe UI", system-ui, -apple-system, sans-serif; letter-spacing: -1px; }
+      .sub { font: 500 18px "Segoe UI", system-ui, -apple-system, sans-serif; }
+      .mono { font: 700 11.5px "Cascadia Code", "JetBrains Mono", Consolas, monospace; letter-spacing: 0.6px; }
+      .hud-title { font: 700 11px "Cascadia Code", Consolas, monospace; letter-spacing: 1px; }
+      .hud-val { font: 700 15px "Segoe UI", system-ui, sans-serif; }
+      .hud-sub { font: 500 11px "Segoe UI", system-ui, sans-serif; }
+    </style>
+  </defs>
+
+  <!-- Canvas Backdrop -->
+  <rect width="1200" height="380" rx="22" fill="url(#bgGrad)" />
+  <rect width="1200" height="380" rx="22" fill="url(#isoGrid)" />
+
+  <!-- Ambient Glow Blobs -->
+  <ellipse cx="220" cy="185" rx="240" ry="180" fill="url(#glowBlue)" />
+  <ellipse cx="990" cy="110" rx="220" ry="150" fill="url(#glowEmerald)" />
+  <rect x="1" y="1" width="1198" height="378" rx="21" fill="none" stroke="#60A5FA" stroke-opacity="0.22" stroke-width="1.5" />
+
+  <!-- 3D Ground Shadow -->
+  <ellipse cx="215" cy="316" rx="74" ry="15" fill="#020617" class="shadow-3d" />
+
+  <!-- Isometric Base Platform -->
+  <g opacity="0.88">
+    <polygon points="215,256 322,298 215,340 108,298" fill="#0F1E3E" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="1.2" />
+    <polygon points="215,266 300,298 215,330 130,298" fill="none" stroke="#10B981" stroke-opacity="0.4" stroke-width="1" stroke-dasharray="4 4" />
+  </g>
+
+  <!-- Orbiting Rings Around 3D Shield -->
+  <g transform="translate(215 182)">
+    <g transform="rotate(-18)">
+      <ellipse cx="0" cy="0" rx="126" ry="42" fill="none" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="1.4" stroke-dasharray="6 5" />
+      <circle r="4.5" fill="#38BDF8" filter="url(#softGlow)">
+        <animateMotion dur="6s" repeatCount="indefinite" path="M -126,0 A 126,42 0 1,0 126,0 A 126,42 0 1,0 -126,0" />
+      </circle>
+    </g>
+    <g transform="rotate(20)">
+      <ellipse cx="0" cy="0" rx="116" ry="38" fill="none" stroke="#10B981" stroke-opacity="0.35" stroke-width="1.2" />
+      <circle r="4" fill="#10B981" filter="url(#softGlow)">
+        <animateMotion dur="4.8s" repeatCount="indefinite" path="M 116,0 A 116,38 0 1,0 -116,0 A 116,38 0 1,0 116,0" />
+      </circle>
+    </g>
+  </g>
+
+  <!-- Floating 3D Faceted Isometric Shield -->
+  <g class="float-3d">
+    <!-- Extruded 3D Side Depth -->
+    <path d="M215 74 L298 106 L298 184 C298 238 258 274 215 294 L227 288 C270 268 310 232 310 178 L310 100 L227 68 Z" fill="#0B193D" opacity="0.92" />
+    <!-- Left Facet -->
+    <path d="M215 72 L132 106 L132 184 C132 238 172 274 215 294 Z" fill="url(#shieldLeft)" stroke="url(#shieldBevel)" stroke-width="1.5" />
+    <!-- Right Facet -->
+    <path d="M215 72 L298 106 L298 184 C298 238 258 274 215 294 Z" fill="url(#shieldRight)" stroke="#60A5FA" stroke-opacity="0.55" stroke-width="1.5" />
+    <!-- Inner Glass Core -->
+    <path d="M215 98 L158 122 L158 180 C158 220 185 248 215 264 C245 248 272 220 272 180 L272 122 Z" fill="#081226" fill-opacity="0.72" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3" />
+    <!-- Checkmark Crystal Pulse -->
+    <path d="M189 178 L208 197 L244 156" fill="none" stroke="#10B981" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" filter="url(#softGlow)" />
+    <!-- Vertical Scanner Beam Inside Shield -->
+    <rect x="162" y="122" width="106" height="3" fill="url(#scanLineGrad)">
+      <animate attributeName="y" values="118;244;118" dur="3.4s" repeatCount="indefinite" />
+      <animate attributeName="opacity" values="0.2;0.95;0.2" dur="3.4s" repeatCount="indefinite" />
+    </rect>
+  </g>
+
+  <!-- Right Side Hero Title & Status Pills -->
+  <g transform="translate(385 68)">
+    <!-- Top Live Indicator Pill -->
+    <rect x="0" y="0" width="292" height="28" rx="14" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.45" />
+    <circle cx="16" cy="14" r="4.5" fill="#10B981">
+      <animate attributeName="opacity" values="1;0.35;1" dur="1.8s" repeatCount="indefinite" />
+    </circle>
+    <text x="30" y="18" fill="#6EE7B7" class="mono">RELEASE v1.1.0 • WINDOWS 10 / 11 X64</text>
+
+    <!-- Title -->
+    <text x="0" y="84" fill="#F8FAFC" class="title">CyberShield</text>
+    <text x="312" y="84" fill="#38BDF8" class="title">v1.1</text>
+
+    <text x="0" y="118" fill="#CBD5E1" class="sub">
+      Offline-first Endpoint Defense, Diagnostics &amp; Zero-Trust Cross-Network Support
+    </text>
+
+    <!-- 3 Glass Telemetry Cards -->
+    <g transform="translate(0 146)">
+      <rect x="0" y="0" width="235" height="92" rx="14" fill="url(#glassCard)" stroke="#60A5FA" stroke-opacity="0.28" />
+      <text x="16" y="24" fill="#93C5FD" class="hud-title">CRYPTO &amp; SANDBOX</text>
+      <text x="16" y="50" fill="#FFFFFF" class="hud-val">Ed25519 + 7 Fuses</text>
+      <text x="16" y="72" fill="#94A3B8" class="hud-sub">SHA-256 CSP • DPAPI Anchor</text>
+
+      <rect x="252" y="0" width="245" height="92" rx="14" fill="url(#glassCard)" stroke="#38BDF8" stroke-opacity="0.28" />
+      <text x="268" y="24" fill="#7DD3FC" class="hud-title">REMOTE SUPPORT</text>
+      <text x="268" y="50" fill="#FFFFFF" class="hud-val">DTLS-SRTP + PerMonitorV2</text>
+      <text x="268" y="72" fill="#94A3B8" class="hud-sub">Relay + LAN • Control Pill • Laser</text>
+
+      <rect x="514" y="0" width="245" height="92" rx="14" fill="url(#glassCard)" stroke="#10B981" stroke-opacity="0.34" class="pulse-badge" />
+      <text x="530" y="24" fill="#6EE7B7" class="hud-title">VERIFICATION SUITE</text>
+      <text x="530" y="50" fill="#FFFFFF" class="hud-val">45 / 45 Unit + E2E Pass</text>
+      <text x="530" y="72" fill="#94A3B8" class="hud-sub">Zero MSVC • Zero Fake Data</text>
+    </g>
+  </g>
+</svg>
