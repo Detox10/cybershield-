@@ -7,6 +7,9 @@ const { verifyPinnedFingerprint } = require('./tlsManager');
 const { normalizeSha256Fingerprint } = require('./inviteToken');
 
 const MAX_SIGNAL_FRAME_BYTES = 16384;
+// Dedicated pinned HTTPS agent with connection & TLS session caching disabled so every
+// peer certificate check inspects the full X.509 leaf (Node 24 session resumption omits peerCert).
+const PINNED_HTTPS_AGENT = new https.Agent({ keepAlive: false, maxCachedSessions: 0 });
 const DEFAULT_HTTP_TIMEOUT_MS = 5000;
 const DEFAULT_LAN_TIMEOUT_MS = 2000;
 const DEFAULT_LAN_POLL_INTERVAL_MS = 150;
@@ -163,7 +166,7 @@ function httpJsonRequest(method, urlStr, body = null, options = {}) {
         ...headers,
       },
       timeout: timeoutMs,
-      ...(isHttps && expectedFp ? { rejectUnauthorized: false } : {}),
+      ...(isHttps && expectedFp ? { rejectUnauthorized: false, agent: PINNED_HTTPS_AGENT } : {}),
     };
 
     const req = transport.request(reqOpts, (res) => {

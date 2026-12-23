@@ -1,94 +1,87 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-label="Contribute to CyberShield Open Source Motion Banner">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 264" width="1200" height="264" role="img" aria-label="Contribute to CyberShield Open Source Motion Graphic">
   <defs>
     <linearGradient id="cBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#091124" />
-      <stop offset="50%" stop-color="#131C3A" />
-      <stop offset="100%" stop-color="#091826" />
+      <stop offset="0%" stop-color="#EAF4FF" />
+      <stop offset="50%" stop-color="#ECFDF5" />
+      <stop offset="100%" stop-color="#F1EEFB" />
     </linearGradient>
-    <linearGradient id="cBorder" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#10B981" stop-opacity="0.65" />
-      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.7" />
-      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0.65" />
+    <linearGradient id="cCard" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#F8FAFC" stop-opacity="0.78" />
     </linearGradient>
-    <filter id="cGlow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="3.5" result="blur" />
-      <feMerge>
-        <feMergeNode in="blur" />
-        <feMergeNode in="SourceGraphic" />
-      </feMerge>
+    <filter id="cShadow" x="-10%" y="-15%" width="120%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#1E293B" flood-opacity="0.08" />
     </filter>
     <style>
-      .ck { font: 700 11px "Cascadia Code", Consolas, monospace; letter-spacing: 0.9px; }
-      .ct { font: 800 26px "Segoe UI", system-ui, sans-serif; fill: #FFFFFF; }
-      .cs { font: 500 13.5px "Segoe UI", system-ui, sans-serif; fill: #CBD5E1; }
-      .pillTxt { font: 700 11px "Cascadia Code", Consolas, monospace; }
-      .orbitBox { animation: floatOrb 4.8s ease-in-out infinite; }
-      @keyframes floatOrb {
+      .ck { font: 700 10.5px "Cascadia Code", Consolas, monospace; letter-spacing: 0.7px; }
+      .ct { font: 800 28px "Segoe UI", system-ui, sans-serif; fill: #0F172A; }
+      .cs { font: 500 13.5px "Segoe UI", system-ui, sans-serif; fill: #475569; }
+      .pt { font: 700 10.5px "Cascadia Code", Consolas, monospace; }
+      .floatP { animation: fp 4.5s ease-in-out infinite; }
+      @keyframes fp {
         0%, 100% { transform: translateY(0px); }
-        50% { transform: translateY(-6px); }
+        50% { transform: translateY(-4px); }
       }
     </style>
   </defs>
 
-  <rect width="1200" height="260" rx="20" fill="url(#cBg)" stroke="url(#cBorder)" stroke-width="2" />
+  <rect width="1200" height="264" rx="24" fill="url(#cBg)" stroke="#FFFFFF" stroke-width="2" />
 
-  <!-- Left Animated Git Graph / Merge Visualization -->
-  <g transform="translate(52 46)">
-    <!-- Isometric Card Frame -->
-    <rect x="0" y="0" width="235" height="168" rx="16" fill="#0B1328" stroke="#38BDF8" stroke-opacity="0.35" />
-    <text x="18" y="26" fill="#6EE7B7" class="ck">PR -> VERIFY -> MERGE</text>
+  <!-- LEFT PANEL (x=48, y=36, w=274, h=192) -->
+  <g transform="translate(48 36)">
+    <rect x="0" y="0" width="274" height="192" rx="18" fill="url(#cCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#cShadow)" />
+    <text x="20" y="28" fill="#047857" class="ck">PR -&gt; CHECKS -&gt; MERGE</text>
 
-    <!-- Git Main & Feature Branch Tracks -->
-    <path d="M 38 135 L 38 48" stroke="#38BDF8" stroke-width="3.5" stroke-linecap="round" />
-    <path id="prCurve" d="M 38 118 C 38 92, 108 92, 108 72 L 108 55" fill="none" stroke="#10B981" stroke-width="3.5" stroke-linecap="round" />
-    <path d="M 108 55 C 108 42, 38 42, 38 48" fill="none" stroke="#A78BFA" stroke-width="2.5" stroke-dasharray="4 3" />
+    <!-- Git Track -->
+    <line x1="36" y1="162" x2="36" y2="54" stroke="#2F5BFF" stroke-width="3.5" stroke-linecap="round" />
+    <path d="M 36 142 C 36 112, 92 112, 92 86 L 92 68" fill="none" stroke="#10B981" stroke-width="3.5" stroke-linecap="round" />
+    <path d="M 92 68 C 92 50, 36 50, 36 54" fill="none" stroke="#7C3AED" stroke-width="2.5" stroke-dasharray="4 3" />
 
-    <!-- Branch Nodes -->
-    <circle cx="38" cy="135" r="6" fill="#38BDF8" />
-    <circle cx="38" cy="118" r="6" fill="#38BDF8" />
-    <circle cx="38" cy="48" r="7" fill="#A78BFA" filter="url(#cGlow)" />
-    <circle cx="108" cy="72" r="6" fill="#10B981" />
-    <circle cx="108" cy="55" r="6" fill="#10B981" />
+    <circle cx="36" cy="162" r="5.5" fill="#2F5BFF" />
+    <circle cx="36" cy="142" r="5.5" fill="#2F5BFF" />
+    <circle cx="36" cy="54" r="6.5" fill="#7C3AED" />
+    <circle cx="92" cy="86" r="5.5" fill="#10B981" />
+    <circle cx="92" cy="68" r="5.5" fill="#10B981" />
 
-    <!-- Moving PR Commit Packet -->
-    <circle r="4.5" fill="#6EE7B7" filter="url(#cGlow)">
-      <animateMotion dur="2.8s" repeatCount="indefinite" path="M 38 118 C 38 92, 108 92, 108 72 L 108 55 C 108 42, 38 42, 38 48" />
+    <circle r="4.5" fill="#059669">
+      <animateMotion dur="2.6s" repeatCount="indefinite" path="M 36 142 C 36 112, 92 112, 92 86 L 92 68 C 92 50, 36 50, 36 54" />
     </circle>
 
-    <!-- Right Checklist Mini Rows -->
-    <text x="132" y="62" fill="#E2E8F0" class="pillTxt">tsc + lint</text>
-    <text x="132" y="84" fill="#6EE7B7" class="pillTxt">45/45 tests</text>
-    <text x="132" y="106" fill="#93C5FD" class="pillTxt">0 unsafe CSP</text>
-    <text x="132" y="128" fill="#DDD6FE" class="pillTxt">PR Welcome!</text>
+    <!-- Checklist Text Safely Padded Right -->
+    <text x="122" y="66" fill="#0F172A" class="pt">✓ tsc + eslint</text>
+    <text x="122" y="92" fill="#047857" class="pt">✓ 45/45 tests</text>
+    <text x="122" y="118" fill="#1D4ED8" class="pt">✓ SHA-256 CSP</text>
+    <text x="122" y="144" fill="#6D28D9" class="pt">✓ Zero MSVC</text>
+    <text x="122" y="170" fill="#B45309" class="pt">★ PRs Open!</text>
   </g>
 
-  <!-- Right Copy & Animated Stack Pills -->
-  <g transform="translate(322 48)">
-    <text x="0" y="18" fill="#6EE7B7" class="ck">OPEN SOURCE CONTRIBUTORS WELCOME • ZERO-MSVC WORKFLOW</text>
-    <text x="0" y="54" class="ct">Build Harder Endpoint Security Together</text>
-    <text x="0" y="84" class="cs">
-      From TypeScript Glassmorphism UI and Electron sandboxing to C# Win32 SendInput,
+  <!-- RIGHT PANEL (x=358..1152, total w=794 -> 48px right margin!) -->
+  <g transform="translate(358 44)">
+    <text x="0" y="18" fill="#2F5BFF" class="ck">OPEN SOURCE CONTRIBUTORS WELCOME · ZERO-MSVC WORKFLOW</text>
+    <text x="0" y="56" class="ct">Build Harder Endpoint Security Together</text>
+    <text x="0" y="88" class="cs">
+      From frosted-glass TypeScript UI and Electron sandboxing to C# Win32 SendInput, Cloudflare Workers
     </text>
-    <text x="0" y="104" class="cs">
-      Cloudflare Workers signaling, and cross-platform agents — pick a high-impact track below.
+    <text x="0" y="109" class="cs">
+      signaling, and dual-PC physical hardware verification — pick a track below and ship cleanly.
     </text>
 
-    <!-- Interactive-looking Floating Tech Pills -->
-    <g class="orbitBox" transform="translate(0 128)">
-      <rect x="0" y="0" width="146" height="32" rx="16" fill="#1E3A8A" fill-opacity="0.55" stroke="#60A5FA" />
-      <text x="73" y="20" text-anchor="middle" fill="#DBEAFE" class="pillTxt">TypeScript / UI</text>
+    <!-- 5 Equally Spaced Frosted Pills: 5*148 + 4*13.5 = 794 (exact 1152 right edge!) -->
+    <g class="floatP" transform="translate(0 136)">
+      <rect x="0" y="0" width="148" height="36" rx="18" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.4" filter="url(#cShadow)" />
+      <text x="74" y="22" text-anchor="middle" fill="#1D4ED8" class="pt">TypeScript / UI</text>
 
-      <rect x="160" y="0" width="152" height="32" rx="16" fill="#065F46" fill-opacity="0.55" stroke="#34D399" />
-      <text x="236" y="20" text-anchor="middle" fill="#D1FAE5" class="pillTxt">Electron Security</text>
+      <rect x="161.5" y="0" width="148" height="36" rx="18" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.4" filter="url(#cShadow)" />
+      <text x="235.5" y="22" text-anchor="middle" fill="#047857" class="pt">Electron Security</text>
 
-      <rect x="326" y="0" width="148" height="32" rx="16" fill="#0369A1" fill-opacity="0.55" stroke="#38BDF8" />
-      <text x="400" y="20" text-anchor="middle" fill="#E0F2FE" class="pillTxt">C# .NET Helper</text>
+      <rect x="323" y="0" width="148" height="36" rx="18" fill="#FFFFFF" stroke="#7DD3FC" stroke-width="1.4" filter="url(#cShadow)" />
+      <text x="397" y="22" text-anchor="middle" fill="#0369A1" class="pt">C# .NET Helper</text>
 
-      <rect x="488" y="0" width="156" height="32" rx="16" fill="#5B21B6" fill-opacity="0.55" stroke="#C4B5FD" />
-      <text x="566" y="20" text-anchor="middle" fill="#EDE9FE" class="pillTxt">Cloudflare Relay</text>
+      <rect x="484.5" y="0" width="148" height="36" rx="18" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.4" filter="url(#cShadow)" />
+      <text x="558.5" y="22" text-anchor="middle" fill="#6D28D9" class="pt">Cloudflare Relay</text>
 
-      <rect x="658" y="0" width="158" height="32" rx="16" fill="#92400E" fill-opacity="0.55" stroke="#FBBF24" />
-      <text x="737" y="20" text-anchor="middle" fill="#FEF3C7" class="pillTxt">Dual-PC Physical QA</text>
+      <rect x="646" y="0" width="148" height="36" rx="18" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.4" filter="url(#cShadow)" />
+      <text x="720" y="22" text-anchor="middle" fill="#B45309" class="pt">Dual-PC Testing</text>
     </g>
   </g>
 </svg>

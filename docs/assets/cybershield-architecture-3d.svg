@@ -1,163 +1,161 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 460" width="1200" height="460" role="img" aria-label="CyberShield v1.1.0 Animated 3D Isometric System Architecture">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 490" width="1200" height="490" role="img" aria-label="CyberShield 3D Isometric System Architecture">
   <defs>
-    <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#070D1C" />
-      <stop offset="100%" stop-color="#0F1B35" />
+    <linearGradient id="aBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EAF3FF" />
+      <stop offset="50%" stop-color="#EDFDF8" />
+      <stop offset="100%" stop-color="#F2EFFF" />
     </linearGradient>
-    <linearGradient id="slabTop" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1E3A8A" stop-opacity="0.72" />
-      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.88" />
+    <linearGradient id="slab1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#DBEAFE" />
     </linearGradient>
-    <linearGradient id="slabMid" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0369A1" stop-opacity="0.72" />
-      <stop offset="100%" stop-color="#0C172D" stop-opacity="0.90" />
+    <linearGradient id="slab2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E0F2FE" />
     </linearGradient>
-    <linearGradient id="slabBot" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#047857" stop-opacity="0.72" />
-      <stop offset="100%" stop-color="#0A1B1E" stop-opacity="0.90" />
+    <linearGradient id="slab3" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#D1FAE5" />
     </linearGradient>
-    <linearGradient id="relayCard" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#7C3AED" stop-opacity="0.28" />
-      <stop offset="100%" stop-color="#1E1B4B" stop-opacity="0.75" />
+    <linearGradient id="aCard" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#F8FAFC" stop-opacity="0.78" />
     </linearGradient>
-    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="3.5" result="blur" />
-      <feMerge>
-        <feMergeNode in="blur" />
-        <feMergeNode in="SourceGraphic" />
-      </feMerge>
+    <filter id="aShadow" x="-10%" y="-15%" width="120%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#1E293B" flood-opacity="0.08" />
     </filter>
     <style>
-      .h1 { font: 800 18px "Segoe UI", system-ui, sans-serif; fill: #F8FAFC; }
-      .h2 { font: 700 13px "Segoe UI", system-ui, sans-serif; fill: #E2E8F0; }
-      .cap { font: 600 10.5px "Cascadia Code", Consolas, monospace; letter-spacing: 0.6px; }
-      .sub { font: 500 11px "Segoe UI", system-ui, sans-serif; fill: #94A3B8; }
-      .float-pill { animation: floatPill 3.8s ease-in-out infinite; }
-      @keyframes floatPill {
+      .ak { font: 700 10.5px "Cascadia Code", Consolas, monospace; letter-spacing: 0.6px; }
+      .at { font: 800 18px "Segoe UI", system-ui, sans-serif; fill: #0F172A; }
+      .ch { font: 700 13.5px "Segoe UI", system-ui, sans-serif; fill: #0F172A; }
+      .cs { font: 500 11.5px "Segoe UI", system-ui, sans-serif; fill: #475569; }
+      .floatPill { animation: fp 3.6s ease-in-out infinite; }
+      @keyframes fp {
         0%, 100% { transform: translateY(0px); }
-        50% { transform: translateY(-6px); }
+        50% { transform: translateY(-5px); }
       }
     </style>
   </defs>
 
-  <rect width="1200" height="460" rx="20" fill="url(#archBg)" stroke="#3B82F6" stroke-opacity="0.25" stroke-width="1.5" />
+  <rect width="1200" height="490" rx="24" fill="url(#aBg)" stroke="#FFFFFF" stroke-width="2" />
 
-  <!-- Subtle Header -->
-  <text x="28" y="34" fill="#60A5FA" class="cap">3D ISOMETRIC ZERO-TRUST TOPOLOGY • LIVE DATA FLOWS</text>
-  <text x="28" y="58" class="h1">How CyberShield Connects Local Defense, Extensions, Agents &amp; Remote Peers</text>
+  <!-- Header -->
+  <text x="48" y="38" fill="#2F5BFF" class="ak">3D ISOMETRIC ZERO-TRUST TOPOLOGY · LIVE ENCRYPTED DATA PATHS</text>
+  <text x="48" y="64" class="at">How CyberShield Connects Local Defense, Extensions, Agents &amp; Remote Peers</text>
 
-  <!-- LEFT: Stacked 3D Isometric Desktop Stack -->
-  <g transform="translate(55 95)">
-    <!-- Bottom Slab: SQLite WAL + DPAPI + cs-input-helper -->
-    <polygon points="165,245 330,300 165,355 0,300" fill="url(#slabBot)" stroke="#10B981" stroke-width="1.4" />
-    <polygon points="0,300 165,355 165,367 0,312" fill="#064E3B" opacity="0.9" />
-    <polygon points="165,355 330,300 330,312 165,367" fill="#022C22" opacity="0.9" />
-    <text x="165" y="295" text-anchor="middle" class="h2">SQLite WAL + safeStorage + C# Helper</text>
-    <text x="165" y="313" text-anchor="middle" fill="#6EE7B7" class="cap">audit_anchor.enc • cs-input-helper.exe</text>
-
-    <!-- Vertical Isometric Pillars -->
-    <line x1="56" y1="224" x2="56" y2="278" stroke="#38BDF8" stroke-opacity="0.45" stroke-dasharray="3 3" />
-    <line x1="274" y1="224" x2="274" y2="278" stroke="#38BDF8" stroke-opacity="0.45" stroke-dasharray="3 3" />
-
-    <!-- Middle Slab: Electron Main Process -->
-    <polygon points="165,155 330,210 165,265 0,210" fill="url(#slabMid)" stroke="#38BDF8" stroke-width="1.4" />
-    <polygon points="0,210 165,265 165,277 0,222" fill="#075985" opacity="0.9" />
-    <polygon points="165,265 330,210 330,222 165,277" fill="#082F49" opacity="0.9" />
-    <text x="165" y="205" text-anchor="middle" class="h2">Electron 44 Main Process (main.js)</text>
-    <text x="165" y="223" text-anchor="middle" fill="#7DD3FC" class="cap">Zod IPC • 7 Fuses • WebRTC Policy • WDA</text>
-
-    <!-- Vertical Isometric Pillars -->
-    <line x1="56" y1="134" x2="56" y2="188" stroke="#60A5FA" stroke-opacity="0.45" stroke-dasharray="3 3" />
-    <line x1="274" y1="134" x2="274" y2="188" stroke="#60A5FA" stroke-opacity="0.45" stroke-dasharray="3 3" />
-
-    <!-- Top Slab: Sandboxed Next.js UI -->
-    <polygon points="165,65 330,120 165,175 0,120" fill="url(#slabTop)" stroke="#60A5FA" stroke-width="1.5" />
-    <polygon points="0,120 165,175 165,187 0,132" fill="#1E40AF" opacity="0.9" />
-    <polygon points="165,175 330,120 330,132 165,187" fill="#172554" opacity="0.9" />
-    <text x="165" y="114" text-anchor="middle" class="h2">Next.js 14 Sandboxed Renderer</text>
-    <text x="165" y="132" text-anchor="middle" fill="#93C5FD" class="cap">SHA-256 CSP • webUtils • No unsafe-inline</text>
-
-    <!-- Floating Recipient Pill Above Stack -->
-    <g class="float-pill" transform="translate(88 -4)">
-      <rect x="0" y="0" width="154" height="36" rx="18" fill="#111827" stroke="#F43F5E" stroke-width="1.5" />
-      <circle cx="18" cy="18" r="5" fill="#F43F5E" filter="url(#glow)" />
-      <text x="31" y="22" fill="#FFE4E6" class="cap">CONTROL PILL · STOP</text>
-    </g>
-  </g>
-
-  <!-- Animated Vertical Bus Inside Desktop Stack -->
-  <circle r="3.5" fill="#38BDF8" filter="url(#glow)">
-    <animateMotion dur="2.6s" repeatCount="indefinite" path="M 220 205 L 220 385" />
-  </circle>
-
-  <!-- TOP-RIGHT BRANCH: Browser Extension & Companion Agent -->
-  <g transform="translate(465 92)">
-    <!-- Chrome / Edge Extension Card -->
-    <rect x="0" y="0" width="290" height="84" rx="14" fill="#0F1D3A" stroke="#F59E0B" stroke-opacity="0.55" stroke-width="1.3" />
-    <text x="16" y="24" fill="#FCD34D" class="cap">127.0.0.1:18492 LOOPBACK BRIDGE</text>
-    <text x="16" y="46" class="h2">Chrome / Edge Webmail Extension</text>
-    <text x="16" y="66" class="sub">10s Token Pair • Origin Guard • SPF/DKIM</text>
-
-    <!-- LAN Companion Agent Card -->
-    <rect x="330" y="0" width="350" height="84" rx="14" fill="#0F1D3A" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.3" />
-    <text x="346" y="24" fill="#7DD3FC" class="cap">RFC 1918 OPT-IN TLS SERVER :18495</text>
-    <text x="346" y="46" class="h2">Cross-Platform Fleet Agent</text>
-    <text x="346" y="66" class="sub">CSENROLL1 • Cert Pin • Read-Only Diagnostics</text>
-  </g>
-
-  <!-- Paths from Desktop Middle Slab (x=385, y=305) to Extension & LAN Agent -->
-  <path id="extPath" d="M 385 280 C 425 280, 430 134, 465 134" fill="none" stroke="#F59E0B" stroke-opacity="0.55" stroke-width="2" />
-  <circle r="4" fill="#FBBF24" filter="url(#glow)">
-    <animateMotion dur="2.4s" repeatCount="indefinite">
-      <mpath href="#extPath" />
-    </animateMotion>
-  </circle>
-
-  <path id="lanPath" d="M 385 295 C 510 295, 745 245, 795 176" fill="none" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.8" stroke-dasharray="5 4" />
-  <circle r="4" fill="#38BDF8" filter="url(#glow)">
-    <animateMotion dur="3.1s" repeatCount="indefinite">
-      <mpath href="#lanPath" />
-    </animateMotion>
-  </circle>
-
-  <!-- MIDDLE-RIGHT: Untrusted Signaling Relay -->
-  <g transform="translate(540 218)">
-    <rect x="0" y="0" width="235" height="94" rx="16" fill="url(#relayCard)" stroke="#A78BFA" stroke-opacity="0.6" stroke-width="1.4" />
-    <text x="16" y="24" fill="#DDD6FE" class="cap">UNTRUSTED RENDEZVOUS RELAY</text>
-    <text x="16" y="46" class="h2">Cloudflare DO / Node ws</text>
-    <text x="16" y="65" class="sub">SDP &amp; ICE Signaling Only</text>
-    <text x="16" y="82" fill="#F9A8D4" class="cap">NEVER SEES k, MEDIA OR KEYS</text>
-  </g>
-
-  <!-- FAR-RIGHT: Remote Peer Workstation -->
-  <g transform="translate(860 225)">
-    <polygon points="140,0 280,50 140,100 0,50" fill="url(#slabTop)" stroke="#60A5FA" stroke-width="1.5" />
-    <polygon points="0,50 140,100 140,114 0,64" fill="#1E40AF" opacity="0.9" />
-    <polygon points="140,100 280,50 280,64 140,114" fill="#172554" opacity="0.9" />
-    <text x="140" y="46" text-anchor="middle" class="h2">Remote Helper / Peer</text>
-    <text x="140" y="64" text-anchor="middle" fill="#93C5FD" class="cap">6-Digit SAS • AUDIT_WITNESS</text>
-  </g>
-
-  <!-- Relay Path (Desktop <-> Relay <-> Peer) -->
-  <path id="sigPath" d="M 385 310 L 540 265 M 775 265 L 860 275" fill="none" stroke="#A78BFA" stroke-opacity="0.6" stroke-width="1.8" stroke-dasharray="4 4" />
-  <circle r="4" fill="#C4B5FD" filter="url(#glow)">
-    <animateMotion dur="3.4s" repeatCount="indefinite" path="M 385 310 L 540 265 L 775 265 L 860 275" />
-  </circle>
-
-  <!-- DIRECT E2E WEBRTC TUNNEL (Bottom Arc: Desktop <-> Helper Peer) -->
-  <path id="webrtcTunnel" d="M 385 345 C 540 410, 740 410, 995 342" fill="none" stroke="#10B981" stroke-width="3" stroke-opacity="0.75" />
-  <rect x="520" y="382" width="330" height="26" rx="13" fill="#064E3B" stroke="#10B981" stroke-opacity="0.7" />
-  <text x="685" y="399" text-anchor="middle" fill="#6EE7B7" class="cap">E2E DTLS-SRTP: 0:ctl · 1:ptr (Laser) · 2:inp · 3+:xfer</text>
-
-  <!-- Bidirectional E2E Encrypted Packets -->
-  <circle r="5" fill="#10B981" filter="url(#glow)">
+  <!-- Connector Paths Behind Cards -->
+  <!-- Main Process (x=388, y=266) -> Extension (468,142), Agent (468,252), Relay (468,362) -->
+  <path id="pExt" d="M 388 260 C 425 260, 430 142, 468 142" fill="none" stroke="#F59E0B" stroke-width="2.2" />
+  <circle r="4.5" fill="#F59E0B">
     <animateMotion dur="2.2s" repeatCount="indefinite">
-      <mpath href="#webrtcTunnel" />
+      <mpath href="#pExt" />
     </animateMotion>
   </circle>
-  <circle r="4.5" fill="#38BDF8" filter="url(#glow)">
-    <animateMotion dur="2.6s" keyPoints="1;0" keyTimes="0;1" repeatCount="indefinite">
-      <mpath href="#webrtcTunnel" />
+
+  <path id="pAgent" d="M 388 266 L 468 252" fill="none" stroke="#0EA5E9" stroke-width="2" stroke-dasharray="5 4" />
+  <circle r="4" fill="#0EA5E9">
+    <animateMotion dur="2.5s" repeatCount="indefinite">
+      <mpath href="#pAgent" />
     </animateMotion>
   </circle>
+
+  <path id="pSig" d="M 388 274 C 425 274, 430 362, 468 362 L 772 362 C 810 362, 815 206, 852 206" fill="none" stroke="#7C3AED" stroke-width="2" stroke-dasharray="5 4" />
+  <circle r="4.5" fill="#7C3AED">
+    <animateMotion dur="3.6s" repeatCount="indefinite">
+      <mpath href="#pSig" />
+    </animateMotion>
+  </circle>
+
+  <!-- Bottom E2E WebRTC Arc (Main Process Bottom-Right -> Peer Tunnel Card Bottom) -->
+  <path id="pWebrtc" d="M 228 422 C 228 462, 1002 462, 1002 414" fill="none" stroke="#10B981" stroke-width="3" />
+  <circle r="5" fill="#10B981">
+    <animateMotion dur="2.5s" repeatCount="indefinite">
+      <mpath href="#pWebrtc" />
+    </animateMotion>
+  </circle>
+  <circle r="4.5" fill="#2F5BFF">
+    <animateMotion dur="2.9s" keyPoints="1;0" keyTimes="0;1" repeatCount="indefinite">
+      <mpath href="#pWebrtc" />
+    </animateMotion>
+  </circle>
+
+  <!-- LEFT ZONE: 3D Stacked Desktop Layers (cx=228, x=68..388) -->
+  <g>
+    <!-- Floating Control Pill -->
+    <g class="floatPill" transform="translate(143 86)">
+      <rect x="0" y="0" width="170" height="30" rx="15" fill="#FFF1F2" stroke="#F43F5E" stroke-width="1.4" filter="url(#aShadow)" />
+      <circle cx="16" cy="15" r="4.5" fill="#E11D48" />
+      <text x="28" y="19" fill="#9F1239" class="ak">CONTROL PILL · STOP</text>
+    </g>
+
+    <!-- Vertical Isometric Spine -->
+    <line x1="228" y1="164" x2="228" y2="390" stroke="#2F5BFF" stroke-opacity="0.3" stroke-width="2" stroke-dasharray="4 4" />
+    <circle r="3.5" fill="#2F5BFF">
+      <animateMotion dur="2.4s" repeatCount="indefinite" path="M 228 164 L 228 390" />
+    </circle>
+
+    <!-- Layer 1: UI (cy=166) -->
+    <polygon points="228,120 388,166 228,212 68,166" fill="url(#slab1)" stroke="#2F5BFF" stroke-width="1.4" filter="url(#aShadow)" />
+    <polygon points="68,166 228,212 228,223 68,177" fill="#93C5FD" />
+    <polygon points="228,212 388,166 388,177 228,223" fill="#60A5FA" />
+    <text x="228" y="162" text-anchor="middle" class="ch">Next.js 14 Sandboxed UI</text>
+    <text x="228" y="179" text-anchor="middle" fill="#1E40AF" class="ak">SHA-256 CSP · webUtils</text>
+
+    <!-- Layer 2: Electron Main Process (cy=266) -->
+    <polygon points="228,220 388,266 228,312 68,266" fill="url(#slab2)" stroke="#0EA5E9" stroke-width="1.4" filter="url(#aShadow)" />
+    <polygon points="68,266 228,312 228,323 68,277" fill="#7DD3FC" />
+    <polygon points="228,312 388,266 388,277 228,323" fill="#38BDF8" />
+    <text x="228" y="262" text-anchor="middle" class="ch">Electron 44 Main Process</text>
+    <text x="228" y="279" text-anchor="middle" fill="#0369A1" class="ak">Zod IPC · 7 Fuses · WDA</text>
+
+    <!-- Layer 3: SQLite + DPAPI + C# Helper (cy=366, bottom=423) -->
+    <polygon points="228,320 388,366 228,412 68,366" fill="url(#slab3)" stroke="#10B981" stroke-width="1.4" filter="url(#aShadow)" />
+    <polygon points="68,366 228,412 228,423 68,377" fill="#6EE7B7" />
+    <polygon points="228,412 388,366 388,377 228,423" fill="#34D399" />
+    <text x="228" y="362" text-anchor="middle" class="ch">SQLite WAL + C# Helper</text>
+    <text x="228" y="379" text-anchor="middle" fill="#065F46" class="ak">audit_anchor · PerMonitorV2</text>
+  </g>
+
+  <!-- CENTER ZONE: Evenly Spaced Vertical Stack (x=468, w=304 -> right=772) -->
+  <g transform="translate(468 96)">
+    <!-- Top: Extension -->
+    <rect x="0" y="0" width="304" height="92" rx="16" fill="url(#aCard)" stroke="#F59E0B" stroke-opacity="0.6" stroke-width="1.3" filter="url(#aShadow)" />
+    <text x="18" y="24" fill="#B45309" class="ak">127.0.0.1:18492 LOOPBACK</text>
+    <text x="18" y="48" class="ch">Chrome / Edge Extension</text>
+    <text x="18" y="70" class="cs">10s Token Pair · Origin Auth</text>
+
+    <!-- Middle: Fleet Agent -->
+    <rect x="0" y="110" width="304" height="92" rx="16" fill="url(#aCard)" stroke="#0EA5E9" stroke-opacity="0.6" stroke-width="1.3" filter="url(#aShadow)" />
+    <text x="18" y="134" fill="#0369A1" class="ak">RFC 1918 TLS RECEIVER :18495</text>
+    <text x="18" y="158" class="ch">Companion Fleet Agent</text>
+    <text x="18" y="180" class="cs">CSENROLL1 · Public Wi-Fi Guard</text>
+
+    <!-- Bottom: Untrusted Relay -->
+    <rect x="0" y="220" width="304" height="92" rx="16" fill="url(#aCard)" stroke="#7C3AED" stroke-opacity="0.6" stroke-width="1.3" filter="url(#aShadow)" />
+    <text x="18" y="244" fill="#6D28D9" class="ak">UNTRUSTED SIGNALING RELAY</text>
+    <text x="18" y="268" class="ch">Cloudflare DO / Node ws</text>
+    <text x="18" y="290" fill="#BE185D" class="ak">NEVER SEES k, MEDIA OR KEYS</text>
+  </g>
+
+  <!-- RIGHT ZONE: Peer & E2E Tunnel (x=852, w=300 -> right=1152 = exact 48px margin!) -->
+  <g transform="translate(852 138)">
+    <!-- Peer Card -->
+    <rect x="0" y="0" width="300" height="118" rx="18" fill="url(#aCard)" stroke="#2F5BFF" stroke-opacity="0.65" stroke-width="1.5" filter="url(#aShadow)" />
+    <text x="18" y="26" fill="#2F5BFF" class="ak">REMOTE WORKSTATION</text>
+    <text x="18" y="54" class="ch">Helper / Recipient Peer</text>
+    <text x="18" y="76" class="cs">Ed25519 + DTLS Channel Bound</text>
+    <text x="18" y="96" fill="#047857" class="ak">6-Digit SAS · AUDIT_WITNESS</text>
+
+    <!-- E2E Tunnel Card -->
+    <rect x="0" y="138" width="300" height="138" rx="18" fill="#ECFDF5" stroke="#10B981" stroke-opacity="0.7" stroke-width="1.5" filter="url(#aShadow)" />
+    <text x="18" y="164" fill="#065F46" class="ak">E2E DTLS-SRTP DATACHANNELS</text>
+    <text x="18" y="190" class="cs">• 0:ctl — Control, Clipboard &amp; Witness</text>
+    <text x="18" y="211" class="cs">• 1:ptr — View-Only Laser &amp; Pointer</text>
+    <text x="18" y="232" class="cs">• 2:inp — Epoch-Locked C# Input</text>
+    <text x="18" y="253" class="cs">• 3+:xfer — SHA-256 Chunked Files</text>
+  </g>
+
+  <!-- E2E Bottom Pill Centered Cleanly on #pWebrtc Arc -->
+  <rect x="466" y="438" width="308" height="26" rx="13" fill="#065F46" filter="url(#aShadow)" />
+  <text x="620" y="455" text-anchor="middle" fill="#ECFDF5" class="ak">DIRECT PEER-TO-PEER ENCRYPTED STREAM</text>
 </svg>

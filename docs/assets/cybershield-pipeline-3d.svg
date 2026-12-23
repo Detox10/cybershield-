@@ -1,140 +1,118 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="CyberShield Core Engines Motion Pipeline">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="CyberShield Core Engine Working Pipelines">
   <defs>
     <linearGradient id="pBg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#060B18" />
-      <stop offset="50%" stop-color="#0B152C" />
-      <stop offset="100%" stop-color="#071123" />
+      <stop offset="0%" stop-color="#EEF4FF" />
+      <stop offset="50%" stop-color="#EDFDF7" />
+      <stop offset="100%" stop-color="#F3EEFF" />
     </linearGradient>
-    <linearGradient id="cardBlue" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1E3A8A" stop-opacity="0.45" />
-      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.92" />
+    <linearGradient id="pCard" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#F8FAFC" stop-opacity="0.76" />
     </linearGradient>
-    <linearGradient id="cardAmber" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#92400E" stop-opacity="0.42" />
-      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.92" />
-    </linearGradient>
-    <linearGradient id="cardEmerald" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#065F46" stop-opacity="0.45" />
-      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.92" />
-    </linearGradient>
-    <linearGradient id="cardViolet" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#5B21B6" stop-opacity="0.45" />
-      <stop offset="100%" stop-color="#0F172A" stop-opacity="0.92" />
-    </linearGradient>
-    <filter id="pGlow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="3" result="b" />
-      <feMerge>
-        <feMergeNode in="b" />
-        <feMergeNode in="SourceGraphic" />
-      </feMerge>
+    <filter id="pShadow" x="-10%" y="-15%" width="120%" height="140%">
+      <feDropShadow dx="0" dy="7" stdDeviation="8" flood-color="#1E293B" flood-opacity="0.08" />
     </filter>
     <style>
-      .kicker { font: 700 10.5px "Cascadia Code", Consolas, monospace; letter-spacing: 0.9px; }
-      .title { font: 800 17px "Segoe UI", system-ui, sans-serif; fill: #F8FAFC; }
-      .cardTitle { font: 700 13.5px "Segoe UI", system-ui, sans-serif; fill: #FFFFFF; }
-      .line { font: 500 11px "Segoe UI", system-ui, sans-serif; fill: #CBD5E1; }
-      .tag { font: 600 10px "Cascadia Code", Consolas, monospace; }
-      .bob1 { animation: bob 4.2s ease-in-out infinite; }
-      .bob2 { animation: bob 4.2s ease-in-out 0.6s infinite; }
-      .bob3 { animation: bob 4.2s ease-in-out 1.2s infinite; }
-      .bob4 { animation: bob 4.2s ease-in-out 1.8s infinite; }
-      @keyframes bob {
+      .pk { font: 700 10.5px "Cascadia Code", Consolas, monospace; letter-spacing: 0.7px; }
+      .pt { font: 800 18px "Segoe UI", system-ui, sans-serif; fill: #0F172A; }
+      .ct { font: 700 14px "Segoe UI", system-ui, sans-serif; fill: #0F172A; }
+      .cl { font: 500 11.5px "Segoe UI", system-ui, sans-serif; fill: #475569; }
+      .cf { font: 600 10px "Cascadia Code", Consolas, monospace; }
+      .b1 { animation: b 4.2s ease-in-out infinite; }
+      .b2 { animation: b 4.2s ease-in-out 0.5s infinite; }
+      .b3 { animation: b 4.2s ease-in-out 1.0s infinite; }
+      .b4 { animation: b 4.2s ease-in-out 1.5s infinite; }
+      @keyframes b {
         0%, 100% { transform: translateY(0px); }
-        50% { transform: translateY(-5px); }
+        50% { transform: translateY(-4px); }
       }
     </style>
   </defs>
 
-  <rect width="1200" height="320" rx="20" fill="url(#pBg)" stroke="#3B82F6" stroke-opacity="0.25" stroke-width="1.5" />
+  <rect width="1200" height="340" rx="24" fill="url(#pBg)" stroke="#FFFFFF" stroke-width="2" />
 
-  <!-- Top Header -->
-  <text x="28" y="32" fill="#38BDF8" class="kicker">CORE ENGINE WORKINGS • REAL-TIME OS -&gt; CRYPTOGRAPHIC PERSISTENCE -&gt; P2P DEFENSE</text>
-  <text x="28" y="56" class="title">Four Deterministic Pipelines Powering Every Workspace</text>
+  <!-- Header (left-aligned to x=48) -->
+  <text x="48" y="38" fill="#2F5BFF" class="pk">CORE ENGINE WORKINGS · REAL OS DATA -&gt; CRYPTOGRAPHIC PERSISTENCE -&gt; P2P DEFENSE</text>
+  <text x="48" y="64" class="pt">Four Deterministic Pipelines Powering Every CyberShield Workspace</text>
 
-  <!-- Connecting Pipeline Bus -->
-  <path id="busPath" d="M 155 182 L 1045 182" fill="none" stroke="#38BDF8" stroke-opacity="0.3" stroke-width="3" stroke-dasharray="6 6" />
-  <circle r="5" fill="#38BDF8" filter="url(#pGlow)">
-    <animateMotion dur="3.4s" repeatCount="indefinite" path="M 155 182 L 1045 182" />
+  <!-- Animated Connector Track BEHIND Cards (y=197) -->
+  <line x1="180" y1="197" x2="1020" y2="197" stroke="#93C5FD" stroke-width="3" stroke-dasharray="6 5" />
+  <circle r="5" fill="#2F5BFF">
+    <animateMotion dur="3.4s" repeatCount="indefinite" path="M 180 197 L 1020 197" />
   </circle>
-  <circle r="4" fill="#10B981" filter="url(#pGlow)">
-    <animateMotion dur="3.4s" begin="1.7s" repeatCount="indefinite" path="M 155 182 L 1045 182" />
+  <circle r="4.5" fill="#10B981">
+    <animateMotion dur="3.4s" begin="1.7s" repeatCount="indefinite" path="M 180 197 L 1020 197" />
   </circle>
 
-  <!-- STAGE 1 -->
-  <g class="bob1" transform="translate(26 84)">
-    <!-- 3D Extruded Bottom Edge -->
-    <rect x="6" y="10" width="265" height="200" rx="16" fill="#0B193D" />
-    <rect x="0" y="0" width="265" height="200" rx="16" fill="url(#cardBlue)" stroke="#60A5FA" stroke-opacity="0.65" stroke-width="1.4" />
-    <text x="16" y="25" fill="#93C5FD" class="kicker">01 • COLLECT &amp; GOVERN</text>
-    <!-- Animated Gear -->
-    <g transform="translate(234 24)">
-      <circle cx="0" cy="0" r="10" fill="none" stroke="#60A5FA" stroke-width="2" stroke-dasharray="3 2">
+  <!-- CARD 1: x=48, w=258 -->
+  <g class="b1" transform="translate(48 92)">
+    <rect x="0" y="6" width="258" height="204" rx="18" fill="#DBEAFE" />
+    <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
+    <text x="18" y="26" fill="#2F5BFF" class="pk">01 · COLLECT &amp; GOVERN</text>
+    <g transform="translate(232 22)">
+      <circle r="9" fill="none" stroke="#2F5BFF" stroke-width="2" stroke-dasharray="3 2">
         <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="8s" repeatCount="indefinite" />
       </circle>
-      <circle cx="0" cy="0" r="3.5" fill="#38BDF8" />
+      <circle r="3" fill="#2F5BFF" />
     </g>
-    <text x="16" y="52" class="cardTitle">OS Telemetry &amp; Queue</text>
-    <text x="16" y="76" class="line">• Differential CPU &amp; RAM delta</text>
-    <text x="16" y="96" class="line">• Hidden window pause (-92% CPU)</text>
-    <text x="16" y="116" class="line">• psQueue (maxConcurrent = 2)</text>
-    <text x="16" y="136" class="line">• Starter + custom GeoIP binary</text>
-    <rect x="16" y="156" width="233" height="28" rx="8" fill="#0B1328" stroke="#3B82F6" stroke-opacity="0.35" />
-    <text x="26" y="174" fill="#93C5FD" class="tag">telemetry.js · psQueue.js · governor</text>
+    <text x="18" y="54" class="ct">Telemetry &amp; Queue</text>
+    <text x="18" y="80" class="cl">• Differential CPU &amp; RAM delta</text>
+    <text x="18" y="101" class="cl">• Hidden window pause (-92% CPU)</text>
+    <text x="18" y="122" class="cl">• psQueue (maxConcurrent = 2)</text>
+    <text x="18" y="143" class="cl">• Starter + custom GeoIP index</text>
+    <rect x="18" y="162" width="222" height="26" rx="8" fill="#EFF6FF" stroke="#BFDBFE" />
+    <text x="129" y="179" text-anchor="middle" fill="#1E40AF" class="cf">telemetry.js · psQueue.js</text>
   </g>
 
-  <!-- STAGE 2 -->
-  <g class="bob2" transform="translate(320 84)">
-    <rect x="6" y="10" width="265" height="200" rx="16" fill="#2A1606" />
-    <rect x="0" y="0" width="265" height="200" rx="16" fill="url(#cardAmber)" stroke="#F59E0B" stroke-opacity="0.65" stroke-width="1.4" />
-    <text x="16" y="25" fill="#FCD34D" class="kicker">02 • INSPECT &amp; DETECT</text>
-    <!-- Animated Scanner Dot -->
-    <rect x="218" y="16" width="32" height="14" rx="7" fill="#F59E0B" fill-opacity="0.2" stroke="#FBBF24" />
-    <circle cx="226" cy="23" r="3" fill="#FBBF24">
-      <animate attributeName="cx" values="225;243;225" dur="2.2s" repeatCount="indefinite" />
+  <!-- CARD 2: x=330, w=258 -->
+  <g class="b2" transform="translate(330 92)">
+    <rect x="0" y="6" width="258" height="204" rx="18" fill="#FEF3C7" />
+    <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
+    <text x="18" y="26" fill="#B45309" class="pk">02 · INSPECT &amp; DETECT</text>
+    <rect x="210" y="16" width="30" height="12" rx="6" fill="#FEF3C7" stroke="#F59E0B" />
+    <circle cx="218" cy="22" r="3" fill="#D97706">
+      <animate attributeName="cx" values="217;233;217" dur="2.1s" repeatCount="indefinite" />
     </circle>
-    <text x="16" y="52" class="cardTitle">PE, YARA &amp; Phishing</text>
-    <text x="16" y="76" class="line">• webUtils + native file dialog</text>
-    <text x="16" y="96" class="line">• PE32/PE32+ W+X &amp; ASLR/DEP</text>
-    <text x="16" y="116" class="line">• Authenticode + XOR Quarantine</text>
-    <text x="16" y="136" class="line">• SPF/DKIM/DMARC + Extension</text>
-    <rect x="16" y="156" width="233" height="28" rx="8" fill="#0B1328" stroke="#F59E0B" stroke-opacity="0.35" />
-    <text x="26" y="174" fill="#FDE68A" class="tag">peAnalyzer · emailEngine · bridge</text>
+    <text x="18" y="54" class="ct">PE, YARA &amp; Phishing</text>
+    <text x="18" y="80" class="cl">• webUtils + native file dialog</text>
+    <text x="18" y="101" class="cl">• PE32/PE32+ W+X &amp; ASLR/DEP</text>
+    <text x="18" y="122" class="cl">• Authenticode + XOR Vault</text>
+    <text x="18" y="143" class="cl">• SPF/DKIM/DMARC + Extension</text>
+    <rect x="18" y="162" width="222" height="26" rx="8" fill="#FFFBEB" stroke="#FDE68A" />
+    <text x="129" y="179" text-anchor="middle" fill="#92400E" class="cf">peAnalyzer · emailEngine</text>
   </g>
 
-  <!-- STAGE 3 -->
-  <g class="bob3" transform="translate(614 84)">
-    <rect x="6" y="10" width="265" height="200" rx="16" fill="#04291E" />
-    <rect x="0" y="0" width="265" height="200" rx="16" fill="url(#cardEmerald)" stroke="#10B981" stroke-opacity="0.65" stroke-width="1.4" />
-    <text x="16" y="25" fill="#6EE7B7" class="kicker">03 • CHAIN &amp; ANCHOR</text>
-    <!-- Chain Link Pulse -->
-    <circle cx="234" cy="23" r="7" fill="none" stroke="#10B981" stroke-width="2">
-      <animate attributeName="r" values="5;9;5" dur="2.4s" repeatCount="indefinite" />
-      <animate attributeName="opacity" values="1;0.35;1" dur="2.4s" repeatCount="indefinite" />
+  <!-- CARD 3: x=612, w=258 -->
+  <g class="b3" transform="translate(612 92)">
+    <rect x="0" y="6" width="258" height="204" rx="18" fill="#D1FAE5" />
+    <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
+    <text x="18" y="26" fill="#047857" class="pk">03 · CHAIN &amp; ANCHOR</text>
+    <circle cx="232" cy="22" r="6" fill="none" stroke="#10B981" stroke-width="2">
+      <animate attributeName="r" values="4.5;8;4.5" dur="2.3s" repeatCount="indefinite" />
     </circle>
-    <text x="16" y="52" class="cardTitle">SQLite WAL &amp; Vault</text>
-    <text x="16" y="76" class="line">• Append-only SHA-256 hash chains</text>
-    <text x="16" y="96" class="line">• DPAPI safeStorage audit_anchor</text>
-    <text x="16" y="116" class="line">• scrypt N=131072 .csbackup v2</text>
-    <text x="16" y="136" class="line">• 7 Alert Rules + UAC netsh Undo</text>
-    <rect x="16" y="156" width="233" height="28" rx="8" fill="#0B1328" stroke="#10B981" stroke-opacity="0.35" />
-    <text x="26" y="174" fill="#A7F3D0" class="tag">persistenceStore · auditAnchor</text>
+    <text x="18" y="54" class="ct">SQLite WAL &amp; Vault</text>
+    <text x="18" y="80" class="cl">• Append-only SHA-256 chains</text>
+    <text x="18" y="101" class="cl">• DPAPI safeStorage audit_anchor</text>
+    <text x="18" y="122" class="cl">• scrypt N=131072 .csbackup v2</text>
+    <text x="18" y="143" class="cl">• 7 Alert Rules + netsh Undo</text>
+    <rect x="18" y="162" width="222" height="26" rx="8" fill="#ECFDF5" stroke="#A7F3D0" />
+    <text x="129" y="179" text-anchor="middle" fill="#065F46" class="cf">persistenceStore · anchor</text>
   </g>
 
-  <!-- STAGE 4 -->
-  <g class="bob4" transform="translate(908 84)">
-    <rect x="6" y="10" width="265" height="200" rx="16" fill="#211047" />
-    <rect x="0" y="0" width="265" height="200" rx="16" fill="url(#cardViolet)" stroke="#A78BFA" stroke-opacity="0.65" stroke-width="1.4" />
-    <text x="16" y="25" fill="#DDD6FE" class="kicker">04 • ZERO-TRUST P2P</text>
-    <!-- Live Signal Wave -->
-    <path d="M 220 26 Q 232 14 244 26" fill="none" stroke="#C4B5FD" stroke-width="2" stroke-linecap="round">
-      <animate attributeName="opacity" values="0.3;1;0.3" dur="1.6s" repeatCount="indefinite" />
+  <!-- CARD 4: x=894, w=258 (894+258=1152 -> exact 48px right margin!) -->
+  <g class="b4" transform="translate(894 92)">
+    <rect x="0" y="6" width="258" height="204" rx="18" fill="#EDE9FE" />
+    <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
+    <text x="18" y="26" fill="#6D28D9" class="pk">04 · ZERO-TRUST P2P</text>
+    <path d="M 220 25 Q 230 14 240 25" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linecap="round">
+      <animate attributeName="opacity" values="0.3;1;0.3" dur="1.7s" repeatCount="indefinite" />
     </path>
-    <text x="16" y="52" class="cardTitle">Support &amp; Native Input</text>
-    <text x="16" y="76" class="line">• Ed25519 + DTLS + 6-digit SAS</text>
-    <text x="16" y="96" class="line">• Floating Pill (Capture Excluded)</text>
-    <text x="16" y="116" class="line">• C# SendInput (0.15ms, C1/C5)</text>
-    <text x="16" y="136" class="line">• Cross-Witness AUDIT_WITNESS</text>
-    <rect x="16" y="156" width="233" height="28" rx="8" fill="#0B1328" stroke="#A78BFA" stroke-opacity="0.35" />
-    <text x="26" y="174" fill="#DDD6FE" class="tag">supportManager · inputBridge</text>
+    <text x="18" y="54" class="ct">Support &amp; C# Input</text>
+    <text x="18" y="80" class="cl">• Ed25519 + DTLS + 6-digit SAS</text>
+    <text x="18" y="101" class="cl">• Floating Pill (WDA Excluded)</text>
+    <text x="18" y="122" class="cl">• PerMonitorV2 SendInput (0.15ms)</text>
+    <text x="18" y="143" class="cl">• Signed AUDIT_WITNESS PDF/JSON</text>
+    <rect x="18" y="162" width="222" height="26" rx="8" fill="#F5F3FF" stroke="#DDD6FE" />
+    <text x="129" y="179" text-anchor="middle" fill="#5B21B6" class="cf">supportManager · inputBridge</text>
   </g>
 </svg>

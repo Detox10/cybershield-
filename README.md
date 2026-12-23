@@ -1,376 +1,324 @@
 <div align="center">
 
-<img src="docs/assets/cybershield-hero-3d.svg" alt="CyberShield v1.1.0 — Animated 3D Endpoint Security & Zero-Trust Support" width="100%" />
+<a href="https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/CyberShield.Setup.1.1.0.exe">
+  <img src="docs/assets/cybershield-hero-3d.svg" alt="CyberShield 1.1.0 — Frosted Glassmorphism Endpoint Security OS" width="100%" />
+</a>
 
-<br /><br />
+<br />
+<br />
 
-[![1-Click Installer](https://img.shields.io/badge/1--Click%20Download%20Installer-v1.1.0--rc5%20(Win%20x64)-10B981?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/CyberShield.Setup.1.1.0.exe)
-[![All Release Assets](https://img.shields.io/badge/Release%20Files-%26%20Extension-2F5BFF?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Detox10/cybershield-/releases/tag/v1.1.0-rc5)
-[![Unit Tests](https://img.shields.io/badge/Unit%20Tests-45%2F45%20Passing-10B981?style=for-the-badge&logo=checkmarx&logoColor=white)](#-testing--verification)
-[![Security Fuses](https://img.shields.io/badge/Electron%20Fuses-7%2F7%20Armed-0EA5E9?style=for-the-badge&logo=electron&logoColor=white)](#-security-architecture)
-[![Contributors Welcome](https://img.shields.io/badge/Contributors-Welcome-A78BFA?style=for-the-badge&logo=git&logoColor=white)](#-contributor-hub--open-roadmap)
+<p align="center">
+  <a href="https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/CyberShield.Setup.1.1.0.exe"><img src="https://img.shields.io/badge/Download-CyberShield_1.1.0_Setup.exe-2F5BFF?style=for-the-badge&logo=windows11&logoColor=white" alt="1-Click Windows Download" /></a>
+  <a href="https://github.com/Detox10/cybershield-/releases/tag/v1.1.0-rc5"><img src="https://img.shields.io/badge/Release-v1.1.0--rc5-0EA5E9?style=for-the-badge&logo=github" alt="Release v1.1.0-rc5" /></a>
+  <a href="#verification-status"><img src="https://img.shields.io/badge/Unit_Suites-45%2F45_Passing-10B981?style=for-the-badge&logo=checkmarx&logoColor=white" alt="45/45 Unit Suites Passing" /></a>
+  <a href="#core-engine-workings"><img src="https://img.shields.io/badge/Electron_Fuses-7%2F7_Locked-0F172A?style=for-the-badge&logo=electron&logoColor=9FEAF9" alt="7/7 Electron Fuses Locked" /></a>
+  <a href="#contributor-hub--open-roadmap"><img src="https://img.shields.io/badge/Contributors-Welcome-7C3AED?style=for-the-badge&logo=opensourceinitiative&logoColor=white" alt="Contributors Welcome" /></a>
+</p>
+
+<p align="center">
+  <a href="#1-click-download--install"><strong>Download &amp; Install</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#core-engine-workings"><strong>Core Engines</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#interactive-workspace-guide"><strong>Workspace Guide</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#architecture--module-map"><strong>Architecture</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#contributor-hub--open-roadmap"><strong>Contributor Hub</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#remaining-work--open-roadmap"><strong>Open Roadmap</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#documentation-index"><strong>Docs</strong></a>
+</p>
+
+</div>
+
+---
+
+**CyberShield 1.1.0** is an **offline-first Windows endpoint security console, cross-network attended remote support tool, and bounded local compute workstation** built with Electron 44, Next.js 14 (static export), SQLite/Prisma, and a zero-dependency C# `.NET Framework` input helper. Every telemetry reading, PE header inspection, email authentication check, firewall rule, and remote support handshake is backed by real OS instrumentation and tamper-evident SHA-256 hash chains — **zero simulated dashboards, zero mock numbers, zero MSVC build dependencies**.
+
+---
+
+## 1-Click Download & Install
+
+| Package | Direct Download | Target Platform | Verification (`SHA-256`) |
+| :--- | :--- | :--- | :--- |
+| **Windows Desktop Installer** | [**Download `CyberShield.Setup.1.1.0.exe`**](https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/CyberShield.Setup.1.1.0.exe) | Windows 10 / 11 (x64) | `c679111419f2542453a33613c4b7513fd3fd568dd4fd46cfb4dbbf0febb7edb0` |
+| **Browser Phishing Guard** | [**Download `cybershield-extension.zip`**](https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/cybershield-extension.zip) | Chrome / Edge (MV3) | `75330b22be8c1fe2fdb10888a272263a39e058ed4d558e484c50beb3695643e9` |
+| **Release Checksums** | [**View `SHA256SUMS.txt`**](https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/SHA256SUMS.txt) | All Release Assets | Published alongside [v1.1.0-rc5 Release](https://github.com/Detox10/cybershield-/releases/tag/v1.1.0-rc5) |
+
+> [!NOTE]
+> **Windows SmartScreen Notice:** Release `v1.1.0-rc5` uses an unsigned NSIS installer until a public EV/OV Authenticode certificate is provisioned (see [Signing Guide](docs/SIGNING.md)). Click **More info &rarr; Run anyway** after verifying the `SHA-256` checksum below.
+
+<details open>
+<summary><strong>Interactive Setup Checklist &mdash; Up and Running in 90 Seconds</strong></summary>
+
+1. **Verify &amp; Run the Installer (Optional SHA-256 Check)**
+   ```powershell
+   Get-FileHash "$env:USERPROFILE\Downloads\CyberShield.Setup.1.1.0.exe" -Algorithm SHA256
+   ```
+   Confirm the hash matches `c679111419f2542453a33613c4b7513fd3fd568dd4fd46cfb4dbbf0febb7edb0`, then run `CyberShield.Setup.1.1.0.exe`.
+2. **Choose Your Resource Profile**
+   The first-run wizard lets you select `LOW_RESOURCE`, `BALANCED`, or `NORMAL` (`ResourceGovernor`) to cap CPU polling frequency and memory footprint automatically.
+3. **Connect the Chrome / Edge Phishing Extension**
+   - Extract `cybershield-extension.zip` and load it unpacked via `chrome://extensions` (enable **Developer mode** &rarr; **Load unpacked**).
+   - Open CyberShield &rarr; **Email Security**, click **Copy Bridge Token**, paste it into the extension popup, and click **Save &amp; Test**.
+4. **Build From Source (Developers &amp; Contributors)**
+   ```powershell
+   git clone https://github.com/Detox10/cybershield-.git
+   cd cybershield-
+   npm ci
+   npm run build
+   npm run test:unit
+   npx electron .
+   ```
+
+</details>
+
+---
+
+## Core Engine Workings
+
+<div align="center">
+  <img src="docs/assets/cybershield-pipeline-3d.svg" alt="CyberShield Core Engines — Telemetry, Threat Inspection, Zero-Trust Remote Support, and Tamper-Evident Audit" width="100%" />
+</div>
 
 <br />
 
-<h3>Click Where You Want to Go</h3>
+Click any subsystem below to inspect its exact implementation mechanics, OS interfaces, and security invariants:
 
-| 👤 For Everyday Users | 🤝 For Remote Helpers | 🧠 For Security Engineers | 💻 For Contributors |
-| :---: | :---: | :---: | :---: |
-| [**1-Click Download**](#-1-click-download--install) | [**Support Guide**](#-7--attended-cross-network-remote-support) | [**Core Engines**](#-core-engine-workings-how-it-works) | [**Contributor Box**](#-contributor-hub--open-roadmap) |
-| [**Workspace How-To**](#-interactive-feature--how-to-guides) | [**Relay & TURN**](#-cross-network-remote-support) | [**3D Architecture**](#-3d-isometric-architecture) | [**Remaining Work**](#-remaining-work--open-bounties) |
+<details>
+<summary><strong>1. Real-Time Telemetry, Diagnostics &amp; 7-Rule Alert Correlation</strong></summary>
 
-</div>
+- **Telemetry Engine ([`backend/telemetry.js`](backend/telemetry.js)):** Collects live CPU, RAM, disk, network RX/TX rates, and top processes on a bounded timer throttled by `ResourceGovernor` (`backend/resourceGovernor.js`). When the desktop window is minimized or hidden, background polling pauses cleanly (`-92.3%` minimized CPU, recorded in [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)).
+- **Command Serialization Queue ([`backend/psQueue.js`](backend/psQueue.js)):** Serializes Windows PowerShell queries through a `maxConcurrent = 2` semaphore with short TTL caching so heavy diagnostics never spawn concurrent shell storms.
+- **Host Inspector &amp; Remediation Actions ([`backend/diagnostics.js`](backend/diagnostics.js), [`backend/systemAdminTools.js`](backend/systemAdminTools.js)):** Inspects Windows Defender status, Firewall profiles, Secure Boot, S.M.A.R.T. disk health, Windows Event Logs, `winget` package updates, `LISTENING`/`ESTABLISHED` sockets mapped via binary-search Offline GeoIP CSV (`backend/data/starter-geoip.csv` built in), plus consent-gated HKCU Startup, Scheduled Task, Defender Quick Scan, and Definition Update actions.
+- **Alert Correlation Engine ([`backend/alertEngine.js`](backend/alertEngine.js)):** Evaluates 7 correlation rules (`NEW_LISTENING_PORT`, `UNSIGNED_STARTUP_ITEM`, `DEFENDER_DISABLED`, `FIREWALL_OFF`, `FAILED_LOGON_SPIKE`, `NEW_SCHEDULED_TASK`, `LARGE_OUTBOUND_TRANSFER`), persists alert Ack/Snooze/Clear state in SQLite, and dispatches Desktop Toast, HMAC-SHA256 Webhook, Telegram Bot API, or pure-Node TLS/STARTTLS SMTP notifications.
+
+</details>
+
+<details>
+<summary><strong>2. Streaming File/PE Scanner, Email Analyzer &amp; Loopback Extension Bridge</strong></summary>
+
+- **PE32/PE32+ &amp; Authenticode Analyzer ([`backend/peAnalyzer.js`](backend/peAnalyzer.js), [`backend/extendedScanner.js`](backend/extendedScanner.js)):** Computes streaming SHA-256 hashes (using `webUtils.getPathForFile` in `preload.js` plus native `system:selectFile` dialogs), inspects PE COFF sections for anomalous `W+X` permissions and high Shannon entropy, queries Windows Authenticode publisher trust, integrates optional VirusTotal API lookups (stored via Electron `safeStorage`), and logs quarantine actions.
+- **Local RFC 5322 Email Engine ([`backend/emailThreatEngine.js`](backend/emailThreatEngine.js), [`backend/mailboxManager.js`](backend/mailboxManager.js)):** Parses `.eml` messages locally using `mailparser` — validating SPF/DKIM/DMARC headers, flagging brand lookalikes, checking attachment magic bytes &amp; SHA-256 digests, and syncing OAuth mailboxes encrypted with a CSPRNG per-install key.
+- **Hardened Loopback Extension Bridge ([`backend/extensionBridge.js`](backend/extensionBridge.js)):** Listens strictly on `127.0.0.1:18492`, rejects invalid `Host` headers against DNS rebinding (`403 Forbidden`), requires valid `chrome-extension://` / `edge-extension://` `Origin` headers, authenticates requests via a per-install Bearer token, and sanitizes extension DOM rendering without `innerHTML`.
+
+</details>
+
+<details>
+<summary><strong>3. Zero-Trust Remote Support, Channel Binding &amp; Native C# Input Helper</strong></summary>
+
+- **Stateless Untrusted Signaling Relay ([`relay/`](relay/worker.ts)):** Implemented twice with protocol parity — as a Cloudflare Worker + Durable Object WebSocket Hibernation relay (`relay/room.ts`) and as a Node.js `ws` adapter (`relay/node-server.js`). Enforces `10`-minute room TTL, burn-after-3 failed joins, `16 KB` payload cap, membership-gated TURN credential brokering (`POST /v1/turn`), and zero visibility into invite secret `k`.
+- **Base32 Invites &amp; Channel Binding ([`backend/inviteToken.js`](backend/inviteToken.js), [`backend/supportChannelBinding.js`](backend/supportChannelBinding.js)):** Encodes compact RFC 4648 Base32 invite tokens inside `cybershield://join#<token>` URL fragments (never sent to HTTP servers) plus offline ISO/IEC 18004 SVG QR codes (`src/lib/qrCodeSvg.ts`) and 9-digit dictation codes. Ephemeral Ed25519 keys bind both peers' SDP DTLS SHA-256 fingerprints (`HELLO` / `HELLO_AUTH`) and derive a 20-bit 6-digit SAS for voice verification.
+- **Scam Interstitial, IP Leak Guard &amp; Floating Recipient Pill ([`backend/remoteSupportManager.js`](backend/remoteSupportManager.js), [`backend/supportNetworkPolicy.js`](backend/supportNetworkPolicy.js), [`backend/recipientPillManager.js`](backend/recipientPillManager.js)):** Requires non-sticky scam acknowledgment before invite creation or approval, marks helper names `"Self-reported name — not verified"`, locks `webContents.setWebRTCIPHandlingPolicy` (`default_public_interface_only` / `disable_non_proxied_udp`), enforces `setContentProtection(true)` on every `BrowserWindow`, and spawns an always-on-top sandboxed **Recipient Control Pill** with 1-click **Pause Control** / **Stop Sharing**.
+- **Native-Free C# Input Helper ([`native/input-helper/Program.cs`](native/input-helper/Program.cs), [`backend/inputBridge.js`](backend/inputBridge.js)):** Compiled via built-in `.NET Framework 4` `csc.exe` with `PerMonitorV2` DPI awareness — zero MSVC or `node-gyp`. Main process verifies `cs-input-helper.exe` against `out/cs-input-helper.hash.json` (`SHA-256`) before spawn, coalesces pointer moves at `60 Hz`, enforces `500 ms` heartbeats, blocks clicks over any CyberShield window (`inputLock` / `C1`), increments monotonic `controlEpoch` on revoke (`C5`), and executes synchronous `relall` key/button release on pause or disconnect.
+- **Adaptive Stream, Auto-Reconnect &amp; Collaboration ([`src/lib/supportStreamController.ts`](src/lib/supportStreamController.ts), [`src/lib/supportReconnectController.ts`](src/lib/supportReconnectController.ts), [`src/lib/supportCollabTools.ts`](src/lib/supportCollabTools.ts)):** Drives `contentHint="detail"` presets (`Sharp Text`, `Balanced`, `Smooth Motion`) via live `getStats()` hysteresis, recovers dropped relay sockets with `resumeToken` + DTLS fingerprint continuity checks, supports view-only Helper **Laser Pointer** (`1:ptr`, `&le; 30 Hz`), explicit confirmation-gated **Send Clipboard** (`&le; 16 KB` over `0:ctl`), SHA-256 chunked file transfer, and Ed25519 **Cross-Witnessed** session receipts (`AUDIT_WITNESS`).
+
+</details>
+
+<details>
+<summary><strong>4. SQLite WAL Persistence, Tamper-Evident Audit Anchoring, Remediation &amp; Labs Compute</strong></summary>
+
+- **Single-Writer SQLite WAL + Head Anchoring ([`backend/db.js`](backend/db.js), [`backend/persistenceStore.js`](backend/persistenceStore.js), [`backend/auditAnchorStore.js`](backend/auditAnchorStore.js)):** Runs `%APPDATA%\cybershield\cybershield.db` with `connection_limit=1`, `PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=5000`, `PRAGMA synchronous=NORMAL`, and idle-only `VACUUM`. Every write to `policy_audit` or `remote_support_audit` hashes the previous row and updates an out-of-band `safeStorage`-encrypted head anchor (`audit_anchor.enc`) to detect tail truncation or rollback.
+- **Encrypted `.csbackup v2` Archives:** Exports and restores operational history with `scrypt` (`N=131072`, `r=8`, `p=1`) + `AES-256-GCM` AAD authentication (retaining backwards-compatible `v1` `N=16384` restore).
+- **Consent-Gated Remediation &amp; Scheduler ([`backend/remediationManager.js`](backend/remediationManager.js), [`backend/schedulerManager.js`](backend/schedulerManager.js), [`backend/reportGenerator.js`](backend/reportGenerator.js)):** Executes UAC-delegated `netsh` IP blocks, PID-reuse-checked process termination, allowlists, blocked senders, catch-up scheduled scans, daily retention pruning, and 7-day A4 PDF security reports.
+- **Labs-Gated Compute Pool &amp; Hardened LAN Fleet ([`backend/computePoolManager.js`](backend/computePoolManager.js), [`backend/fleetManager.js`](backend/fleetManager.js)):** Compute Pool is hidden behind **Settings &rarr; Labs (Experimental)** by default and enforces AC power, idle delay, V8 heap limits, and time windows (`SHA256_BATCH_VERIFY` &amp; `ENTROPY_INDICATOR_SCAN` only; GPU explicitly reported unavailable). Fleet listener (`:18495`) refuses Public Wi-Fi profiles, binds strictly to private RFC 1918 interfaces, uses single-token `CSENROLL1` TLS-pinned enrollment, and shuts down automatically on idle timeout.
+
+</details>
 
 ---
 
-> [!TIP]
-> **New to CyberShield?** Download **[`CyberShield.Setup.1.1.0.exe`](https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/CyberShield.Setup.1.1.0.exe)** — one double-click installs and launches the desktop workstation with **zero Visual Studio / MSVC build tools**. All telemetry, Microsoft Defender/Firewall/Secure Boot checks, PE32/PE32+ file inspection, `.eml` phishing analysis, Offline GeoIP lookups, encrypted `.csbackup` snapshots, and same-Wi-Fi Remote Support run locally on your machine.
+## Interactive Workspace Guide
 
----
+Expand any functional group below to see how every screen works and which shortcuts save time:
 
-## ⚡ 1-Click Download & Install
+<details>
+<summary><strong>Monitoring &amp; Diagnostics Views (Overview, Threat Graph, Diagnostics, System Map)</strong></summary>
 
-| Package | Purpose | SHA-256 Checksum |
+| Workspace | Core Actions Available | Backing Engines |
 | :--- | :--- | :--- |
-| [**`CyberShield.Setup.1.1.0.exe`**](https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/CyberShield.Setup.1.1.0.exe) | 1-click Windows 10/11 (x64) NSIS Desktop Installer (`166 MB`) | `c679111419f2542453a33613c4b7513fd3fd568dd4fd46cfb4dbbf0febb7edb0` |
-| [**`cybershield-extension.zip`**](https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/cybershield-extension.zip) | Chrome / Edge Manifest V3 Gmail & Outlook Webmail Defense (`14.6 KB`) | `75330b22be8c1fe2fdb10888a272263a39e058ed4d558e484c50beb3695643e9` |
-| [**`SHA256SUMS.txt`**](https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/SHA256SUMS.txt) | Official release hash manifest on [GitHub Releases](https://github.com/Detox10/cybershield-/releases/tag/v1.1.0-rc5) | — |
-
-<details open>
-<summary><b>🖱️ Interactive First-Run & Setup Checklist (Click to Expand / Collapse)</b></summary>
-
-- [ ] **Step 1 — Install Desktop App:** Download [`CyberShield.Setup.1.1.0.exe`](https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/CyberShield.Setup.1.1.0.exe) and double-click to install. *(Because this build is currently unsigned, click **More info → Run anyway** if Windows SmartScreen prompts.)*
-- [ ] **Step 2 — Complete 3-Step Onboarding Wizard:** Run the baseline Windows Defender + Firewall + UEFI Secure Boot check and choose your **Resource Governor** profile (`LOW RESOURCE` · `BALANCED` · `NORMAL`).
-- [ ] **Step 3 *(Optional — Browser Phishing Shield)*:** Extract [`cybershield-extension.zip`](https://github.com/Detox10/cybershield-/releases/download/v1.1.0-rc5/cybershield-extension.zip), load unpacked in `chrome://extensions` or `edge://extensions`, then copy the token from **Email Security → Copy Token** into the extension popup's **Pair** box.
-- [ ] **Step 4 *(Optional — Verify Download SHA-256)*:**
-  ```powershell
-  Get-FileHash "$env:USERPROFILE\Downloads\CyberShield.Setup.1.1.0.exe" -Algorithm SHA256
-  ```
-
-> **Desktop-Only Security Guard:** CyberShield strictly locks OS collectors and SQLite behind Electron IPC (`validateSender`). Opening `http://localhost:3000` in a normal browser intentionally renders a browser-only guard instead of an unauthenticated web dashboard.
-
-</details>
-
----
-
-## ⚙️ Core Engine Workings (How It Works)
-
-<div align="center">
-<img src="docs/assets/cybershield-pipeline-3d.svg" alt="CyberShield Four Deterministic Core Pipelines" width="100%" />
-</div>
-
-Click any subsystem below to inspect the real mechanics running under the hood:
-
-<details>
-<summary><b>📡 Pipeline 01 — Differential Telemetry, psQueue Semaphore & Resource Governor</b></summary>
-
-- **Differential CPU & Memory Sampling ([`backend/telemetry.js`](backend/telemetry.js)):** Measures genuine idle vs. active OS CPU deltas across `os.cpus()` and physical RAM via `os.totalmem()`/`os.freemem()` — zero synthetic curves or `Math.random` noise.
-- **PowerShell Concurrency Guard ([`backend/psQueue.js`](backend/psQueue.js)):** Caps host PowerShell inspection (`netstat`, SMART, Event Log, `winget`) at `maxConcurrent = 2` with short TTL response caches so CyberShield never spawns runaway shell spikes.
-- **Window-Hidden Idle Suspension:** Automatically pauses background collectors when the main window is minimized or hidden (`window:visibility-changed`), cutting measured idle background CPU usage by **`92.3%`** ([`docs/PERFORMANCE.md`](docs/PERFORMANCE.md)).
-- **Hysteresis Resource Governor ([`backend/resourceGovernor.js`](backend/resourceGovernor.js)):** Adapts polling cadence across **`LOW_RESOURCE`**, **`BALANCED`**, and **`NORMAL`** profiles with `5%` recovery hysteresis to prevent rapid throttle oscillation.
+| **Overview** | Live Defender/Firewall/Secure Boot posture score, 60-sample CPU/RAM/Network charts, recent audit activity | `telemetry.js`, `diagnostics.js`, `persistenceStore.js` |
+| **Threat Graph** | Draggable node-link topology of active processes, sockets, and email sensors with timeline scrubbing &amp; Alert Drawer | `telemetry.js`, `alertEngine.js`, `ThreatGraphView` |
+| **Diagnostics** | 6 tabs: Posture &amp; Quick Fixes, Hardware &amp; SMART, HKCU Startup &amp; Tasks, Event Log, `winget` Updates, Network Monitor + Offline GeoIP | `diagnostics.js`, `systemAdminTools.js` |
+| **System Map** | Live 8-node IPC latency &amp; subsystem health graph measuring real response state across SQLite, Telemetry, Governor, Email &amp; Bridge | `systemHealth.js`, `SystemIntelligenceMap.tsx` |
 
 </details>
 
 <details>
-<summary><b>🧬 Pipeline 02 — PE32/PE32+ Binary Inspector, YARA Signatures, Quarantine & Phishing Engine</b></summary>
+<summary><strong>Scanning, Phishing Defense &amp; Incident Remediation (File Scanner, Email Security, Incidents, Toolkit)</strong></summary>
 
-- **Electron 44 Sandboxed File Path Resolution:** Uses Electron `webUtils.getPathForFile(file)` on drag-and-drop plus a native `validateSender`-guarded `system:selectFile` dialog so paths resolve safely without weakening `sandbox: true`.
-- **Native PE Header & Entropy Analysis ([`backend/peAnalyzer.js`](backend/peAnalyzer.js)):** Parses DOS/PE COFF/Optional headers in pure JS without `node-gyp` — reporting format (`PE32`/`PE32+`), machine, subsystem, compile timestamp, **`W+X` writable+executable sections**, per-section Shannon entropy, and **`ASLR` / `HighEntropyVA` / `DEP(NX)` / `CFG` / `SafeSEH`** security flags, paired with Windows **Authenticode** signature status via `$env:CS_TARGET_PE`.
-- **Content & Quarantine Vault ([`backend/extendedScanner.js`](backend/extendedScanner.js)):** Computes streaming SHA-256 hashes, magic-byte types, YARA-style rule matches, and suspends flagged files inside an XOR-neutralized Quarantine Vault (`quarantine_vault/`) that verifies SHA-256 integrity on restore. VirusTotal hash queries run **only** on explicit click when your key is present.
-- **Local Email Defense & Loopback Extension ([`backend/emailThreatEngine.js`](backend/emailThreatEngine.js), [`backend/extensionBridge.js`](backend/extensionBridge.js)):** Evaluates `.eml` & live webmail DOM payloads for SPF/DKIM/DMARC (representing missing headers honestly as `UNAVAILABLE`), Cyrillic homoglyphs (`pаypal.com`), Reply-To spoofing, and disguised attachments (`MZ` inside `.pdf`). The loopback bridge (`127.0.0.1:18492`) blocks DNS rebinding via strict `Host`, strict `chrome-extension://`/`edge-extension://` `Origin`, and constant-time `timingSafeEqual` token checks.
-
-</details>
-
-<details>
-<summary><b>🔐 Pipeline 03 — SQLite WAL v6, Out-of-Band DPAPI Anchor & .csbackup v2 Cryptography</b></summary>
-
-- **Serialized SQLite WAL Engine ([`backend/persistenceStore.js`](backend/persistenceStore.js)):** Runs `PRAGMA journal_mode=WAL`, `PRAGMA busy_timeout=5000`, `PRAGMA synchronous=NORMAL`, and `connection_limit=1` across 6 backwards-compatible schema versions (`v1`–`v6`), deferring `VACUUM` strictly until host idle when no Remote Support session is active.
-- **Tamper-Evident Audit Hash Chains + Out-of-Band Anchor ([`backend/auditAnchorStore.js`](backend/auditAnchorStore.js)):** Serializes every write to `policy_audit` and `remote_support_audit` with deterministic SHA-256 `prev_hash -> row_hash` links and writes the latest chain head (`seq`, `rowHash`, `count`) to an OS DPAPI `safeStorage`-encrypted sidecar (`audit_anchor.enc`) to detect silent DB tail truncation or genesis rewrites.
-- **Authenticated Encrypted Snapshots (`.csbackup v2`):** Exports and restores SQLite operational tables + embedded audit anchor metadata using **`scrypt` (`N = 131072 / 2^17`, `r = 8`, `p = 1`, explicit `maxmem`) + `AES-256-GCM` with AAD header authentication**, preserving full restore compatibility with legacy `v1` (`N = 16384`) backups.
+| Workspace | Core Actions Available | Backing Engines |
+| :--- | :--- | :--- |
+| **File Scanner** | Drag-and-drop or browse files for SHA-256 + PE32/PE32+ `W+X` entropy + Authenticode checks, folder scans, Quarantine Vault, CSV/JSON export | `peAnalyzer.js`, `extendedScanner.js`, `preload.js` |
+| **Email Security** | Analyze `.eml` files offline (SPF/DKIM/DMARC, brand lookalikes, attachment magic bytes), sync OAuth mailboxes, copy Extension Bridge token | `emailThreatEngine.js`, `mailboxManager.js`, `extensionBridge.js` |
+| **Incidents** | Persistent Kanban (`New` &rarr; `Investigating` &rarr; `Contained` &rarr; `Resolved`), DataTable, `Block IP`, safe `Kill Process`, allowlists, Undo | `persistenceStore.js`, `remediationManager.js` |
+| **Security Toolkit** | Wi-Fi/DNS audit, keyless HIBP k-anonymity breach check, Alert Explainer, 1-click 7-day A4 PDF report generator | `securityTools.js`, `reportGenerator.js` |
 
 </details>
 
 <details>
-<summary><b>🖥️ Pipeline 04 — Zero-Trust Remote Support, Recipient Control Pill & Native C# Input</b></summary>
+<summary><strong>Remote Support, Devices &amp; Settings (Remote Support, My Devices, Settings, Labs Compute Pool)</strong></summary>
 
-- **Fragment-Bound Tokens & Channel Binding ([`backend/inviteToken.js`](backend/inviteToken.js), [`backend/supportChannelBinding.js`](backend/supportChannelBinding.js)):** Packs `{ v: 1, room, k, relay, lan, certFp, exp }` into RFC 4648 Base32 tokens inside `cybershield://join#<token>` (`#fragment` never transmitted to HTTP/relay servers), alongside offline ISO/IEC 18004 SVG QR codes and 9-digit dictation codes. Before video ever starts, peers negotiate data-only DTLS and verify `HELLO`/`HELLO_AUTH` Ed25519 signatures + `HMAC-SHA256(k, transcript)` (or verbal 6-digit SAS).
-- **Negotiated DataChannels & Connection Resilience ([`src/lib/supportStreamController.ts`](src/lib/supportStreamController.ts), [`src/lib/supportReconnectController.ts`](src/lib/supportReconnectController.ts)):** Routes control (`0:ctl`), low-latency mouse/laser pointer (`1:ptr`, unreliable), reliable key/click/wheel input (`2:inp`), and chunked SHA-256 file streams (`3+:xfer-*`), adapting `Sharp Text` / `Balanced` / `Smooth Motion` video bitrates via live `getStats()` and executing bounded `resumeToken` ICE restarts with DTLS continuity verification.
-- **Hardened Floating Recipient Pill ([`backend/recipientPillManager.js`](backend/recipientPillManager.js)):** Always-on-top `'screen-saver'` `BrowserWindow` with `setContentProtection(true)`, dedicated `preload_pill.js`, `validatePillSender(event)`, `C1` pointer exclusion, and 1-click **Pause Control** / **Stop Sharing**.
-- **Native-Free C# `.NET` Input Helper ([`native/input-helper/Program.cs`](native/input-helper/Program.cs), [`backend/inputBridge.js`](backend/inputBridge.js)):** Compiled with Windows' built-in `csc.exe` (`PerMonitorV2` manifest, SHA-256 checked before spawn against [`out/cs-input-helper.hash.json`](out/cs-input-helper.hash.json)). Enforces `--exclude-pid` (`C1`), monotonic `controlEpoch` + synchronous `relall` (`C5`), `60 Hz` coalescing, `500 ms` heartbeat watchdog, rolling rate-cap auto-revoke, and live UIPI / secure-desktop pause detection.
-- **Peer Cross-Witness Receipts ([`backend/reportGenerator.js`](backend/reportGenerator.js)):** Both peers exchange signed Ed25519 `AUDIT_WITNESS` digests (`headSeq`, `headHash`, `eventCount`) verified strictly against channel-bound `session.peerPub` and embedded in exported JSON/PDF audit reports.
+| Workspace | Core Actions Available | Backing Engines |
+| :--- | :--- | :--- |
+| **Remote Support** | Create `cybershield://join#...` link, offline QR SVG, or 9-digit phone code; View-Only default, Control Pill, C# remote input, Laser Pointer, Send Clipboard, chunked file transfer, Cross-Witness receipts | `remoteSupportManager.js`, `supportSignaling.js`, `inputBridge.js`, `recipientPillManager.js` |
+| **My Devices** | Opt-in `:18495` private-LAN Fleet Receiver (Public Wi-Fi blocked), `CSENROLL1` single-token pairing, `COLLECT_SYSTEM_DIAGNOSTICS`, instant token revocation | `fleetManager.js`, `tlsManager.js`, `agent/cybershield-agent.js` |
+| **Settings** | Theme &amp; Resource Governor profiles, Relay Kill Switch / BYO Relay / Privacy Mode, `safeStorage` API keys, Notification Channels, `.csbackup v2`, Audit Integrity Verify, Labs Compute toggle | `persistenceStore.js`, `auditAnchorStore.js`, `supportNetworkPolicy.js`, `labsGate.js` |
 
 </details>
 
----
+<details>
+<summary><strong>Global Keyboard Shortcuts</strong></summary>
 
-## 🧩 Interactive Feature & How-To Guides
-
-Click any workspace below to view everyday instructions and controls:
-
-<details open>
-<summary><b>1. 📊 Overview, System Intelligence Map & Threat Graph — Live Monitoring</b></summary>
-
-| Feature | How to Use It |
+| Shortcut | Action |
 | :--- | :--- |
-| **Posture Hero & Breakdown** | Click **Run Diagnostics** on **Overview** to check Microsoft Defender, Domain/Private/Public Firewall profiles, and UEFI Secure Boot. Click the score ring to inspect exact point weights (`+20`/`+15`/`+15`/`+50`) and trigger quick fixes. |
-| **Telemetry & Swappable Grid** | Monitor real differential CPU, physical RAM, disk C:\ capacity, live `RX`/`TX` Mbps, and top memory process. Drag cards or click the swap icon to reorder your Overview grid. |
-| **Threat Graph** | Explore live OS processes and TCP sockets alongside file/email sensors. Scrub time windows (`5m`–`24h`), filter severities, click nodes to inspect inside **Alert Drawer**, and save view presets. |
-| **System Map (`8` Nodes)** | Inspect real measured status, latency, and dependencies across Renderer UI, Electron IPC, SQLite WAL DB, Telemetry Engine, Resource Governor, Diagnostics Engine, Email Analyzer, and Extension Bridge. |
-| **Notification Bell** | Evaluates 7 correlation rules (`NEW_LISTENING_PORT`, `UNSIGNED_STARTUP_ITEM`, `DEFENDER_DISABLED`, `FIREWALL_OFF`, `FAILED_LOGON_SPIKE`, `NEW_SCHEDULED_TASK`, `LARGE_OUTBOUND_TRANSFER`). Click **Scan Rules**, **Ack**, **Snooze 1h**, **Clear**, or **Explain with AI**. |
-
-</details>
-
-<details>
-<summary><b>2. 🩺 Diagnostics, Defender Actions & Built-In Offline GeoIP</b></summary>
-
-Switch across 6 live tabs inside **Diagnostics**:
-1. **Posture & Fixes:** Expand evidence trees (`StructuredDataTree`) and run **5 Safe 1-Click Actions**: **Run Quick Scan** (`Start-MpScan`), **Update Definitions** (`Update-MpSignature`), **Open Security Center**, **Flush DNS Cache**, or **Clean Temp Cache**.
-2. **Hardware & SMART:** Inspect physical disk SMART status, battery percentage, OS build, logical cores, uptime, and running Windows services.
-3. **Startup & Tasks:** Toggle non-OS `HKCU` startup entries and third-party Scheduled Tasks with mandatory confirmation dialogs and SHA-256 `policy_audit` logging (critical Windows entries guarded).
-4. **Event Log:** Filter `Application`, `System`, or `Security` Windows logs offline by time window and severity.
-5. **Updates (`winget`):** Scan outdated desktop software and run consent-gated `winget` upgrades.
-6. **Network Monitor & Offline GeoIP:** Inspect `LISTENING` and `ESTABLISHED` sockets with PID/process resolution, export CSV, and look up any IP offline via **25 built-in public starter CIDRs** (Cloudflare `1.1.1.0/24`, Google `8.8.8.0/24`, Quad9, OpenDNS, GitHub, Microsoft 365/Azure, AWS, Fastly, Akamai) — or import any full GeoIP CSV under **Settings**.
-
-</details>
-
-<details>
-<summary><b>3. 🔍 File Scanner, PE Inspector & Quarantine Vault</b></summary>
-
-1. Open **File Scanner** and either click **Browse Local Files** or drag and drop any binary/file onto the drop zone.
-2. Review computed **SHA-256**, **PE32/PE32+** sections (`W+X`, entropy, `ASLR`/`DEP`/`CFG`/`SafeSEH`), **Authenticode** publisher status, **YARA-style** matches, and suspicious extracted strings.
-3. Click **VirusTotal** *(if your API key is configured)* for reputation lookup, **Quarantine** to isolate into the XOR-neutralized vault, **Allowlist** to mark known-safe hashes, or set up **Daily / Weekly Scheduled Folder Scans** under the schedule bar.
-
-</details>
-
-<details>
-<summary><b>4. ✉️ Email Security & 10-Second Chrome/Edge Extension Pairing</b></summary>
-
-1. Drop a `.eml` export or paste raw RFC 5322 headers into **Email Security → Inspect Message** to inspect SPF/DKIM/DMARC, brand lookalikes, and disguised attachments (`MZ` inside `.pdf`).
-2. **Pair Browser Extension (10s):** Click **Copy Token** in the **Chrome / Edge Webmail Extension Bridge (`127.0.0.1:18492`)** bar → click the CyberShield extension icon in Chrome/Edge → paste into the **Desktop Bridge** box → click **Pair**. Opened Gmail and Outlook Web emails scan automatically and sync into your SQLite history.
-3. Optional Gmail/Outlook OAuth tokens can be added under **Mailbox Sync** (protected via DPAPI `safeStorage`).
-
-</details>
-
-<details>
-<summary><b>5. 🛡️ Incidents Kanban & Consent-Gated Remediation</b></summary>
-
-- Track incidents across **`NEW` → `INVESTIGATING` → `CONTAINED` → `RESOLVED`**, attach analyst notes, filter via the virtualized DataTable, and export JSON/CSV.
-- Inside **Remediation Center**: apply UAC-elevated Windows Firewall IN/OUT IP blocks (+ 1-click **Undo**), PID-creation-time-verified **Kill Process** (blocking critical system processes), allowlists, and blocked email senders.
-
-</details>
-
-<details>
-<summary><b>6. 💻 My Devices (LAN Fleet) & Cross-Platform Companion Agent</b></summary>
-
-1. Under **My Devices**, toggle the opt-in HTTPS LAN Receiver (`:18495`, self-signed TLS cert pinned by SHA-256).
-   - **Public Wi-Fi Protection:** Automatically refuses to start if Windows reports a **Public** network profile, binding strictly to private RFC 1918 interfaces (`10.x`, `172.16–31.x`, `192.168.x`) with configurable idle auto-off (`30m` default).
-2. Click **Add Device** to mint a single-use 10-minute **`CSENROLL1.*`** token.
-3. On any Windows, Linux, or macOS computer with Node.js, run [`agent/cybershield-agent.js`](agent/cybershield-agent.js):
-   ```bash
-   node agent/cybershield-agent.js enroll CSENROLL1.<token>
-   node agent/cybershield-agent.js start
-   ```
-   View live device telemetry, pull allowlisted read-only **`COLLECT_SYSTEM_DIAGNOSTICS`** reports, or revoke any device instantly.
-
-</details>
-
-<details>
-<summary><b>7. 🤝 Attended Cross-Network Remote Support</b></summary>
-
-1. **Get Help (Recipient):** Read and tick the **Scam Safety Interstitial** checkbox (*never sticky*), then click **Create Help Invite** for a `cybershield://join#<base32>` link, offline SVG QR code, or 9-digit phone code.
-2. **Help Someone (Helper):** Paste the invite link or type the 9-digit code (reading the matching **6-digit SAS verification code** aloud when connecting by phone code).
-3. **Approve & Work Together:** Recipient selects the screen/window and clicks **Approve (Start View-Only Sharing)**. Every session starts **View-Only** (`audio: false`) with an always-on-top **Recipient Control Pill**, **Video Presets** (`Sharp Text` / `Balanced` / `Smooth Motion`), **Pre-Capture Privacy Mask**, **View-Only Laser Pointer** (`1:ptr`, `1500 ms` fade), **Explicit One-Way Send Clipboard** (*receiver chooses **Copy to My Clipboard**; zero silent sync, redacted SHA-256 prefix audit*), encrypted chat, SHA-256 file transfer, auto **ICE Restart**, optional gated remote input control, and signed **Cross-Witnessed** JSON/PDF receipts!
-
-</details>
-
-<details>
-<summary><b>8. ⚙️ Security Toolkit, Backups, Audit Integrity, Labs & Shortcuts</b></summary>
-
-- **Security Toolkit:** Run Wi-Fi/DNS security audits, check leaked passwords via **HIBP k-anonymity** (5-char SHA-1 prefix only), run the **Alert Explainer** (offline heuristics or optional Gemini/OpenAI key), and export **7-Day A4 PDF Reports**.
-- **Settings:** Switch Light/Dark themes, configure Desktop/HMAC Webhook/Telegram/SMTP alerts, configure Remote Support Relay URL & **Privacy Mode**, export/restore **`v2 scrypt` + `AES-256-GCM` `.csbackup`** snapshots, verify SHA-256 audit chains against `audit_anchor.enc`, or toggle the default-hidden **Labs (Experimental)** bounded Compute Pool.
-- **Shortcuts:** `Ctrl+K` (Global Command Palette), `Ctrl+/` or `?` (Shortcuts), `Esc` (Close drawers/modals).
+| `Ctrl+K` / `Cmd+K` | Open **Global Command Palette** (jump across workspaces, alerts, incidents, scans, emails, devices, or quick triggers) |
+| `Ctrl+/` or `?` | Open **Keyboard Shortcuts** reference dialog |
+| `Esc` | Close active Command Palette, Alert Drawer, Notification Center, or modal |
 
 </details>
 
 ---
 
-## 🏛️ 3D Isometric Architecture
+## Architecture & Module Map
 
 <div align="center">
-<img src="docs/assets/cybershield-architecture-3d.svg" alt="CyberShield v1.1.0 Animated 3D Isometric Architecture" width="100%" />
+  <img src="docs/assets/cybershield-architecture-3d.svg" alt="CyberShield 1.1.0 3D Isometric System Architecture" width="100%" />
 </div>
 
-<details>
-<summary><b>🔁 View Cryptographic Remote Support Handshake & Cross-Witness Flow (Mermaid)</b></summary>
+<br />
 
 ```mermaid
 sequenceDiagram
-  autonumber
-  participant R as Recipient PC (Get Help)
-  participant X as Untrusted Relay (Worker / Node ws)
-  participant H as Helper PC (Help Someone)
+    autonumber
+    participant H as Helper (Main + Renderer)
+    participant R as Untrusted Relay (/v1/rooms)
+    participant M as Recipient (Main + Renderer)
+    participant I as cs-input-helper.exe (SendInput)
 
-  Note over R: Ticks Scam Safety Interstitial
-  R->>X: POST /v1/rooms + WS join (NO secret k)
-  R-->>H: cybershield://join#base32(room, k) OR 9-digit code
-  H->>X: WS join(room)
-  Note over R,H: Pre-approval data-only DTLS (a=fingerprint:sha-256)
-  R->>X: HELLO (Ed25519 pub_R, nonce_R, DTLS_R)
-  X->>H: Forward HELLO
-  H->>X: HELLO (Ed25519 pub_H, nonce_H, DTLS_H)
-  X->>R: Forward HELLO
-  R<<->>H: HELLO_AUTH (Ed25519 Sig + HMAC(k, Transcript))
-  Note over R,H: Dictation mode requires verbal 6-digit SAS match
-  Note over R: Picks Screen + Ticks Unexpected Caller Check + Approves
-  R<<->>H: Direct E2E WebRTC Media (View-Only Default) + 0:ctl / 1:ptr / 2:inp / 3+:xfer
-  R<<->>H: Exchange Ed25519 AUDIT_WITNESS Receipts -> Anchored SQLite & PDF
+    M->>M: Check Scam Safety Interstitial & create Base32 token (k in #fragment)
+    M->>R: POST /v1/rooms (zero k) + WS join (host)
+    H->>H: Open cybershield://join#token or type 9-digit room code
+    H->>R: WS join (guest) &rarr; exchange SDP offer/answer + ICE
+    M->>H: DataChannel 0:ctl (pre-approval) HELLO + Ed25519(DTLS_FP, nonces)
+    H->>M: HELLO_AUTH + Ed25519 + HMAC(k) or compute 6-digit SAS
+    M->>M: User explicitly picks screen &rarr; clicks Approve View-Only
+    M->>M: Spawn Recipient Pill + start video track (setContentProtection = true)
+    opt Recipient enables Remote Input Control (monotonically incremented controlEpoch)
+        H->>M: Pointer (1:ptr, 60 Hz coalesced) / Keys (2:inp, reliable)
+        M->>I: Verify controlEpoch + block CyberShield window bounds &rarr; SendInput
+    end
+    H->>M: End session &rarr; Ed25519 Cross-Witness AUDIT_WITNESS receipt anchored to SQLite
 ```
 
-</details>
-
 <details>
-<summary><b>🗂️ Complete Repository & Module Map (38 Backend Modules + Relay + Helper + Agent)</b></summary>
+<summary><strong>Complete Repository Module Inventory (Verified On Disk)</strong></summary>
 
-| Directory / Entry | Key Modules & Responsibilities |
-| :--- | :--- |
-| **`main.js`, `preload.js`, `preload_pill.js`** | Single-instance lock, custom `app://-/` + `cybershield://` protocol, hash-locked CSP injection, `validateSender`/`validatePillSender` + Zod IPC router, `webUtils.getPathForFile`, `setDisplayMediaRequestHandler` consent barrier |
-| **`backend/` (Core & OS)** | `telemetry.js`, `psQueue.js`, `resourceGovernor.js`, `diagnostics.js`, `systemAdminTools.js`, `data/starter-geoip.csv`, `systemHealth.js`, `peAnalyzer.js`, `extendedScanner.js`, `emailThreatEngine.js`, `emailStorage.js`, `mailboxManager.js`, `extensionBridge.js` |
-| **`backend/` (Persistence & Security)** | `db.js`, `persistenceStore.js`, `auditAnchorStore.js`, `securityStore.js`, `securityTools.js`, `alertEngine.js`, `reportGenerator.js`, `schedulerManager.js`, `remediationManager.js`, `ipcValidation.js`, `deepLink.js`, `windowSecurity.js`, `updateManager.js`, `labsGate.js` |
-| **`backend/` (Fleet, Support & Labs)** | `fleetManager.js`, `tlsManager.js`, `remoteSupportManager.js`, `inviteToken.js`, `supportChannelBinding.js`, `supportNetworkPolicy.js`, `supportSignaling.js`, `coworkProtocol.js`, `inputBridge.js`, `recipientPillManager.js`, `pill/*`, `computePoolManager.js`, `computeWorkerThread.js` |
-| **`src/` (Next.js 14 Static UI)** | `components/cs2/*` (`AppShell`, `OverviewDashboard`, `ThreatGraphView`, `IncidentsView`, `DevicesView`, `RemoteSupportView`, `ComputePoolView`, `SystemIntelligenceMap`, `SecurityToolsView`, `OnboardingWizard`, `DeepLinkConfirmModal`), `components/flows/*` (`ScanFlow`, `EmailSecurityFlow`, `DeviceDiagnosticsFlow`, `SettingsFlow`), `lib/*` (`supportInputProtocol.ts`, `supportStreamController.ts`, `supportReconnectController.ts`, `supportCollabTools.ts`, `qrCodeSvg.ts`) |
-| **`native/input-helper/`** | `Program.cs`, `app.manifest` (`PerMonitorV2`), `build.ps1` — built cleanly by Windows `csc.exe` via `scripts/build_input_helper.js` |
-| **`relay/`** | `worker.ts`, `room.ts`, `worker-env.d.ts`, `wrangler.toml`, `node-server.js` — Cloudflare Durable Objects + identical Node `ws` adapter |
-| **`extension/` & `agent/`** | Manifest V3 extension (`background.js`, `content.js`, `heuristics.js`, `popup.html`, `popup.js`) & cross-platform `cybershield-agent.js` |
-
-</details>
-
----
-
-## 🌐 Cross-Network Remote Support
-
-| Mode | Setup Needed | How It Connects |
+| Layer | Key Files | Responsibility |
 | :--- | :--- | :--- |
-| **Same Wi-Fi / LAN** | None (out of the box) | Connects directly over `:18495` self-signed TLS pinned inside the invite token `certFp`. |
-| **Internet / Different Networks** | Deploy `relay/` ([Relay Guide](docs/RELAY_DEPLOY.md)) | Cloudflare Worker + Durable Object (WebSocket Hibernation) or Node `ws` self-host (`relay/node-server.js`). Sees **zero** secret `k`, pixels, clipboard text, or keystrokes. |
-| **Strict NATs / Privacy Mode** | Deploy `coturn` ([TURN Guide](docs/TURN_SETUP.md)) | Enable **Privacy Mode (Relay Only)** in Settings so WebRTC applies `disable_non_proxied_udp` and hides direct IPs behind TURN. |
-
----
-
-## 🔒 Security Architecture
-
-| Defense Layer | Enforced Control |
-| :--- | :--- |
-| **Renderer & CSP** | `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `webSecurity: true`, non-`app://-/` navigation denied, SHA-256 hash-locked `script-src` CSP (`zero 'unsafe-inline'` or `'unsafe-eval'`). |
-| **Packaged Electron Fuses** | Armed via [`scripts/afterPack_fuses.js`](scripts/afterPack_fuses.js): `RunAsNode=DISABLE`, `EnableNodeOptionsEnvironmentVariable=DISABLE`, `EnableNodeCliInspectArguments=DISABLE`, `GrantFileProtocolExtraPrivileges=DISABLE`, `EnableCookieEncryption=ENABLE`, `EmbeddedAsarIntegrityValidation=ENABLE`, `OnlyLoadAppFromAsar=ENABLE`. |
-| **Screen & Self-Approval** | `setContentProtection(true)` (`WDA_EXCLUDEFROMCAPTURE`) on every `BrowserWindow`, reference-counted `inputLock` on consent dialogs, `--exclude-pid` self-click drop, monotonic `controlEpoch`, and synchronous `relall` flush. |
-| **Secrets & Tamper Evidence** | DPAPI `safeStorage` (`lan-key.enc`, `audit_anchor.enc`, API keys), `.csbackup v2` `scrypt (N=131072)` + `AES-256-GCM` AAD, append-only SQLite hash chains, and Ed25519 Peer Cross-Witness receipts. |
-| **Local Bridges** | Loopback bridge (`127.0.0.1:18492`) enforces exact `Host`, strict extension `Origin`, and `timingSafeEqual`. LAN Fleet (`:18495`) refuses Public Wi-Fi and binds only RFC 1918 interfaces. |
-
----
-
-## 🧪 Testing & Verification
-
-All **`45/45` unit/integration suites**, live Electron runtime smoke, live UI + IPC E2E (`electron_e2e_prompt7.js`), `tsc`, `eslint`, and fail-closed packaged fuse/boot gates (`scripts/release_verify.js --packaged`) pass cleanly using isolated temporary SQLite databases (leaving user `%APPDATA%` untouched):
-
-<details>
-<summary><b>🛠️ Build & Verify from Source (Commands & Tooling)</b></summary>
-
-**Prerequisites:** Windows 10/11, Node.js `>= 20`, and built-in Windows .NET Framework 4 `csc.exe` (**zero Visual Studio / MSVC / `node-gyp` toolchain required**).
-
-```powershell
-# 1. Install dependencies & validate types/lint
-npm ci
-npx tsc --noEmit
-npm run lint
-
-# 2. Build Prisma client, Next.js static export, CSP hashes, cs-input-helper.exe & SBOM
-npm run build
-npm run sbom
-
-# 3. Run all 45 unit/integration tests + live Electron smoke & E2E
-npm run test:unit
-node tests/electron_runtime_smoke.js
-node tests/electron_e2e_prompt7.js
-
-# 4. Package Windows NSIS installer + extension & run fail-closed packaged verification
-npm run dist
-node scripts/package_extension.js
-node scripts/release_verify.js --packaged
-```
+| **Desktop Shell** | [`main.js`](main.js), [`preload.js`](preload.js), [`preload_pill.js`](preload_pill.js) | Single-instance lock, `cybershield://` deep links, `app://-/` custom protocol + hash-locked CSP, `sandbox: true`, `validateSender` + Zod IPC gate, `webUtils.getPathForFile`, `setWebRTCIPHandlingPolicy` |
+| **Security &amp; Audit** | [`backend/ipcValidation.js`](backend/ipcValidation.js), [`backend/windowSecurity.js`](backend/windowSecurity.js), [`backend/securityStore.js`](backend/securityStore.js), [`backend/auditAnchorStore.js`](backend/auditAnchorStore.js), [`backend/tlsManager.js`](backend/tlsManager.js) | Strict Zod IPC validation, `setContentProtection(true)` on every window, `safeStorage` key vault, out-of-band `audit_anchor.enc` chain-head protection, encrypted `lan-key.enc` |
+| **Remote Support** | [`backend/remoteSupportManager.js`](backend/remoteSupportManager.js), [`backend/supportSignaling.js`](backend/supportSignaling.js), [`backend/inviteToken.js`](backend/inviteToken.js), [`backend/supportChannelBinding.js`](backend/supportChannelBinding.js), [`backend/supportNetworkPolicy.js`](backend/supportNetworkPolicy.js), [`backend/recipientPillManager.js`](backend/recipientPillManager.js), [`backend/inputBridge.js`](backend/inputBridge.js) | Cross-network room lifecycle, Base32 invites, Ed25519 + DTLS binding, 6-digit SAS, Cross-Witness receipts, IP policy enforcement, always-on-top Recipient Control Pill, `cs-input-helper.exe` supervisor |
+| **Scanners &amp; Email** | [`backend/peAnalyzer.js`](backend/peAnalyzer.js), [`backend/extendedScanner.js`](backend/extendedScanner.js), [`backend/emailThreatEngine.js`](backend/emailThreatEngine.js), [`backend/mailboxManager.js`](backend/mailboxManager.js), [`backend/extensionBridge.js`](backend/extensionBridge.js), [`backend/systemHealth.js`](backend/systemHealth.js) | PE32/PE32+ section &amp; Authenticode analyzer, folder scanning, RFC 5322 phishing inspection, encrypted OAuth sync, DNS-rebinding-hardened `:18492` bridge, live subsystem probe |
+| **Telemetry &amp; Ops** | [`backend/telemetry.js`](backend/telemetry.js), [`backend/diagnostics.js`](backend/diagnostics.js), [`backend/systemAdminTools.js`](backend/systemAdminTools.js), [`backend/alertEngine.js`](backend/alertEngine.js), [`backend/remediationManager.js`](backend/remediationManager.js), [`backend/schedulerManager.js`](backend/schedulerManager.js), [`backend/persistenceStore.js`](backend/persistenceStore.js), [`backend/reportGenerator.js`](backend/reportGenerator.js), [`backend/fleetManager.js`](backend/fleetManager.js), [`backend/computePoolManager.js`](backend/computePoolManager.js) | OS metrics, PowerShell queue (`psQueue.js`), 7-rule alert engine, UAC `netsh` &amp; safe process remediation, daily retention + `.csbackup v2`, PDF reports, private-LAN fleet manager, Labs Compute Pool |
+| **Native Input Helper** | [`native/input-helper/Program.cs`](native/input-helper/Program.cs), `native/input-helper/app.manifest` | Pure C# `.NET Framework 4` stdio `SendInput` daemon compiled via `csc.exe` with `PerMonitorV2` DPI manifest, `--exclude-pid`, UIPI detection, and hash pinning |
+| **Signaling Relay** | [`relay/worker.ts`](relay/worker.ts), `relay/room.ts`, [`relay/wrangler.toml`](relay/wrangler.toml), `relay/node-server.js` | Cloudflare Worker + Durable Object Hibernation relay and feature-identical Node.js `ws` self-hosted adapter + membership-gated TURN credential endpoint |
+| **Extension &amp; Agent** | [`extension/manifest.json`](extension/manifest.json), [`agent/cybershield-agent.js`](agent/cybershield-agent.js) | Chromium MV3 webmail phishing overlay (`innerHTML`-free) and zero-dependency cross-platform companion agent (`CSENROLL1` single-token + TLS fingerprint pinning) |
+| **Frontend (`src/`)** | `src/app/`, `src/components/cs2/`, `src/components/flows/`, `src/lib/` | Next.js 14 static export glassmorphism workspace, offline SVG QR encoder (`qrCodeSvg.ts`), v3 input router (`supportInputProtocol.ts`), adaptive stream &amp; reconnect controllers |
 
 </details>
 
 ---
 
-## 🚀 Contributor Hub & Open Roadmap
+## Contributor Hub & Open Roadmap
 
 <div align="center">
-<img src="docs/assets/cybershield-contributors-3d.svg" alt="Contribute to CyberShield Open Source Motion Banner" width="100%" />
+  <img src="docs/assets/cybershield-contributors-3d.svg" alt="CyberShield Contributor Hub — 5 Engineering Tracks" width="100%" />
 </div>
 
+<br />
+
 > [!IMPORTANT]
-> **🤝 Calling Contributors, Security Researchers & Testers!**
-> Whether you write TypeScript glassmorphism UI, Electron/IPC security hardening, C# Win32 automation, Cloudflare Workers, or run real dual-PC hardware tests — **your PRs are genuinely welcome here.** CyberShield is built with a strict **"zero fake data & zero native C++ build pain"** philosophy, so every contribution lands cleanly on any stock Windows 10/11 + Node.js machine!
+> **Contributor Box &mdash; Looking for High-Impact Open-Source Builders!**
+> Whether you specialize in **Electron / Win32 security**, **Cloudflare Workers &amp; WebRTC/TURN**, **Next.js / TypeScript UI**, **Chrome MV3 extensions**, or **cross-platform Node agents**, CyberShield keeps strict invariants so every contribution ships production-safe:
+> - **Zero fake UI:** Never add `Math.random()`, mock data, or placeholder cards in shipped UI (`scripts/release_verify.js` fails builds automatically if found).
+> - **Zero MSVC / `node-gyp`:** Keep native extensions out of `package.json`; use Node built-ins, pure JS/TS, or `.NET Framework` `csc.exe`.
+> - **Strict Renderer &amp; IPC Boundaries:** Preserve `sandbox: true`, `contextIsolation: true`, hash-locked `script-src` CSP (`out/csp-hashes.json`), `setContentProtection(true)`, `validateSender(event)`, and Zod schemas (`backend/ipcValidation.js`).
+> - **Audit Everything Sensitive:** Every OS mutation or consent state change must confirm explicitly with the user and write to `policy_audit` or `remote_support_audit`.
 
-### 📋 Remaining Work & Open Bounties
+### Remaining Work & Open Roadmap
 
-Help us push CyberShield from Release Candidate (`v1.1.0-rc5`) to full production `v1.1.0` and beyond:
-
-| Priority | Track / Work Item | Current Gap | Skills Needed |
-| :---: | :--- | :--- | :--- |
-| 🔴 **P0** | **Execute 18 Dual-PC Physical QA Tests** | Automated suites pass on 1 PC; real Wi-Fi ↔ cellular hotspot, symmetric NAT TURN, mixed-DPI `100%/150%/200%` `SendInput`, minimized Pill & laser tests are `PENDING MANUAL VERIFICATION` | 2 Windows PCs · [`MULTI_PC_TEST.md`](docs/MULTI_PC_TEST.md) · [`INPUT_QA_GUIDE.md`](docs/INPUT_QA_GUIDE.md) · [`PHASE4_QA_GUIDE.md`](docs/PHASE4_QA_GUIDE.md) |
-| 🔴 **P0** | **Commercial Code Signing Pipeline** | `CyberShield.Setup.1.1.0.exe` is `NotSigned` (SmartScreen prompt, auto-update disabled) | EV/OV Authenticode or Azure Trusted Signing · [`docs/SIGNING.md`](docs/SIGNING.md) |
-| 🟠 **P1** | **1-Click Deployable Relay + `coturn` Stack** | `relay/` works cleanly when self-hosted, but users must deploy their own relay & `coturn` for cross-network / strict-NAT sessions | Cloudflare Workers / Docker / `coturn` · [`docs/RELAY_DEPLOY.md`](docs/RELAY_DEPLOY.md) · [`docs/TURN_SETUP.md`](docs/TURN_SETUP.md) |
-| 🟡 **P2** | **Next.js 16 & Zod 4 Dependency Upgrade** | `next@14.2.24` and `zod@3.25.76` remain pinned to avoid major breaking changes in Electron static export & Zod schemas | Next.js App Router · TypeScript · Zod |
-| 🟡 **P2** | **Local Encrypted Credential Vault** | Argon2id vault disabled without MSVC native compilation | Pure-JS / `scrypt (N=131072)` UI + Electron `safeStorage` |
-| 🟢 **P3** | **Brand App Icon, Theme Packs & Linux/macOS UI** | `electron-builder` uses default Electron icon; Companion Agent is cross-platform, while the Electron desktop shell targets Windows first | SVG/ICO Design · CSS Tokens · macOS/Linux OS APIs |
-| 🟢 **P3** | **Optional Opt-In GPU Compute Worker Plugin** | Labs Compute Pool runs local `worker_threads` CPU jobs cleanly, while GPU compute reports unavailable | WebGPU / External Signed Worker Plugin Architecture |
+| Priority | Track | What Is Remaining | Where to Start |
+| :--- | :--- | :--- | :--- |
+| **P0** | **Code Signing &amp; SmartScreen** | Provision an EV/OV Authenticode certificate (or Azure Trusted Signing) and wire env vars in CI so `npm run dist:release` produces a SmartScreen-clean signed installer | [`docs/SIGNING.md`](docs/SIGNING.md), `scripts/release_verify.js` |
+| **P0** | **Physical Hardware QA Execution** | Run the 3 real-hardware test checklists (2-PC cross-network TURN/NAT, mixed-DPI multi-monitor UAC `SendInput`, Phase 4 reconnect/pill/clipboard) and record outcomes | [`docs/MULTI_PC_TEST.md`](docs/MULTI_PC_TEST.md), [`docs/INPUT_QA_GUIDE.md`](docs/INPUT_QA_GUIDE.md), [`docs/PHASE4_QA_GUIDE.md`](docs/PHASE4_QA_GUIDE.md) |
+| **P1** | **Production Relay &amp; TURN Hosting** | Deploy `relay/` onto a live Cloudflare Workers + Durable Objects domain with Cloudflare Calls TURN (or `coturn` HMAC secret) and document default hosted endpoints | [`relay/wrangler.toml`](relay/wrangler.toml), [`docs/RELAY_DEPLOY.md`](docs/RELAY_DEPLOY.md), [`docs/TURN_SETUP.md`](docs/TURN_SETUP.md) |
+| **P1** | **Package &amp; Store Distribution** | Publish `CyberShield` manifest to `winget-pkgs` and submit the hardened MV3 `extension/` bundle to Chrome Web Store &amp; Edge Add-ons | [`extension/manifest.json`](extension/manifest.json), [`package.json`](package.json) |
+| **P2** | **Cross-Platform Desktop Support** | Add macOS (`osascript` / Accessibility + DMG) and Linux (Wayland/X11 Portal + AppImage/deb) parity for Host Diagnostics, Remediation, and Remote Support input | [`docs/AGENT_PARITY.md`](docs/AGENT_PARITY.md), [`backend/inputBridge.js`](backend/inputBridge.js) |
+| **P3** | **Labs Compute Network &amp; GPU Runtime** | Graduate Labs Compute Pool from local sandboxed runner to an authenticated coordinator protocol + optional sandboxed WebGPU / CUDA / OpenCL job runtime | [`backend/computePoolManager.js`](backend/computePoolManager.js), `backend/computeWorkerThread.js` |
 
 <details>
-<summary><b>🧬 Contributor Engineering Box — Rules, Setup & Mandatory PR Checklist (Click to Expand)</b></summary>
+<summary><strong>Contributor Workflow &amp; Automated Verification Gate Checklist</strong></summary>
 
-#### Non-Negotiable Repository Rules
-1. **Zero Simulated / Fake UI Data:** Never ship placeholder charts, random scores, or mocked backend results — use honest empty states or real OS telemetry.
-2. **Strict Electron Sandbox & CSP:** Every `BrowserWindow` must keep `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, and `setContentProtection(true)`. Zero `'unsafe-inline'` or `'unsafe-eval'` in `script-src`, zero `.innerHTML` in `src/`/`extension/`/`backend/pill/`, zero `Math.random()`.
-3. **Fail-Closed IPCs:** Every `ipcMain.handle` MUST call `validateSender(event)` (or `validatePillSender(event)`) and validate payloads using a strict Zod schema in [`backend/ipcValidation.js`](backend/ipcValidation.js).
-4. **Zero Native `node-gyp` / MSVC Addons:** Keep `package.json` free of `binding.gyp` / C++ compilation dependencies so contributors build in seconds with `npm ci`.
-
-#### Pre-PR Verification Checklist
-- [ ] Fork and branch from `main`: `git checkout -b feat/your-improvement`
-- [ ] Make minimal, well-tested changes with zero `TODO` / `FIXME` leftovers
-- [ ] Run typecheck & lint: `npx tsc --noEmit && npm run lint` (`0` warnings/errors)
-- [ ] Run build & full verification suite:
-  ```powershell
-  npm run build
-  npm run test:unit
-  node tests/electron_runtime_smoke.js
-  node tests/electron_e2e_prompt7.js
-  node scripts/release_verify.js --skip-packaged
-  ```
-- [ ] Attach test output + screenshots/steps in your Pull Request!
+1. Fork the repository and branch cleanly from `main` (`feat/<scope>` or `fix/<scope>`).
+2. Add or update unit coverage inside `tests/*.test.js` alongside your code changes (`npm run test:unit` runs all suites deterministically).
+3. Before opening a Pull Request, every gate below must pass locally on Windows:
+   ```powershell
+   npx tsc --noEmit
+   npm run lint
+   npm run build
+   npm run test:unit
+   node tests/electron_runtime_smoke.js
+   node tests/electron_e2e_prompt7.js
+   node scripts/release_verify.js --packaged   # when dist/win-unpacked exists
+   ```
+4. If you modify dependencies in `package.json`, regenerate the CycloneDX 1.5 SBOM:
+   ```powershell
+   npm run sbom
+   ```
 
 </details>
 
 ---
 
-## ⚠️ Honest Release Boundaries
+## Verification Status
 
-- **Same-User Threat Boundary:** OS DPAPI (`safeStorage`) protects against offline disk inspection and DB-only tail truncation, not malware already running with identical logged-in Windows user privileges.
-- **OS Security Prompts:** Windows intentionally blocks remote `Ctrl+Alt+Del` and pauses remote input injection over elevated Task Manager / UAC prompts (`UIPI` pause banner shown to both peers).
+| Check | Scope | Latest Verified Result |
+| :--- | :--- | :--- |
+| **Unit &amp; Integration Suites** | `npm run test:unit` (`tests/*.test.js`) | `45/45` suites passed (`phase5_releaseReadiness` verified on current `v1.1.0-rc5` state) |
+| **Electron Runtime Smoke &amp; E2E** | `tests/electron_runtime_smoke.js` + `tests/electron_e2e_prompt7.js` | Zero uncaught exceptions, zero CSP violations, real SQLite/IPC persistence &amp; Labs gate verified |
+| **Packaged Release Gate** | `scripts/release_verify.js --packaged` | `7/7` Electron fuses enabled/locked, `cs-input-helper.exe` SHA-256 verified, `0` native `.node` addons, `SHA256SUMS.txt` generated |
+| **Static Security Invariants** | Repo-wide scan across `src/`, `backend/`, `extension/`, `agent/`, `main.js` | `0` `Math.random()`, `0` `.innerHTML` in app/extension/pill, `0` `TODO`/`FIXME`, `0` `'unsafe-inline'` in `script-src`, `0` PowerShell `SendInput` |
+
+### Honest Release Boundaries
+
+- **Unsigned Binary:** Windows installers are SHA-256 checksummed (`SHA256SUMS.txt`) and fuse-locked (`7/7`), not yet Authenticode-signed by a public CA.
+- **Physical Multi-PC QA:** Automated two-peer relay, MITM rejection, reconnect, and DPI coordinate math suites pass against loopback/simulated displays; physical two-PC WAN/TURN and live UAC desktop elevation checklists remain [`PENDING MANUAL VERIFICATION`](docs/MULTI_PC_TEST.md).
+- **Relay Hosting:** Users can self-host [`relay/`](relay/worker.ts) immediately on Cloudflare Workers + Durable Objects or Node.js (`docs/RELAY_DEPLOY.md`); no shared public production relay URL is hardcoded by default.
+- **Platform Support:** Desktop app targets Windows 10/11 (x64); cross-platform fleet monitoring works on Windows, macOS, and Linux via [`agent/cybershield-agent.js`](agent/cybershield-agent.js).
 
 ---
 
-## 📚 Documentation Index
+## Documentation Index
 
-| Document | Topic |
-| :--- | :--- |
-| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | End-user workspace walkthrough & shortcuts |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System stack & full `backend/` module map |
-| [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | STRIDE threat model, mitigations & residual risks |
-| [docs/RELAY_DEPLOY.md](docs/RELAY_DEPLOY.md) | Cloudflare Workers & Node `ws` signaling relay guide |
-| [docs/TURN_SETUP.md](docs/TURN_SETUP.md) | Self-hosted `coturn` / TURN setup for strict NATs |
-| [docs/AGENT_PARITY.md](docs/AGENT_PARITY.md) | Cross-platform Companion Agent (`agent/cybershield-agent.js`) |
-| [docs/SIGNING.md](docs/SIGNING.md) | Authenticode & Azure Trusted Signing release pipeline |
-| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Measured bundle, memory & idle CPU benchmarks |
-| [docs/MULTI_PC_TEST.md](docs/MULTI_PC_TEST.md) • [docs/INPUT_QA_GUIDE.md](docs/INPUT_QA_GUIDE.md) • [docs/PHASE4_QA_GUIDE.md](docs/PHASE4_QA_GUIDE.md) | Physical 2-PC, mixed-DPI/UAC, and Phase 4 manual QA checklists |
-| [docs/QA_LOG.md](docs/QA_LOG.md) • [CHANGELOG.md](CHANGELOG.md) • [docs/sbom.cdx.json](docs/sbom.cdx.json) | Verification log, full changelog & CycloneDX 1.5 SBOM |
+| Guide | Purpose | Link |
+| :--- | :--- | :--- |
+| **User Guide** | Full feature walkthrough, shortcuts, and backup restore steps | [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) |
+| **Architecture** | Process boundaries, IPC channels, SQLite schema, and signaling topology | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
+| **Threat Model** | Security boundaries, trust assumptions, `C1`–`C6` &amp; `H1`–`H13` controls | [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) |
+| **Relay Deployment** | Cloudflare Workers + Durable Objects and Node `ws` operator guide | [`docs/RELAY_DEPLOY.md`](docs/RELAY_DEPLOY.md) |
+| **TURN Server Setup** | Self-hosted `coturn` REST HMAC &amp; Cloudflare Calls TURN configuration | [`docs/TURN_SETUP.md`](docs/TURN_SETUP.md) |
+| **Code Signing** | EV/OV Authenticode and Azure Trusted Signing pipeline setup | [`docs/SIGNING.md`](docs/SIGNING.md) |
+| **Agent Parity Matrix** | Windows, macOS, and Linux telemetry &amp; diagnostics parity | [`docs/AGENT_PARITY.md`](docs/AGENT_PARITY.md) |
+| **Performance Benchmarks** | Measured startup latency, bundle size reduction (`-74.2%`), idle CPU (`-92.3%`) | [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) |
+| **Manual QA Checklists** | Multi-PC NAT/TURN, mixed-DPI SendInput, and Phase 4–5 desktop checklists | [`docs/MULTI_PC_TEST.md`](docs/MULTI_PC_TEST.md) &middot; [`docs/INPUT_QA_GUIDE.md`](docs/INPUT_QA_GUIDE.md) &middot; [`docs/PHASE4_QA_GUIDE.md`](docs/PHASE4_QA_GUIDE.md) |
+| **QA Log &amp; Changelog** | Phase-by-phase verification log and full `1.0.0` / `1.1.0` changelog | [`docs/QA_LOG.md`](docs/QA_LOG.md) &middot; [`CHANGELOG.md`](CHANGELOG.md) |
+
+---
+
+<div align="center">
+
+**Built offline-first in TypeScript, Electron, SQLite, and C# &mdash; PRs and security audits welcome.**
+
+</div>

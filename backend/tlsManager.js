@@ -44,6 +44,14 @@ function derInt(bufOrNum) {
   } else {
     buf = Buffer.from(bufOrNum);
   }
+  // Strip redundant leading 0x00 bytes while preserving sign bit hygiene (minimal DER INTEGER)
+  let start = 0;
+  while (start < buf.length - 1 && buf[start] === 0x00 && (buf[start + 1] & 0x80) === 0) {
+    start += 1;
+  }
+  if (start > 0) {
+    buf = buf.subarray(start);
+  }
   if (buf[0] & 0x80) {
     buf = Buffer.concat([Buffer.from([0x00]), buf]);
   }
