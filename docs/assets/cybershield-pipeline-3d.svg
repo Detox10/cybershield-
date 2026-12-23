@@ -45,74 +45,82 @@
   </circle>
 
   <!-- CARD 1: x=48, w=258 -->
-  <g class="b1" transform="translate(48 92)">
-    <rect x="0" y="6" width="258" height="204" rx="18" fill="#DBEAFE" />
-    <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
-    <text x="18" y="26" fill="#2F5BFF" class="pk">01 · COLLECT &amp; GOVERN</text>
-    <g transform="translate(232 22)">
-      <circle r="9" fill="none" stroke="#2F5BFF" stroke-width="2" stroke-dasharray="3 2">
-        <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="8s" repeatCount="indefinite" />
-      </circle>
-      <circle r="3" fill="#2F5BFF" />
+  <g transform="translate(48 92)">
+    <g class="b1">
+      <rect x="0" y="6" width="258" height="204" rx="18" fill="#DBEAFE" />
+      <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
+      <text x="18" y="26" fill="#2F5BFF" class="pk">01 · COLLECT &amp; GOVERN</text>
+      <g transform="translate(232 22)">
+        <circle r="9" fill="none" stroke="#2F5BFF" stroke-width="2" stroke-dasharray="3 2">
+          <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="8s" repeatCount="indefinite" />
+        </circle>
+        <circle r="3" fill="#2F5BFF" />
+      </g>
+      <text x="18" y="54" class="ct">Telemetry &amp; Queue</text>
+      <text x="18" y="80" class="cl">• Differential CPU &amp; RAM delta</text>
+      <text x="18" y="101" class="cl">• Hidden window pause (-92% CPU)</text>
+      <text x="18" y="122" class="cl">• psQueue (maxConcurrent = 2)</text>
+      <text x="18" y="143" class="cl">• Starter + custom GeoIP index</text>
+      <rect x="18" y="162" width="222" height="26" rx="8" fill="#EFF6FF" stroke="#BFDBFE" />
+      <text x="129" y="179" text-anchor="middle" fill="#1E40AF" class="cf">telemetry.js · psQueue.js</text>
     </g>
-    <text x="18" y="54" class="ct">Telemetry &amp; Queue</text>
-    <text x="18" y="80" class="cl">• Differential CPU &amp; RAM delta</text>
-    <text x="18" y="101" class="cl">• Hidden window pause (-92% CPU)</text>
-    <text x="18" y="122" class="cl">• psQueue (maxConcurrent = 2)</text>
-    <text x="18" y="143" class="cl">• Starter + custom GeoIP index</text>
-    <rect x="18" y="162" width="222" height="26" rx="8" fill="#EFF6FF" stroke="#BFDBFE" />
-    <text x="129" y="179" text-anchor="middle" fill="#1E40AF" class="cf">telemetry.js · psQueue.js</text>
   </g>
 
   <!-- CARD 2: x=330, w=258 -->
-  <g class="b2" transform="translate(330 92)">
-    <rect x="0" y="6" width="258" height="204" rx="18" fill="#FEF3C7" />
-    <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
-    <text x="18" y="26" fill="#B45309" class="pk">02 · INSPECT &amp; DETECT</text>
-    <rect x="210" y="16" width="30" height="12" rx="6" fill="#FEF3C7" stroke="#F59E0B" />
-    <circle cx="218" cy="22" r="3" fill="#D97706">
-      <animate attributeName="cx" values="217;233;217" dur="2.1s" repeatCount="indefinite" />
-    </circle>
-    <text x="18" y="54" class="ct">PE, YARA &amp; Phishing</text>
-    <text x="18" y="80" class="cl">• webUtils + native file dialog</text>
-    <text x="18" y="101" class="cl">• PE32/PE32+ W+X &amp; ASLR/DEP</text>
-    <text x="18" y="122" class="cl">• Authenticode + XOR Vault</text>
-    <text x="18" y="143" class="cl">• SPF/DKIM/DMARC + Extension</text>
-    <rect x="18" y="162" width="222" height="26" rx="8" fill="#FFFBEB" stroke="#FDE68A" />
-    <text x="129" y="179" text-anchor="middle" fill="#92400E" class="cf">peAnalyzer · emailEngine</text>
+  <g transform="translate(330 92)">
+    <g class="b2">
+      <rect x="0" y="6" width="258" height="204" rx="18" fill="#FEF3C7" />
+      <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
+      <text x="18" y="26" fill="#B45309" class="pk">02 · INSPECT &amp; DETECT</text>
+      <rect x="210" y="16" width="30" height="12" rx="6" fill="#FEF3C7" stroke="#F59E0B" />
+      <circle cx="218" cy="22" r="3" fill="#D97706">
+        <animate attributeName="cx" values="217;233;217" dur="2.1s" repeatCount="indefinite" />
+      </circle>
+      <text x="18" y="54" class="ct">PE, YARA &amp; Phishing</text>
+      <text x="18" y="80" class="cl">• webUtils + native file dialog</text>
+      <text x="18" y="101" class="cl">• PE32/PE32+ W+X &amp; ASLR/DEP</text>
+      <text x="18" y="122" class="cl">• Authenticode + XOR Vault</text>
+      <text x="18" y="143" class="cl">• SPF/DKIM/DMARC + Extension</text>
+      <rect x="18" y="162" width="222" height="26" rx="8" fill="#FFFBEB" stroke="#FDE68A" />
+      <text x="129" y="179" text-anchor="middle" fill="#92400E" class="cf">peAnalyzer · emailEngine</text>
+    </g>
   </g>
 
   <!-- CARD 3: x=612, w=258 -->
-  <g class="b3" transform="translate(612 92)">
-    <rect x="0" y="6" width="258" height="204" rx="18" fill="#D1FAE5" />
-    <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
-    <text x="18" y="26" fill="#047857" class="pk">03 · CHAIN &amp; ANCHOR</text>
-    <circle cx="232" cy="22" r="6" fill="none" stroke="#10B981" stroke-width="2">
-      <animate attributeName="r" values="4.5;8;4.5" dur="2.3s" repeatCount="indefinite" />
-    </circle>
-    <text x="18" y="54" class="ct">SQLite WAL &amp; Vault</text>
-    <text x="18" y="80" class="cl">• Append-only SHA-256 chains</text>
-    <text x="18" y="101" class="cl">• DPAPI safeStorage audit_anchor</text>
-    <text x="18" y="122" class="cl">• scrypt N=131072 .csbackup v2</text>
-    <text x="18" y="143" class="cl">• 7 Alert Rules + netsh Undo</text>
-    <rect x="18" y="162" width="222" height="26" rx="8" fill="#ECFDF5" stroke="#A7F3D0" />
-    <text x="129" y="179" text-anchor="middle" fill="#065F46" class="cf">persistenceStore · anchor</text>
+  <g transform="translate(612 92)">
+    <g class="b3">
+      <rect x="0" y="6" width="258" height="204" rx="18" fill="#D1FAE5" />
+      <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
+      <text x="18" y="26" fill="#047857" class="pk">03 · CHAIN &amp; ANCHOR</text>
+      <circle cx="232" cy="22" r="6" fill="none" stroke="#10B981" stroke-width="2">
+        <animate attributeName="r" values="4.5;8;4.5" dur="2.3s" repeatCount="indefinite" />
+      </circle>
+      <text x="18" y="54" class="ct">SQLite WAL &amp; Vault</text>
+      <text x="18" y="80" class="cl">• Append-only SHA-256 chains</text>
+      <text x="18" y="101" class="cl">• DPAPI safeStorage audit_anchor</text>
+      <text x="18" y="122" class="cl">• scrypt N=131072 .csbackup v2</text>
+      <text x="18" y="143" class="cl">• 7 Alert Rules + netsh Undo</text>
+      <rect x="18" y="162" width="222" height="26" rx="8" fill="#ECFDF5" stroke="#A7F3D0" />
+      <text x="129" y="179" text-anchor="middle" fill="#065F46" class="cf">persistenceStore · anchor</text>
+    </g>
   </g>
 
   <!-- CARD 4: x=894, w=258 (894+258=1152 -> exact 48px right margin!) -->
-  <g class="b4" transform="translate(894 92)">
-    <rect x="0" y="6" width="258" height="204" rx="18" fill="#EDE9FE" />
-    <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
-    <text x="18" y="26" fill="#6D28D9" class="pk">04 · ZERO-TRUST P2P</text>
-    <path d="M 220 25 Q 230 14 240 25" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linecap="round">
-      <animate attributeName="opacity" values="0.3;1;0.3" dur="1.7s" repeatCount="indefinite" />
-    </path>
-    <text x="18" y="54" class="ct">Support &amp; C# Input</text>
-    <text x="18" y="80" class="cl">• Ed25519 + DTLS + 6-digit SAS</text>
-    <text x="18" y="101" class="cl">• Floating Pill (WDA Excluded)</text>
-    <text x="18" y="122" class="cl">• PerMonitorV2 SendInput (0.15ms)</text>
-    <text x="18" y="143" class="cl">• Signed AUDIT_WITNESS PDF/JSON</text>
-    <rect x="18" y="162" width="222" height="26" rx="8" fill="#F5F3FF" stroke="#DDD6FE" />
-    <text x="129" y="179" text-anchor="middle" fill="#5B21B6" class="cf">supportManager · inputBridge</text>
+  <g transform="translate(894 92)">
+    <g class="b4">
+      <rect x="0" y="6" width="258" height="204" rx="18" fill="#EDE9FE" />
+      <rect x="0" y="0" width="258" height="204" rx="18" fill="url(#pCard)" stroke="#FFFFFF" stroke-width="1.5" filter="url(#pShadow)" />
+      <text x="18" y="26" fill="#6D28D9" class="pk">04 · ZERO-TRUST P2P</text>
+      <path d="M 220 25 Q 230 14 240 25" fill="none" stroke="#7C3AED" stroke-width="2" stroke-linecap="round">
+        <animate attributeName="opacity" values="0.3;1;0.3" dur="1.7s" repeatCount="indefinite" />
+      </path>
+      <text x="18" y="54" class="ct">Support &amp; C# Input</text>
+      <text x="18" y="80" class="cl">• Ed25519 + DTLS + 6-digit SAS</text>
+      <text x="18" y="101" class="cl">• Floating Pill (WDA Excluded)</text>
+      <text x="18" y="122" class="cl">• PerMonitorV2 SendInput (0.15ms)</text>
+      <text x="18" y="143" class="cl">• Signed AUDIT_WITNESS PDF/JSON</text>
+      <rect x="18" y="162" width="222" height="26" rx="8" fill="#F5F3FF" stroke="#DDD6FE" />
+      <text x="129" y="179" text-anchor="middle" fill="#5B21B6" class="cf">supportManager · inputBridge</text>
+    </g>
   </g>
 </svg>

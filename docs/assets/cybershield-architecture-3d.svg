@@ -59,10 +59,17 @@
     </animateMotion>
   </circle>
 
-  <path id="pSig" d="M 388 274 C 425 274, 430 362, 468 362 L 772 362 C 810 362, 815 206, 852 206" fill="none" stroke="#7C3AED" stroke-width="2" stroke-dasharray="5 4" />
+  <path id="pSigIn" d="M 388 274 C 425 274, 430 362, 468 362" fill="none" stroke="#7C3AED" stroke-width="2" stroke-dasharray="5 4" />
   <circle r="4.5" fill="#7C3AED">
-    <animateMotion dur="3.6s" repeatCount="indefinite">
-      <mpath href="#pSig" />
+    <animateMotion dur="1.8s" repeatCount="indefinite">
+      <mpath href="#pSigIn" />
+    </animateMotion>
+  </circle>
+
+  <path id="pSigOut" d="M 772 362 C 810 362, 815 206, 852 206" fill="none" stroke="#7C3AED" stroke-width="2" stroke-dasharray="5 4" />
+  <circle r="4.5" fill="#7C3AED">
+    <animateMotion dur="1.8s" begin="0.9s" repeatCount="indefinite">
+      <mpath href="#pSigOut" />
     </animateMotion>
   </circle>
 
@@ -82,10 +89,12 @@
   <!-- LEFT ZONE: 3D Stacked Desktop Layers (cx=228, x=68..388) -->
   <g>
     <!-- Floating Control Pill -->
-    <g class="floatPill" transform="translate(143 86)">
-      <rect x="0" y="0" width="170" height="30" rx="15" fill="#FFF1F2" stroke="#F43F5E" stroke-width="1.4" filter="url(#aShadow)" />
-      <circle cx="16" cy="15" r="4.5" fill="#E11D48" />
-      <text x="28" y="19" fill="#9F1239" class="ak">CONTROL PILL · STOP</text>
+    <g transform="translate(143 86)">
+      <g class="floatPill">
+        <rect x="0" y="0" width="170" height="30" rx="15" fill="#FFF1F2" stroke="#F43F5E" stroke-width="1.4" filter="url(#aShadow)" />
+        <circle cx="16" cy="15" r="4.5" fill="#E11D48" />
+        <text x="28" y="19" fill="#9F1239" class="ak">CONTROL PILL · STOP</text>
+      </g>
     </g>
 
     <!-- Vertical Isometric Spine -->

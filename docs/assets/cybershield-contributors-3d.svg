@@ -67,21 +67,28 @@
     </text>
 
     <!-- 5 Equally Spaced Frosted Pills: 5*148 + 4*13.5 = 794 (exact 1152 right edge!) -->
-    <g class="floatP" transform="translate(0 136)">
-      <rect x="0" y="0" width="148" height="36" rx="18" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.4" filter="url(#cShadow)" />
-      <text x="74" y="22" text-anchor="middle" fill="#1D4ED8" class="pt">TypeScript / UI</text>
+    <g transform="translate(0 136)">
+      <g class="floatP">
+        <rect x="0" y="0" width="148" height="38" rx="19" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.4" filter="url(#cShadow)" />
+        <circle cx="16" cy="19" r="3.5" fill="#2F5BFF" />
+        <text x="82" y="23" text-anchor="middle" fill="#1D4ED8" class="pt">TypeScript / UI</text>
 
-      <rect x="161.5" y="0" width="148" height="36" rx="18" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.4" filter="url(#cShadow)" />
-      <text x="235.5" y="22" text-anchor="middle" fill="#047857" class="pt">Electron Security</text>
+        <rect x="161.5" y="0" width="148" height="38" rx="19" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.4" filter="url(#cShadow)" />
+        <circle cx="177.5" cy="19" r="3.5" fill="#10B981" />
+        <text x="243.5" y="23" text-anchor="middle" fill="#047857" class="pt">Electron Security</text>
 
-      <rect x="323" y="0" width="148" height="36" rx="18" fill="#FFFFFF" stroke="#7DD3FC" stroke-width="1.4" filter="url(#cShadow)" />
-      <text x="397" y="22" text-anchor="middle" fill="#0369A1" class="pt">C# .NET Helper</text>
+        <rect x="323" y="0" width="148" height="38" rx="19" fill="#F0F9FF" stroke="#7DD3FC" stroke-width="1.4" filter="url(#cShadow)" />
+        <circle cx="339" cy="19" r="3.5" fill="#0EA5E9" />
+        <text x="405" y="23" text-anchor="middle" fill="#0369A1" class="pt">C# .NET Helper</text>
 
-      <rect x="484.5" y="0" width="148" height="36" rx="18" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.4" filter="url(#cShadow)" />
-      <text x="558.5" y="22" text-anchor="middle" fill="#6D28D9" class="pt">Cloudflare Relay</text>
+        <rect x="484.5" y="0" width="148" height="38" rx="19" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.4" filter="url(#cShadow)" />
+        <circle cx="500.5" cy="19" r="3.5" fill="#7C3AED" />
+        <text x="566.5" y="23" text-anchor="middle" fill="#6D28D9" class="pt">Cloudflare Relay</text>
 
-      <rect x="646" y="0" width="148" height="36" rx="18" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.4" filter="url(#cShadow)" />
-      <text x="720" y="22" text-anchor="middle" fill="#B45309" class="pt">Dual-PC Testing</text>
+        <rect x="646" y="0" width="148" height="38" rx="19" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.4" filter="url(#cShadow)" />
+        <circle cx="662" cy="19" r="3.5" fill="#D97706" />
+        <text x="728" y="23" text-anchor="middle" fill="#B45309" class="pt">Dual-PC Testing</text>
+      </g>
     </g>
   </g>
 </svg>
